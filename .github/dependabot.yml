@@ -1,9 +1,8 @@
-# Monthly dependency updates. Cargo is the one that matters; the workflow actions are kept current
+# Weekly dependency updates. Cargo is the one that matters; the workflow actions are kept current
 # the same way. Updates arrive as pull requests, so the CI of ci.yml (tests, clippy, cargo-deny)
-# judges each one. Every pull request starts a CI run, and a run costs runner minutes that the
-# repository has a monthly allowance of, so the updates come once a month and in as few pull
-# requests as possible: the minor and patch updates of the crates in one, all the workflow actions
-# in one. A major update of a crate stays a pull request of its own, so a break can be traced to it.
+# judges each one. They come in as few pull requests as possible, to keep the reviews few: the
+# minor and patch updates of the crates in one, all the workflow actions in one. A major update of
+# a crate stays a pull request of its own, so a break can be traced to it.
 #
 # The workflow actions are pinned to a commit hash (`uses: owner/repo@<sha> # vN`, enforced by
 # zizmor in security.yml); Dependabot rewrites the hash and the comment together. The cooldown
@@ -13,7 +12,7 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
@@ -25,7 +24,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 1
