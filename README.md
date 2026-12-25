@@ -4,21 +4,24 @@
   <p><strong>A clean-room Rust runtime for WOLF RPG Editor games.</strong></p>
 
   <p>
-    <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License"></a>
-    <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.101%2B-orange.svg?logo=rust&logoColor=white" alt="Rust Version"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Mysterken/EasyWolf/ci.yml?branch=master&label=CI%20Quality%20Gates&logo=github-actions&logoColor=white" alt="CI Quality Gates"></a>
-    <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-mdBook%20portal-informational.svg?logo=mdbook&logoColor=white" alt="Documentation Portal"></a>
-    <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge.json" alt="Code Coverage"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/stargazers"><img src="https://img.shields.io/github/stars/Mysterken/EasyWolf?style=flat&logo=github&label=Stars" alt="GitHub Stars"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases"><img src="https://img.shields.io/github/downloads/Mysterken/EasyWolf/total?logo=github&label=Downloads" alt="GitHub Release Downloads"></a>
+    <a href="https://mysterken.github.io/EasyWolf/play/"><img src="https://img.shields.io/badge/Play_Online-Web_Player-FF5722?style=for-the-badge&logoColor=white&logo=googlechrome" alt="Play Online in Browser"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logoColor=white&logo=windows" alt="Download for Windows"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk"><img src="https://img.shields.io/badge/Android-APK-3DDC84?style=for-the-badge&logoColor=white&logo=android" alt="Download Android APK"></a>
+    <br>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux_/_Steam_Deck-AppImage-171A21?style=for-the-badge&logoColor=white&logo=steamdeck" alt="Download AppImage for Linux and Steam Deck"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg"><img src="https://img.shields.io/badge/macOS-Universal-000000?style=for-the-badge&logoColor=white&logo=apple" alt="Download macOS DMG"></a>
   </p>
 
   <p>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk"><img src="https://img.shields.io/badge/Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Executable"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux_/_Steam_Deck-AppImage-171A21?style=for-the-badge&logo=steamdeck&logoColor=white" alt="Download Steam Deck AppImage"></a>
-    <a href="https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg"><img src="https://img.shields.io/badge/macOS-Universal-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS DMG"></a>
-    <a href="https://mysterken.github.io/EasyWolf/play/"><img src="https://img.shields.io/badge/Play_Online-Web_Player-FF5722?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Play Online in Browser"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Mysterken/EasyWolf/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white" alt="CI Status"></a>
+    <a href="https://www.codefactor.io/repository/github/mysterken/easywolf"><img src="https://img.shields.io/codefactor/grade/github/Mysterken/EasyWolf/master?label=code%20quality&logo=codefactor&logoColor=white" alt="CodeFactor Grade"></a>
+    <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge.json" alt="Code Coverage"></a>
+    <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-online-informational?logo=mdbook&logoColor=white" alt="Documentation"></a>
+    <br>
+    <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License"></a>
+    <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.101%2B-orange?logo=rust&logoColor=white" alt="Rust Version"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/releases"><img src="https://img.shields.io/github/downloads/Mysterken/EasyWolf/total?logo=github&label=downloads" alt="Release Downloads"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/stargazers"><img src="https://img.shields.io/github/stars/Mysterken/EasyWolf?style=flat&logo=github&label=stars" alt="GitHub Stars"></a>
   </p>
 </div>
 
