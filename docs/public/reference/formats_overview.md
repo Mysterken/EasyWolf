@@ -20,8 +20,8 @@ EasyWolf mounts loose `Data/` folders, `.zip` bundles (including HTTP 206 Range-
 
 ## Database & Save Containers
 
-- **Obfuscated v2.0x Databases (`.dat`):** Files with non-zero indicator bytes are decoded via a 3-pass MSVCRT Linear Congruential Generator (LCG) with strides 1, 2, and 5 (`crates/wolf-parsers/src/legacy_cipher.rs`).
-- **Native Save States (`.sav`):** Enclosed in 20-byte headers using multi-pass LCG (v2) or 128-byte MT19937 tables with 20-byte block swaps and LZ4 compression (v3).
+- **Obfuscated v2.0x Databases (`.dat`):** Files with non-zero indicator bytes are decoded by `crates/wolf-parsers/src/legacy_cipher.rs`.
+- **Native Save States (`.sav`):** Stored in an obfuscated, versioned container that EasyWolf reads and writes.
 
 ## Unsupported Pro-Protected Packages
 

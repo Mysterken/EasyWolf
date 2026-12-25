@@ -1,93 +1,26 @@
 # Save State Format (Save*.sav)
 
-Field-level specification for WOLF RPG Editor native save state files (`Save*.sav`).
+What WOLF RPG Editor native save state files (`Save*.sav`) hold, and how EasyWolf handles them.
 
 ## Container Architecture & Crate Boundaries
 
-In EasyWolf, save state deserialization is cleanly decoupled into two architectural tiers:
+Saves are stored in an obfuscated, versioned container. EasyWolf reads and writes it, so a save works both in EasyWolf and in the original program. The container is handled by `NativeSaveCipher` in [`crates/wolf-parsers/src/save_cipher.rs`](https://github.com/Mysterken/EasyWolf/blob/master/crates/wolf-parsers/src/save_cipher.rs); what is inside it is handled by `wolf-core`, in two tiers:
 
 ```mermaid
 flowchart TD
     subgraph ContainerTier ["1. Save Container Tier (wolf-parsers)"]
-        S[".sav File on Disk"] --> H["20-Byte Header (NATIVE_HEADER_LEN = 20)"]
-        H --> C{"Generation Flag<br/>(header[6])"}
-        C -->|0x00: v2.x| V2["MSVCRT LCG (3-Pass Stream)<br/>Strides 1, 2, 5 · Seeds header[0, 3, 9]"]
-        C -->|0x55: v3.x| V3["Block Swap (20B spans, mode 0x03 only)<br/>+ MT19937 XOR Mask<br/>+ LZ4 Decompress (modes 0x02, 0x03)"]
-        V2 --> CHK2{"Checksum Modulo 256<br/>sum(payload) == header[2]"}
-        V3 --> CHK3{"16-Bit Modulo Checksum<br/>Mode 0..2 Salt == header[4, 7]"}
+        S[".sav File on Disk"] --> C["Open the container"]
     end
     subgraph StateTier ["2. State Stream Serialization Tier (wolf-core)"]
-        CHK2 -->|Plaintext Stream| HDR["Save Header Record (0x19 Delimiter)"]
-        CHK3 -->|Plaintext Stream| HDR
+        C -->|Payload| HDR["Save Header Record"]
         HDR --> NS["NativeStream Parser (Lossless Tree)"]
         SD["SaveData Runtime Object (VM State Machine)"]
         NS --> SD
     end
 ```
 
-1. **Container Layer (`crates/wolf-parsers/src/save_cipher.rs`):** Strips the 20-byte header envelope, verifies checksums, unwinds MSVCRT LCG / MT19937 masks, and decompresses LZ4 blocks to payload bytes via `NativeSaveCipher`.
+1. **Container Layer (`crates/wolf-parsers/src/save_cipher.rs`):** Turns the file into its payload bytes and back.
 2. **State Serialization Stream (`crates/wolf-core/src/native_stream/` and `crates/wolf-core/src/save/`):** Decodes the payload into the lossless `NativeStream` tree and projects it into the engine's `SaveData`.
-
-## Native Container Header & Stream Encoding
-
-Every native `.sav` file begins with a **20-byte container header** (`NATIVE_HEADER_LEN = 20`):
-
-| Offset | Field Name | Data Type | Generation Semantics |
-| :--- | :--- | :--- | :--- |
-| `0x00` | `seed_0` | `u8` | Primary PRNG seed byte (v2.x Key 0 / v3.x Key 0). |
-| `0x01` | `seed_1_v3` | `u8` | Secondary seed byte for MT19937 keystream in v3.x (`keys[1]`). |
-| `0x02` | `checksum_v2` | `u8` | **Mode `0`:** Plaintext payload byte sum modulo 256. (Unread in modes `1`–`3`). |
-| `0x03` | `seed_1_v2` | `u8` | **Mode `0`:** Secondary seed byte for the second LCG pass (`keys[1]`). **Modes `1`–`3`:** Byte sum of the unmasked data from `0x14` on. |
-| `0x04` | `chk_hi_v3` | `u8` | **v3.x:** High byte of 16-bit big-endian payload checksum (`header[4] << 8 \| header[7]`). |
-| `0x05` | `seed_2_v3` | `u8` | Tertiary seed byte for MT19937 keystream in v3.x (`keys[2]`). |
-| `0x06` | `flag` | `u8` | Format generation: `0x55` indicates a v3.x container; `0x00` indicates v2.x. |
-| `0x07` | `chk_lo_v3` | `u8` | **v3.x:** Low byte of 16-bit big-endian payload checksum. |
-| `0x08` | `mode` | `u8` | Container mode, set by the build: `0x00` three-pass (v2.x, and v3.05–v3.303 with flag `0x55`); `0x01` (v3.311) masked but **not compressed**; `0x02` (v3.331–v3.396) LZ4 without the block swap; `0x03` (v3.5 and later) LZ4 with it. |
-| `0x09` | `seed_2_v2` / `salt` | `u8` | **v2.x:** Third LCG pass seed byte (`keys[2]`). **v3.x:** Checksum Salt (`salt: u8`). |
-| `0x0B` | `swap_1` | `u8` | **v3.x:** First permutation swap absolute file offset: `(header[11] % 30) + 20`. |
-| `0x0E` | `swap_2` | `u8` | **v3.x:** Second permutation swap absolute file offset: `(header[14] % 40) + 80`. |
-| `0x0A, 0x0C..0x0D, 0x0F..0x13` | `padding` | `[u8; 8]` | Unused noise bytes written by `Game.exe`. |
-
-<div class="save-inspector-container" id="save-parser-widget">
-  <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Save File Inspector &amp; Header Parser</div>
-  <p style="font-size: 12.5px; color: #94a3b8; margin-top: 0;">Inspect any WOLF RPG Editor save file (<code>Save*.sav</code>) or test the parser with pre-loaded sample save data. The parser inspects the 20-byte native envelope, verifies checksums, detects the engine generation, and unpacks game state metadata:</p>
-  
-  <div class="save-drop-zone" data-role="save-drop-zone">
-    <div style="font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px;">Drag &amp; Drop a Save File (.sav) here, or browse</div>
-    <input type="file" accept=".sav" data-role="save-file-input" style="display: none;" id="save-file-picker" />
-    <div style="display: flex; justify-content: center; gap: 10px; margin-top: 8px;">
-      <label for="save-file-picker" class="hud-btn" style="cursor: pointer; padding: 6px 14px; font-size: 12px;">Browse File...</label>
-      <button class="hud-btn" data-role="load-sample-save" style="padding: 6px 14px; font-size: 12px; background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; color: #38bdf8;">Load Sample Save</button>
-    </div>
-  </div>
-
-  <div data-role="save-results" style="display: none;"></div>
-</div>
-
-### Encodings by Generation
-
-- **WOLF v2.x Containers:** The payload behind the 20-byte header is masked by **three keystream passes** using the MSVCRT LCG generator (`state = state * 214013 + 2531011`):
-  - Pass 1: Stride 1 (every byte), seeded by `header[0]`.
-  - Pass 2: Stride 2 (every 2nd byte), seeded by `header[3]`.
-  - Pass 3: Stride 5 (every 5th byte), seeded by `header[9]`.
-  - Keystream Byte Extraction: `((rand() & 0x000F_F000) >> 12) as u8`.
-  - Integrity: `payload.iter().fold(0u8, |acc, &b| acc.wrapping_add(b)) == header[2]`.
-
-- **WOLF v3.x Containers:**
-  - **Decode Order:**
-    1. **Block Span Swap** (mode `0x03` only)**:** Swaps two 20-byte blocks (`V3_SWAP_LEN = 20`) at file offsets `first = (header[11] % 30) + 20` and `second = (header[14] % 40) + 80`.
-    2. **XOR Keystream Mask:** Body bytes from file offset 20 onwards are XORed with a 128-byte table: `byte ^= table[file_offset % 128]`.
-       - Seed derivation: `seed = (header[0] << 16) | (header[1] << 8) | header[5]`.
-       - 32-bit XorShift scrambling: `seed = seed ^ (seed << 13); seed = seed ^ (seed >> 17); seed = seed ^ (seed << 5);`.
-       - Table generation: 128 iterations of `(mt.next_u32() & 0xFF) as u8` using `MT19937(seed)`.
-    3. **Payload Header** (modes `0x02`, `0x03`; in mode `0x01` the unmasked bytes are the payload itself, uncompressed)**:** Two little-endian `u32` integers: `decompressed_len` and `compressed_len`. (Expansion guarded against `decompressed_len > compressed_len * 255`).
-    4. **Decompression** (modes `0x02`, `0x03`)**:** LZ4 block decompression.
-    5. **16-bit Checksum Verification:** Computed over uncompressed payload using `salt = header[9]`:
-       - Payload XOR-sum: `si = payload.iter().fold(0u16, |acc, &b| acc ^ u16::from(b))`.
-       - Mode 0 (`salt % 3 == 0`): `7u16.wrapping_mul(salt ^ si).wrapping_add(0x11)`.
-       - Mode 1 (`salt % 3 == 1`): `(((salt >> 4) | (salt << 4)) ^ si ^ 0x55).wrapping_add(salt)` (16-bit nibble rotate).
-       - Mode 2 (`salt % 3 == 2`): `((!salt ^ si).wrapping_add(0x33).wrapping_mul(3)) ^ salt`.
-       - Verification: Stored `(header[4] << 8) | header[7] == checksum`.
 
 ## Decoded Payload Header & Version Magics
 
@@ -114,11 +47,11 @@ The 16-bit version integer governs the internal record layout (`StateLayout`) of
 
 Within `Version200`, the system record has one of three lengths. A `0x7F` (v2.20) save ends it with one more `i32` than a `0x7D` one: 5 in a game whose screen is narrower than 640 pixels and 10 otherwise when the engine starts it, and the value the save already holds when the engine rewrites it. A `0x80` save ends it with eight more bytes. The engine also reads `0x7F` and `0x80` saves without the extra bytes, as earlier engine builds wrote them.
 
-The builds were seen in the editor releases and games whose executables were read; a release between two of them is taken to write the lower one's magic. The layout names are historic and do not name a version. The text encoding is the game's own (Shift-JIS or UTF-8).
+A release between two listed ones is taken to write the lower one's magic. The layout names are historic and do not name a version. The text encoding is the game's own (Shift-JIS or UTF-8).
 
 ### Which version magic a save gets
 
-In v3 the magic is a constant of the executable, which `Game.dat` does not tell. The engine therefore reads the file version in the version resource of the game's `Game.exe`, else `GamePro.exe` (names in any case). The file is only read, never run. A save the engine writes takes, in this order:
+In v3 the magic depends on the build of the game's executable, which `Game.dat` does not tell. The engine therefore reads the file version in the version resource of the game's `Game.exe`, else `GamePro.exe` (names in any case). The file is only read, never run. A save the engine writes takes, in this order:
 
 1. the magic of that executable version;
 2. else, when the version is unknown, the magic of the save being rewritten, if its layout is decoded;

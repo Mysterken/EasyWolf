@@ -1,7 +1,6 @@
 meta:
   id: wolf_save
-  title: WOLF RPG save file (Save*.sav, System.sav)
-  file-extension: sav
+  title: WOLF RPG save payload (Save*.sav, System.sav)
   license: MIT OR Apache-2.0
   endian: le
   ks-version: '0.10'
@@ -9,36 +8,22 @@ meta:
     - wolf_string
     - database
 doc: |
-  A save file written by a WOLF RPG game (`Save/SaveData<nn>.sav`, and
-  `Save/System.sav` for the game's own system save). This schema covers the
-  container, the record at the start of the state, and the state stream as far
-  as it is decoded. Fields that are not decoded are kept as opaque runs of a
-  known size, so a reader can still walk the whole stream.
+  The payload of a save file written by a WOLF RPG game
+  (`Save/SaveData<nn>.sav`, and `Save/System.sav` for the game's own system
+  save). A save is stored in an obfuscated, versioned container, which this
+  schema does not describe: it parses the payload inside it. EasyWolf's
+  `wolf-parsers` crate reads and writes the container. Fields that are not
+  decoded are kept as opaque runs of a known size, so a reader can still walk
+  the whole stream.
 
   ## Layers
 
-  1. **Container.** A 20-byte header, then the body. The body is obfuscated;
-     two container flavors exist (see `container_kind`).
-  2. **Header record.** The first bytes of the unobfuscated payload: a
-     delimiter byte, the game's title, and a *version magic* naming the
-     engine build that wrote the save.
-  3. **State stream.** The game state, laid out as the version magic says (see
+  1. **Header record.** The first bytes of the payload: a delimiter byte, the
+     game's title, and a *version magic* naming the engine build that wrote
+     the save.
+  2. **State stream.** The game state, laid out as the version magic says (see
      `state_layout`): map, system block, variables, hero and followers,
      pictures, and the changeable database.
-
-  ## Processing routines
-
-  Kaitai Struct cannot express the obfuscation, so this schema names three
-  processing routines that a reader supplies. The reference implementation is
-  `crates/wolf-parsers/src/save_cipher.rs` in the EasyWolf repository.
-
-  - `wolf_save_v2(key0, key1, key2)`: undoes the 2.x body obfuscation.
-    Afterwards the byte sum of the payload modulo 256 equals
-    `header.v2_checksum`.
-  - `wolf_save_v3(key0, key1, key2, swap_a, swap_b)`: undoes the 3.x
-    obfuscation of the body, leaving `v3_envelope`. The 16-bit checksum of the
-    expanded payload equals `header.v3_checksum`.
-  - `wolf_lz4(dec_size)`: decompresses a raw LZ4 block (not an LZ4 frame).
 
   ## Text encoding
 
@@ -62,43 +47,26 @@ params:
     doc: True when the game's text is UTF-8, false for Shift-JIS.
 seq:
   - id: header
-    type: container_header
-  - id: v2_payload
-    size-eos: true
-    process: wolf_save_v2(header.key0, header.key3, header.key9)
-    type: state_payload(is_utf8)
-    if: kind == container_kind::v2
-  - id: v3_envelope
-    size-eos: true
-    process: wolf_save_v3(header.key0, header.key1, header.key5, header.swap_a, header.swap_b)
-    type: v3_envelope(is_utf8)
-    if: kind == container_kind::v3_lz4
+    type: header_record
+  - id: stream
+    type: state_stream(layout_code, is_utf8)
 instances:
-  kind:
+  layout_code:
     value: |
-      header.flag == 0 or header.mode == 0
-        ? container_kind::v2
-        : (header.flag == 0x55 and header.mode == 3
-          ? container_kind::v3_lz4
-          : container_kind::unsupported)
-  payload:
-    value: 'kind == container_kind::v2 ? v2_payload : v3_envelope.payload'
-    doc: The unobfuscated payload, whichever container held it.
+      header.version_magic == 0x7b or header.version_magic == 0x7d or header.version_magic == 0x80
+        ? 0x7d
+        : (header.version_magic == 0x9b
+          ? 0x9b
+          : (header.version_magic == 0x9e
+            ? 0x9e
+            : 0xa0))
+    doc: |
+      The numeric value of the layout (see `state_layout`), which the
+      records below take as their `layout` parameter.
+  layout:
+    value: layout_code
+    enum: state_layout
 enums:
-  container_kind:
-    0:
-      id: v2
-      doc: |
-        WOLF 2.x container: header byte 6 (`flag`) or byte 8 (`mode`) is zero.
-        The body is obfuscated, not compressed.
-    1:
-      id: v3_lz4
-      doc: |
-        WOLF 3.x container: `flag` is `0x55` and `mode` is `3`. The body is
-        obfuscated and holds an LZ4 block behind two sizes.
-    2:
-      id: unsupported
-      doc: Any other combination. This schema does not describe it.
   state_layout:
     0x7d:
       id: v200
@@ -111,7 +79,7 @@ enums:
       id: v300_utf8
       doc: |
         An early 3.x build with UTF-8 text (version magic `0x9B`). No event
-        tail after a map event, and no getter words or trailing flag in a
+        tail after a map event, and no computed words or trailing flag in a
         character.
     0x9e:
       id: v224
@@ -122,105 +90,6 @@ enums:
         A later 3.x build (version magic `0x9F` or `0xA0`). The system block
         holds one more word, and picture text uses a 32-bit length.
 types:
-  container_header:
-    doc: |
-      The 20 bytes in front of every body. Several bytes are keys of the
-      obfuscation, and the bytes between them are noise. A writer fills the
-      unused bytes with random values; a reader ignores them.
-
-      | Byte | Field        | 2.x                  | 3.x                          |
-      |------|--------------|----------------------|------------------------------|
-      | 0    | `key0`       | key                  | key                          |
-      | 1    | `key1`       | noise                | key                          |
-      | 2    | `v2_checksum`| byte sum of payload  | noise                        |
-      | 3    | `key3`       | key                  | noise                        |
-      | 4    | `checksum_hi`| noise                | checksum, high byte          |
-      | 5    | `key5`       | noise                | key                          |
-      | 6    | `flag`       | `0x00`               | `0x55`                       |
-      | 7    | `checksum_lo`| noise                | checksum, low byte           |
-      | 8    | `mode`       | `0x00`               | `3` (LZ4)                    |
-      | 9    | `key9`       | key                  | checksum salt                |
-      | 11   | `swap_a`     | noise                | picks the first swapped span |
-      | 14   | `swap_b`     | noise                | picks the second swapped span|
-    seq:
-      - id: key0
-        type: u1
-      - id: key1
-        type: u1
-      - id: v2_checksum
-        type: u1
-      - id: key3
-        type: u1
-      - id: checksum_hi
-        type: u1
-      - id: key5
-        type: u1
-      - id: flag
-        type: u1
-      - id: checksum_lo
-        type: u1
-      - id: mode
-        type: u1
-      - id: key9
-        type: u1
-      - id: noise10
-        type: u1
-      - id: swap_a
-        type: u1
-      - id: noise12
-        size: 2
-      - id: swap_b
-        type: u1
-      - id: noise15
-        size: 5
-    instances:
-      v3_checksum:
-        value: (checksum_hi << 8) | checksum_lo
-        doc: 16-bit checksum of the expanded payload of a 3.x save.
-  v3_envelope:
-    doc: Body of a 3.x save, after the obfuscation is undone.
-    params:
-      - id: is_utf8
-        type: bool
-    seq:
-      - id: dec_size
-        type: u4
-        doc: Size of the payload once decompressed.
-      - id: enc_size
-        type: u4
-        doc: Size of the LZ4 block that follows. It runs to the end of the file.
-      - id: payload
-        size: enc_size
-        process: wolf_lz4(dec_size)
-        type: state_payload(is_utf8)
-  state_payload:
-    doc: |
-      The unobfuscated payload: the header record and the state stream. The
-      stream runs to the last byte of the payload.
-    params:
-      - id: is_utf8
-        type: bool
-    seq:
-      - id: header
-        type: header_record
-      - id: stream
-        type: state_stream(layout_code, is_utf8)
-    instances:
-      layout_code:
-        value: |
-          header.version_magic == 0x7b or header.version_magic == 0x7d or header.version_magic == 0x80
-            ? 0x7d
-            : (header.version_magic == 0x9b
-              ? 0x9b
-              : (header.version_magic == 0x9e
-                ? 0x9e
-                : 0xa0))
-        doc: |
-          The numeric value of the layout (see `state_layout`), which the
-          records below take as their `layout` parameter.
-      layout:
-        value: layout_code
-        enum: state_layout
   header_record:
     doc: The record at the start of every payload.
     seq:
@@ -609,7 +478,7 @@ types:
       A character object: a map event, the hero (`id` `-2`) or a follower (`id`
       `-3`, `-4`, and so on). The `v200` layout uses `v200_character`.
 
-      Builds `v224` and `v300` ("extended" layouts) store two getter words
+      Builds `v224` and `v300` ("extended" layouts) store two computed words
       after the first run, and a trailing flag; `v300_utf8` stores neither.
       The runs named `run_*` are not decoded; the number in the name is the
       size in bytes.
@@ -628,7 +497,7 @@ types:
         type: s4
       - id: run_5
         size: 5
-      - id: getters_8
+      - id: computed_8
         size: 8
         if: extended
       - id: run_4_tile

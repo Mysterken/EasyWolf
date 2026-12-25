@@ -38,7 +38,7 @@ Every target starts from **seeds** and a **dictionary**. `just fuzz-parsers` pas
 | Target | Seeds | Dictionary | Effect of a 20-second run |
 | :--- | :--- | :--- | :--- |
 | `fuzz_map` | `fuzz/seeds/fuzz_map/`: nine small synthetic maps, every layout the parser reads (Shift-JIS and UTF-8, compressed and not, with and without events and the command footer) | the marker bytes of the format | about 1,700 coverage edges instead of 42 |
-| `fuzz_save` | `fuzz/seeds/fuzz_save/`: ten synthetic saves, v2 and v3 envelopes (all three checksum salts), a Shift-JIS title, payloads without the delimiter, the bare record | the delimiter, the record and the version markers | 376 edges instead of 211 |
+| `fuzz_save` | `fuzz/seeds/fuzz_save/`: ten synthetic saves, v2 and v3 envelopes, a Shift-JIS title, payloads without the delimiter, the bare record | the delimiter, the record and the version markers | 376 edges instead of 211 |
 | `fuzz_dx_archive` | `fuzz/seeds/fuzz_dx_archive/`: twelve synthetic archives, v3 and v6 (stored and LZSS) and v8 in every crypt version (stored, LZSS, Huffman) | the container magics | 1,335 edges instead of 367 |
 
 Without them the fuzzer cannot guess a 16-byte map header, a keyed save envelope or a valid archive table, and stays at the first check. The seeds are written by tests from the same byte builders as the parsers' unit tests, so they follow the formats, and contain no game data. A test of each target fails when a seed on disk no longer matches what the builders write; regenerate them after a format change:

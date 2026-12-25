@@ -58,7 +58,7 @@ fn load_map(bytes: &[u8]) -> ParserResult<()> {
 
 ## In-Depth Documentation
 
-* [**Binary Format Parsers & Kaitai Schemas**](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html): Breakdown of headers, variable-length field encodings, and legacy XOR ciphers.
+* [**Binary Format Parsers & Kaitai Schemas**](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html): Breakdown of headers, variable-length field encodings, and legacy obfuscated files.
 * [**API Documentation (rustdoc)**](https://mysterken.github.io/EasyWolf/api/wolf_parsers/): Complete type, trait, and struct reference.
 
 ## Testing & Quality Gates

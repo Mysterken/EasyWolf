@@ -1795,18 +1795,8 @@
 }
 
 /* ==========================================================================
-   Save File Inspector & Parser Styling
+   File Drop Zone Styling
    ========================================================================== */
-.save-inspector-container {
-  background: var(--theme-popup-bg, rgba(128, 128, 128, 0.04));
-  border: 1px solid var(--theme-popup-border, rgba(128, 128, 128, 0.22));
-  color: var(--fg);
-  border-radius: 10px;
-  padding: 16px;
-  margin: 20px 0;
-  font-family: var(--mono-font, 'JetBrains Mono', monospace);
-}
-
 .save-drop-zone {
   border: 2px dashed var(--theme-popup-border, rgba(128, 128, 128, 0.35));
   border-radius: 8px;
@@ -1828,46 +1818,6 @@
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px;
   margin-top: 14px;
-}
-
-.save-info-card {
-  background: var(--bg);
-  border: 1px solid var(--theme-popup-border, rgba(128, 128, 128, 0.2));
-  border-radius: 6px;
-  padding: 12px 14px;
-  min-width: 0;
-}
-
-.save-info-card h4 {
-  margin: 0 0 10px 0;
-  color: #ff7043;
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.save-info-card .hud-metric-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  padding: 5px 0;
-  border-bottom: 1px dashed var(--theme-popup-border, rgba(128, 128, 128, 0.18));
-  font-size: 11.5px;
-}
-
-.save-info-card .hud-metric-row > span:first-child {
-  color: var(--fg);
-  opacity: 0.72;
-  font-weight: 500;
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-.save-info-card .hud-metric-row > span:last-child {
-  text-align: right;
-  word-break: break-word;
-  min-width: 0;
 }
 
 /* Slint HUD Panel Visibility Switching */

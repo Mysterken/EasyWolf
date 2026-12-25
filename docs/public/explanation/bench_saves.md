@@ -11,12 +11,12 @@ EasyWolf splits save file parsing into a container tier (`wolf-parsers`) and a s
 ```mermaid
 flowchart TD
     NFile["SaveData*.sav (Disk / VFS)"] --> NSlice["Contiguous Byte Buffer (u8 slice)"]
-    NSlice --> NCipher["NativeSaveCipher (wolf-parsers)<br/>20-byte header, checksum, LCG/MT19937, lz4_flex"]
+    NSlice --> NCipher["NativeSaveCipher (wolf-parsers)<br/>opens the save container"]
     NCipher --> NDirect["NativeStream & NativeSave::parse (wolf-core)<br/>Linear StateReader into VarTable & records"]
     NDirect --> NReady["Restored Engine State"]
 ```
 
-- **Contiguous Buffer Ingestion (`NativeSaveCipher`, `wolf-parsers`):** The virtual file system reads the `.sav` file into a contiguous byte buffer (`&[u8]`). `NativeSaveCipher` (`crates/wolf-parsers/src/save_cipher.rs`) strips the 20-byte container header, verifies the checksum, unwinds the v2 MSVCRT linear congruential generator (LCG) or v3 MT19937 + block-swap cipher, and decompresses LZ4 blocks via `lz4_flex`.
+- **Contiguous Buffer Ingestion (`NativeSaveCipher`, `wolf-parsers`):** The virtual file system reads the `.sav` file into a contiguous byte buffer (`&[u8]`). `NativeSaveCipher` (`crates/wolf-parsers/src/save_cipher.rs`) opens the save container and hands the payload on.
 
 - **Single-Pass Stream Decoding (`NativeStream::parse` & `NativeSave::parse`, `wolf-core`):** A cursor (`StateReader`) walks the decrypted payload in one linear pass without per-field OS syscalls.
 
@@ -44,9 +44,9 @@ Taken on 2026-12-14 on another computer (AMD Ryzen 7 4800H laptop, WSL2 Linux, c
 
 | Title & Save File | Format Era | File Size | Median | Mean ± σ | P95 | P99 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Rewot.16** (`SaveData02.sav`) | WOLF v3.634 (3-pass UTF-8) | 240,224 B | **11.09 ms** | 11.77 ± 1.74 ms | 15.79 ms | 16.87 ms |
-| **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x (LCG) | 58,622 B | **4.40 ms** | 4.45 ± 0.85 ms | 5.18 ms | 8.07 ms |
-| **Official Sample** (`SaveData01.sav`) | WOLF v3.691 (MT19937 + LZ4) | 15,204 B | **8.68 ms** | 9.01 ± 1.71 ms | 9.55 ms | 17.76 ms |
+| **Rewot.16** (`SaveData02.sav`) | WOLF v3.634 (UTF-8) | 240,224 B | **11.09 ms** | 11.77 ± 1.74 ms | 15.79 ms | 16.87 ms |
+| **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x | 58,622 B | **4.40 ms** | 4.45 ± 0.85 ms | 5.18 ms | 8.07 ms |
+| **Official Sample** (`SaveData01.sav`) | WOLF v3.691 | 15,204 B | **8.68 ms** | 9.01 ± 1.71 ms | 9.55 ms | 17.76 ms |
 
 > [!NOTE]
 > **Measurement Scope:** Official `Game.exe` does not expose an external CLI hook for isolated save-parse timing, so `Game.exe` save deserialization is omitted rather than estimated.

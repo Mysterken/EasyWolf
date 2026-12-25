@@ -2,9 +2,8 @@
 # Tests that text read from a dropped file shows as text in the docs widgets
 # (docs/public/theme/easywolf-widgets.js). The whole script runs under node with a
 # stand-in page: a file is handed to the widget's file input and the markup the
-# widget writes is read back. Covered: the save inspector's title, sound name and
-# file name (all its values pass through one loop), and the map viewer's event
-# name in the hover label. Not covered: how a browser draws the result.
+# widget writes is read back. Covered: the map viewer's event name in the hover
+# label. Not covered: how a browser draws the result.
 #
 #   python3 -m unittest tools/test_docs_widgets.py        (or `just test-tools`)
 import json
@@ -67,23 +66,6 @@ process.stdout.write(part(input.output).innerHTML);
 """
 
 
-def v2_save(title, sound):
-    """A small v2 save: a 20-byte header, then the masked stream."""
-    name = title.encode("ascii")
-    plain = b"\x19" + struct.pack("<H", len(name)) + name + struct.pack("<H", 0x80)
-    plain += sound.encode("ascii") + b"\0" + bytes(8)
-    header = bytearray(20)
-    keys = (header[0], header[3], header[9]) = (1, 2, 3)
-    header[2] = sum(plain) & 0xFF
-    body = bytearray(plain)
-    for key, stride in zip(keys, (1, 2, 5)):
-        state = key
-        for i in range(0, len(body), stride):
-            state = (state * 0x343FD + 0x269EC3) & 0xFFFFFFFF
-            body[i] ^= ((((state >> 16) & 0x7FFF) & 0x000FF000) >> 12) & 0xFF
-    return bytes(header + body)
-
-
 def map_with_event(event_name):
     """A small uncompressed 20 x 15 map with one event at (10, 7), its middle."""
     name = event_name.encode("ascii")
@@ -110,27 +92,6 @@ class DocsWidgetTextTest(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
-
-    def save_markup(self, data, file_name="Save01.sav"):
-        return self.markup(
-            bytes=data,
-            fileName=file_name,
-            rootId="save-parser-widget",
-            fileInput="save-file-input",
-            output="save-results",
-        )
-
-    def test_a_save_title_and_sound_name_holding_markup_show_as_text(self):
-        html = self.save_markup(v2_save('<b title="t">A & B</b>', "BGM/<i>song</i>.ogg"))
-        self.assertIn("&lt;b title=&quot;t&quot;&gt;A &amp; B&lt;/b&gt;", html)
-        self.assertIn("BGM/&lt;i&gt;song&lt;/i&gt;.ogg", html)
-        self.assertNotIn("<b title", html)
-        self.assertNotIn("<i>", html)
-
-    def test_a_file_name_shown_as_the_title_shows_as_text(self):
-        html = self.save_markup(v2_save("", ""), file_name="<b>name</b>.sav")
-        self.assertIn("&lt;b&gt;name&lt;/b&gt;.sav", html)
-        self.assertNotIn("<b>", html)
 
     def test_a_map_event_name_holding_markup_shows_as_text(self):
         html = self.markup(

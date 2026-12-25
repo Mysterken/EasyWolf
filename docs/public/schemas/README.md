@@ -14,7 +14,7 @@ same layouts.
 | [`tileset_data.ksy`](tileset_data.ksy) | `Data/BasicData/TileSetData.dat` | Tilesets, auto-tile sheets, tag numbers and passability bit masks. |
 | [`map_tree.ksy`](map_tree.ksy) | `Data/BasicData/MapTree.dat` | The editor's map hierarchy. |
 | [`wolf_map.ksy`](wolf_map.ksy) | `Data/MapData/*.mps` | Tile layers, events, pages, start conditions and movement routes. |
-| [`wolf_save.ksy`](wolf_save.ksy) | `Save/*.sav` | The save container, the header record, and the state stream of the layouts `0x7D` (2.x) to `0xA0` (3.x). |
+| [`wolf_save.ksy`](wolf_save.ksy) | `Save/*.sav` | The header record and the state stream of a save's payload, layouts `0x7D` (2.x) to `0xA0` (3.x). |
 
 <div class="wolf-widget" id="ksy-workbench">
   <div style="font-weight: 700; font-size: 13.5px; margin-bottom: 8px;">Interactive Kaitai Schema Workbench (Complete Catalog)</div>
@@ -66,17 +66,16 @@ Two things differ from a plain parse:
   (`database_project.ksy` and `wolf_save.ksy`) take an `is_utf8` parameter;
   pass it when you create the parser. The schemas name the encoding `CP932`; if
   your runtime does not know it, use its alias (`Windows-31J` or `MS932`).
-- **Processing routines.** Kaitai Struct has no LZ4 and no save cipher, so the
-  schemas call routines you supply:
+- **Processing routines.** Kaitai Struct has no LZ4, so the schemas call a
+  routine you supply:
 
   | Routine | Used by | Does |
   |---------|---------|------|
-  | `wolf_lz4(dec_size)` | `wolf_map`, `database`, `wolf_save` | Decompresses a raw LZ4 block (not an LZ4 frame) to `dec_size` bytes. |
-  | `wolf_save_v2(key0, key3, key9)` | `wolf_save` | Undoes the 2.x save obfuscation. |
-  | `wolf_save_v3(key0, key1, key5, swap_a, swap_b)` | `wolf_save` | Undoes the 3.x save obfuscation. |
+  | `wolf_lz4(dec_size)` | `wolf_map`, `database` | Decompresses a raw LZ4 block (not an LZ4 frame) to `dec_size` bytes. |
 
-  The save routines are small. `crates/wolf-parsers/src/save_cipher.rs` is the
-  reference implementation.
+- **Saves.** A save is stored in an obfuscated container that no schema
+  describes. `wolf_save.ksy` parses the payload inside it, which the
+  `wolf-parsers` crate reads.
 
 ## What the schemas do not cover
 

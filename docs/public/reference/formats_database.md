@@ -15,7 +15,7 @@ A database is distributed as a `.project` (schema/field metadata) and `.dat` (ro
 
 - **Indicator Byte (`u8`):** 
   - `0x00`: Unencrypted plain data.
-  - Non-zero byte in v2.0x files: Obfuscated with a **3-pass MSVCRT LCG stream cipher** with key seed offsets `[0, 3, 9]` and strides 1, 2, and 5 (`crates/wolf-parsers/src/legacy_cipher.rs`).
+  - Non-zero byte in v2.0x files: Obfuscated; `crates/wolf-parsers/src/legacy_cipher.rs` undoes it before parsing.
 - **Magic Signature (9 bytes):** `b"W\0\0OL\0FM\0"`. Byte 5 (`DAT_MAGIC_MODE_INDEX`) is the encoding indicator: `0x55` (`'U'`) for UTF-8 files and `0x00` for Shift-JIS.
 - **Version Byte (`u8`):**
   - `0xC3`: Uncompressed payload.

@@ -96,8 +96,8 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
 Decoders parse on-disk structures into typed Rust values. They use `binrw` for fixed-layout structures and hand-written code for variable-length or compressed data. The `.ksy` files in [Declarative Schemas](schemas/README.md) are independent reference schemas, not decoder input. File layouts are described in [Binary Format Specifications](formats.md). Paths below are in `crates/wolf-parsers/src/`.
 
 - **Headers:** Each format has its own header check (for example `WOLFM` for the map header). `MapTree.dat` has no text signature, only a fixed zero prefix and marker bytes.
-- **Save containers** (`save_cipher.rs`): v2.x saves use three `srand`/`rand` keystream passes (the MSVC CRT generator). v3.x saves use an LZ4 block, an MT19937-seeded XOR table and a swap of two 20-byte spans.
-- **Obfuscated v2.0x `.dat` files** (`legacy_cipher.rs`): a three-pass MSVC `rand` keystream.
+- **Save containers** (`save_cipher.rs`): the obfuscated, versioned container of `.sav` files, read and written so saves work in both programs.
+- **Obfuscated v2.0x `.dat` files** (`legacy_cipher.rs`): undone before parsing.
 - **Game packages:** EasyWolf reads games packaged by the editor in RAM through a `ByteSource` (a byte slice in memory, or a positional file reader such as the Android asset reader in `crates/wolf-android/src/files.rs`) via the `ContainerProvider` seam, without writing decoded package data to storage.
 
 ## `wolf-core`: Event VM & Simulation

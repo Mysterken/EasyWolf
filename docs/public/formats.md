@@ -21,7 +21,7 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 | `TileSetData.dat` | Autotile mapping, passability tags, layer tags | Indicator `0x00` + `b"W\0\0OL\0FM\0"` + version |
 | `MapTree.dat` | Map folder hierarchy (`parent_id`, `map_id` pairs) | `[0; 10]` + `0x90` header, `0xBC` footer |
 | `Map*.mps` | Individual map tile layers, event commands, routes | `[0; 10]` + `b"WOLFM\0"` + mode `u32` + ver `u32` |
-| `Save*.sav` | Saved game states (encrypted variable store & state) | 20-byte native cipher header |
+| `Save*.sav` | Saved game states (variable store & state) | Obfuscated, versioned container |
 | `.wolf` | Package container (`DXArchive` v3, v6, or v8) | `b"DX\x08\x00"` (v8 plaintext); XOR-masked `DX\x03\x00` / `DX\x06\x00` on disk (v3/v6) |
 | `.ewstate` | EasyWolf's own savestate: the whole running engine, mid-tick | `b"EWSTZ\0\x01\0"` (deflated) or `b"EWSTATE\0"` |
 | `.ewbug.zip` | EasyWolf bug bundle: two savestates, the input between them, a screenshot and the report | ZIP (`b"PK\x03\x04"`) |
@@ -69,7 +69,7 @@ Tile IDs are packed as 32-bit integers indexing into the map's active tileset te
 ## Save File Format (`Save*.sav`)
 
 Save files preserve mutable game state across play sessions:
-- **Native Container Header:** 20-byte obfuscated header (3-pass LCG in v2.x, MT19937 + LZ4 block in v3.x).
+- **Container:** Saves are stored in an obfuscated, versioned container that EasyWolf reads and writes, so they work in both programs (`crates/wolf-parsers/src/save_cipher.rs`).
 - **Header Record (`0x19`):** Title length, title string (Shift-JIS or UTF-8), and version magic (`0x7B` through `0xA0`).
 - **State Stream Records:** Sequential records containing Map Record, System Block (play time, window settings, BGM), Variable Block (normal variable banks, map event selves, common event selves), Hero & Party records, and Picture state.
 - **Changeable Database:** Full database types (`CdbType`) serialized after tail marker `0x6F`.

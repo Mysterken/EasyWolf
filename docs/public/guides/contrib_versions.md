@@ -16,7 +16,7 @@ WOLF RPG Editor has evolved across more than a decade of `2.0x`, `2.1x`, `2.2x`,
 Across versions, differences fall into two layers:
 
 1. **Binary container & serialization changes (`wolf-parsers`, `wolf-core::native_stream`):**
-   - **`.dat` obfuscation (`v2.0x`):** Older `TileSetData.dat`, `CommonEvent.dat`, `*DataBase.dat`, and `Game.dat` payloads use a 3-pass LCG stream cipher when the header indicator byte is non-zero.
+   - **`.dat` obfuscation (`v2.0x`):** Older `TileSetData.dat`, `CommonEvent.dat`, `*DataBase.dat`, and `Game.dat` payloads are obfuscated when the header indicator byte is non-zero.
    - **Record framing (`CommonEvent.dat`, `Game.dat`):** Command footers vary across `0x8F..=0x92`, and pre-`v2.10` `Game.dat` files omit explicit width/height words (`words[16..=17]`) and derive screen resolution from `tile_size`.
    - **Native save stream layouts (`StateLayout`):** `Game.exe` saves exist in `Version200` (monolithic `0x7D` system record), `Version224`, and `Version300+` (`0xA0`) layouts.
 
