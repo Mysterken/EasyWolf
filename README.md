@@ -198,4 +198,4 @@ EasyWolf is dual-licensed under the **MIT License** and the **Apache License (Ve
 
 See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE) for license terms, and [CREDITS.md](CREDITS.md) for the libraries and projects EasyWolf builds on.
 
-<a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="140"></a>
+<a href="https://slint.dev"><img src="assets/branding/made_with_slint.png" alt="Made with Slint" width="140"></a>
