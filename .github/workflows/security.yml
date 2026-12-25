@@ -9,8 +9,7 @@
 #   workflows zizmor over .github: actions pinned to a commit hash, narrow permissions, no
 #             credential kept by a checkout (the same run is part of `just lint-extra` in ci.yml).
 #
-# Runs every week, on demand, and when a workflow file changes in a pull request. (Each run is a few
-# minutes of runner time; a daily run was too much of the monthly allowance for an advisory check.)
+# Runs every week, on demand, and when a workflow file changes in a pull request.
 name: security
 on:
   schedule:

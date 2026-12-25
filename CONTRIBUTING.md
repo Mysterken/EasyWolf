@@ -74,7 +74,7 @@ workflow actions are pinned to a commit hash, which Dependabot keeps current.
 untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-coverage floor
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand
-(a full run is about 8,400 runner-minutes, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
+(a full run is about 140 machine hours, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
 A machine keeps its own build limits in the git-ignored `.config/local.env` (see
 `docs/public/tutorials/building_from_source.md`).
 

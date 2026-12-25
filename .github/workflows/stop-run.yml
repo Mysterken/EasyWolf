@@ -1,7 +1,7 @@
 # .github/workflows/stop-run.yml
 #
-# Cancels the run that calls it, so the jobs still running do not use more
-# runner minutes once one has failed. A workflow with parallel jobs calls it
+# Cancels the run that calls it, so that a run stops at its first failure
+# instead of finishing the other jobs. A workflow with parallel jobs calls it
 # from one small job per parallel job:
 #
 #   stop-on-lint:
