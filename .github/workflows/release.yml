@@ -82,7 +82,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libfontconfig1-dev pkg-config
       - run: cargo build --release -p wolf-desktop
+      # appimagetool and the runtime it puts in front of the AppImage come from numbered
+      # releases, each checked against its SHA-256. Without --runtime-file, appimagetool
+      # downloads the runtime of the moving `continuous` release itself.
       - name: Package AppImage and standalone binary
+        env:
+          APPIMAGETOOL_VERSION: 1.9.1
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          APPIMAGE_RUNTIME_VERSION: "20251108"
+          APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
         run: |
           mkdir -p out AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps
           cp target/release/wolf-desktop AppDir/usr/bin/easywolf
@@ -107,12 +115,15 @@ jobs:
           EOF
           chmod +x AppDir/AppRun
 
-          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          base="https://github.com/AppImage"
+          curl -fsSL --retry 5 -o appimagetool "$base/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          curl -fsSL --retry 5 -o appimage-runtime "$base/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" appimagetool "$APPIMAGE_RUNTIME_SHA256" appimage-runtime | sha256sum -c -
           chmod +x appimagetool
           python3 tools/third_party_notices.py out/THIRD-PARTY-NOTICES.txt
           mkdir -p AppDir/usr/share/doc/easywolf
           cp LICENSE-MIT LICENSE-APACHE out/THIRD-PARTY-NOTICES.txt AppDir/usr/share/doc/easywolf/
-          ./appimagetool --appimage-extract-and-run -n AppDir "out/easywolf-linux-x86_64.AppImage"
+          ./appimagetool --appimage-extract-and-run -n --runtime-file appimage-runtime AppDir "out/easywolf-linux-x86_64.AppImage"
           cp target/release/wolf-desktop "out/easywolf-linux-x86_64"
           chmod +x "out/easywolf-linux-x86_64"
           tar -czf "out/easywolf-linux-x86_64.tar.gz" -C target/release wolf-desktop \
