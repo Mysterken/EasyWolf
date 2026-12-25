@@ -55,4 +55,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Written by a manual run on master only. A tag's cache is read by no other tag, and the
+          # layers are large enough to push the Rust build caches out of the repository's 10 GB.
+          cache-to: ${{ github.ref == 'refs/heads/master' && 'type=gha,mode=max' || '' }}
