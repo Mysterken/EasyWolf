@@ -11,7 +11,8 @@ These are refused in issues and pull requests alike, whatever the reason:
   script or public function that lists a game package and saves what is in it.
   Reading a file by its path while the game runs is how the player works.
 - **Support for the editor's Pro protection.** No reading of protected data, no
-  work towards it, no discussion of how that protection works.
+  work towards it, no add-ons that do it, no discussion of how that protection
+  works.
 - **Keys that belong to one game or one creator.** Not in code, tests, issues
   or commit messages. A player supplies a key for their own game at run time.
 - **Game data.** No game files, artwork, audio, saves or screenshots of games
@@ -29,10 +30,6 @@ These are refused in issues and pull requests alike, whatever the reason:
 - Fixes and tests for the player's behaviour, matching the original player.
 - Support for new platforms, kept out of the platform-neutral crates
   (`wolf-parsers`, `wolf-core`).
-- Extra container formats, added through `ContainerProvider` and
-  `ContainerRegistry` in `wolf-host` (`with`, or `prepend` to come before the
-  built-in formats). The project does not host or accept providers or key
-  resolvers (`ContainerKeyResolver`) for protected data.
 
 ## Working on the code
 
