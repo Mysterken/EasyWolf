@@ -274,7 +274,7 @@ python3 tools/package_apk.py --blank --storage --out-dir dist/
 To build from source in CI/CD without installing Rust or the Android NDK locally, use the Docker packager image (built from the repository's `Dockerfile` by `.github/workflows/docker.yml`). It compiles the engine inside the container on its first run, so for most uses `wolf-desktop --pack` is faster:
 
 ```bash
-docker run --rm -v "$(pwd):/game" ghcr.io/easywolf/easywolf-pack:latest \
+docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack:latest \
     --target web \
     --output dist/
 ```

@@ -1,11 +1,11 @@
 # EasyWolf container images, from one multi-stage file.
 #
 # The default (last) stage is the PACKAGER: it packages a game for the web, Linux or Android
-# without Rust, Python or any SDK on the host. It is published as ghcr.io/easywolf/easywolf-pack.
+# without Rust, Python or any SDK on the host. It is published as ghcr.io/mysterken/easywolf/easywolf-pack.
 #
-#   docker run --rm -v "$(pwd)":/game ghcr.io/easywolf/easywolf-pack --target web --output dist/
-#   docker run --rm -v "$(pwd)":/game ghcr.io/easywolf/easywolf-pack --target linux
-#   docker run --rm -v "$(pwd)":/game ghcr.io/easywolf/easywolf-pack --target android
+#   docker run --rm -v "$(pwd)":/game ghcr.io/mysterken/easywolf/easywolf-pack --target web --output dist/
+#   docker run --rm -v "$(pwd)":/game ghcr.io/mysterken/easywolf/easywolf-pack --target linux
+#   docker run --rm -v "$(pwd)":/game ghcr.io/mysterken/easywolf/easywolf-pack --target android
 #
 # /game is the folder that holds the game's Data/ (or Data.wolf); --output is relative to it. The
 # entry point is tools/docker_pack.py, which runs tools/package_desktop.py, tools/package_apk.py
