@@ -4,7 +4,7 @@
 # `just check` runs locally, split into jobs that run side by side:
 #
 #   lint            cargo fmt --check, cargo clippy -D warnings, cargo doc (rustdoc warnings)
-#   test-matrix     cargo test --workspace on Linux (Windows and macOS: cross-platform.yml, weekly)
+#   test-matrix     cargo test --workspace on Linux, Windows and macOS
 #   wasm-check      the core, host and web crates for wasm32-unknown-unknown
 #   android-check   the Android front end for aarch64-linux-android
 #   boundary-lint   tools/lint_boundaries.py, tools/lint_complexity.py, and the Python tool tests
@@ -172,13 +172,18 @@ jobs:
         run: cargo doc --workspace --no-deps
 
   test-matrix:
-    # Linux only: Windows and macOS minutes cost 2 and 10 times as much, so those two run weekly
-    # in cross-platform.yml.
-    name: Test (ubuntu-24.04)
+    name: Test (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.desktop == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Any Rust change: not every crate is in the core or desktop filter, and no other run tests
+    # the rest.
+    if: needs.changes.outputs.rust_any == 'true'
+    runs-on: ${{ matrix.os }}
+    # The Windows run takes about 40 minutes.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -189,10 +194,21 @@ jobs:
         with:
           cache-on-failure: true
       - name: Install system libraries and mold linker
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libfontconfig1-dev pkg-config mold clang
           echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Disable Windows Defender scanning on workspace
+        if: runner.os == 'Windows'
+        run: |
+          Add-MpPreference -ExclusionPath @("$HOME\.cargo", (Get-Location).Path)
+        shell: powershell
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "RUSTFLAGS=-C linker=rust-lld.exe"
+        shell: powershell
       # The tests that need the reference games (.targets/) skip when they are absent.
       # Exclude wolf-android (tested in android-check) and wolf-web (checked in wasm-check).
       # Pass --lib --tests to skip compiling the 21 CLI tool binaries in crates/wolf-tools.
