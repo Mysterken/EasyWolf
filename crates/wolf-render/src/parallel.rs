@@ -1,9 +1,9 @@
 //! Row strips for the full-screen software passes (the UI scale's enlargement, the screen tone,
-//! the map zoom): a frame of at least [`PARALLEL_PIXELS`] pixels is cut into strips of whole rows
-//! worked on by rayon's threads; a smaller one, and every frame on wasm32 (no threads), is worked
-//! on in one piece on the calling thread. A strip holds at least [`MIN_STRIP_PIXELS`] pixels, so a
-//! frame just past the threshold wakes fewer threads instead of handing each a sliver. Each row is
-//! written from its own inputs only, so the strips produce the very bytes the sequential pass does.
+//! the map zoom): a frame of at least [`PARALLEL_PIXELS`] pixels is cut into two strips of whole
+//! rows worked on by rayon's threads; a smaller one, and every frame on wasm32 (no threads), is worked
+//! on in one piece on the calling thread. A strip holds at least [`MIN_STRIP_PIXELS`] pixels, so no
+//! thread is woken for a sliver. Each row is written from its own inputs only, so the strips
+//! produce the very bytes the sequential pass does.
 
 /// The pixel count from which a pass runs in parallel (640 x 640). A 640 x 480 frame stays on the
 /// calling thread: its passes are short enough that waking the workers sixty times a second costs
@@ -13,13 +13,15 @@ pub(crate) const PARALLEL_PIXELS: usize = 409_600;
 /// The least pixels worth handing to another thread (128 x 128).
 const MIN_STRIP_PIXELS: usize = 16_384;
 
-/// The rows of each strip when `rows` rows of `line` pixels run on `threads` threads: a few strips
-/// per thread, so a thread that finishes early takes another, and none under [`MIN_STRIP_PIXELS`]
-/// (but the last, which holds what is left).
+/// The strips a parallel pass is cut into. A frame's passes are short and come sixty times a
+/// second, so waking more threads for them costs more processor time than it saves.
+const STRIPS: usize = 2;
+
+/// The rows of each strip when `rows` rows of `line` pixels are cut into [`STRIPS`] strips, none
+/// under [`MIN_STRIP_PIXELS`] (but the last, which holds what is left).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-fn strip_rows(rows: usize, line: usize, threads: usize) -> usize {
-    let strips = threads.saturating_mul(4).max(1);
-    rows.div_ceil(strips)
+fn strip_rows(rows: usize, line: usize) -> usize {
+    rows.div_ceil(STRIPS)
         .max(MIN_STRIP_PIXELS.div_ceil(line.max(1)))
 }
 
@@ -71,7 +73,7 @@ fn parallel_strips<T: Send>(
     body: &(impl Fn(usize, &mut [T]) + Sync + Send),
 ) {
     use rayon::prelude::*;
-    let rows_per_strip = strip_rows(rows, line, rayon::current_num_threads());
+    let rows_per_strip = strip_rows(rows, line);
     items
         .par_chunks_mut(rows_per_strip * line)
         .enumerate()
@@ -136,24 +138,22 @@ mod tests {
     }
 
     #[test]
-    fn no_strip_is_a_sliver_and_a_large_frame_still_gives_every_thread_some() {
-        // Wide and short: rows are long, but two of them are still under the minimum.
-        assert_eq!(strip_rows(100, 4096, 16), 4);
-        // One element per row (the per-pixel passes).
-        assert_eq!(strip_rows(PARALLEL_PIXELS, 1, 16), MIN_STRIP_PIXELS);
-        // A large frame splits by the thread count.
-        assert_eq!(strip_rows(2160, 3840, 4), 135);
-        for (width, height) in [(800_usize, 600_usize), (1280, 960), (3840, 2160)] {
-            for threads in [1, 4, 8, 16, 64] {
-                let rows = strip_rows(height, width, threads);
-                assert!(
-                    rows * width >= MIN_STRIP_PIXELS,
-                    "{width}x{height} {threads}"
-                );
-                assert!(height.div_ceil(rows) <= threads * 4);
-            }
+    fn a_frame_is_cut_in_two_strips_and_none_is_a_sliver() {
+        for (width, height) in [
+            (800_usize, 600_usize),
+            (1024, 576),
+            (3840, 2160),
+            (801, 513),
+        ] {
+            let rows = strip_rows(height, width);
+            assert_eq!(height.div_ceil(rows), 2, "{width}x{height}");
         }
-        assert_eq!(strip_rows(3, 0, 0), MIN_STRIP_PIXELS, "no division by zero");
+        // Wide and short: rows are long, but two of them are still under the minimum.
+        assert_eq!(strip_rows(6, 4096), 4);
+        // One element per row (the per-pixel passes).
+        assert_eq!(strip_rows(PARALLEL_PIXELS, 1), PARALLEL_PIXELS / 2);
+        assert_eq!(strip_rows(100, 1), MIN_STRIP_PIXELS);
+        assert_eq!(strip_rows(3, 0), MIN_STRIP_PIXELS, "no division by zero");
     }
 
     #[test]
