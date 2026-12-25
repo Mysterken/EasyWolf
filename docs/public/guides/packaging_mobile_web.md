@@ -118,7 +118,7 @@ python3 tools/package_apk.py --blank --out-dir dist/android</code></pre>
       <li><strong>Storage Flavor (<code>com.easywolf.engine</code>):</strong> Requests <code>MANAGE_EXTERNAL_STORAGE</code> permission on Android 11+ (API 30+), allowing instant detection of <code>.zip</code> and uncompressed game folders located in device <code>Download/</code> or <code>EasyWolf/</code> directories.</li>
       <li><strong>Restricted Scoped Storage (<code>com.easywolf.engine.restricted</code>):</strong> Installs alongside the storage build with zero special file permissions, relying on Android's System Document Picker (SAF) to import games.</li>
       <li><strong>Material 3 Game Shelf:</strong> Features an embedded Slint UI console shelf to browse titles, launch games, manage save backups, and adjust controller mappings.</li>
-      <li><strong>Rotation:</strong> Landscape while the phone's auto-rotate is off; any way up, portrait included, while it is on. Rotating does not restart the game. Large screens and split screen may ignore the request, and the app fills the shape it is given.</li>
+      <li><strong>Rotation:</strong> The shelf follows the phone like any app. A game is in landscape while auto-rotate is off, and turns any way up, portrait included, while it is on. Rotating does not restart the game. Large screens and split screen may ignore the request, and the app fills the shape it is given.</li>
     </ul>
   </div>
   <div class="tab-content" data-tab="pwa">

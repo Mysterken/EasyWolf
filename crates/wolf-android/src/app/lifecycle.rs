@@ -147,6 +147,7 @@ impl MobileApp {
                     known,
                 });
                 self.sync_wake_lock();
+                self.sync_orientation();
             }
             Some(Err(message)) => scene.set_message(Some(format!("{}: {message}", game.title))),
             None => {
@@ -292,6 +293,7 @@ impl MobileApp {
         self.has_stepped = false;
         self.last_render = None;
         self.mode = Mode::Game;
+        self.sync_orientation();
         self.sync_keep_screen_on();
         self.sync_quick_bar();
         self.host.set_window_active(self.presenter.is_some());
@@ -340,6 +342,7 @@ impl MobileApp {
         scene.set_ui_scale(self.session.settings().ui_scale);
         scene.set_theme(self.session.settings().theme_mode, self.system_light);
         self.mode = Mode::Launcher(Box::new(scene));
+        self.sync_orientation();
         self.sync_keep_screen_on();
         self.sync_quick_bar();
         self.session.set_quick_keys(Vec::new());

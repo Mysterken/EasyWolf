@@ -205,6 +205,9 @@ pub trait Picker: Send + Sync {
     /// Lets the processor sleep again. The default does nothing.
     fn release_wake_lock(&self) {}
 
+    /// Sets the orientations the app asks for, as `ActivityInfo.SCREEN_ORIENTATION_*` values:
+    /// one while the phone's auto-rotate is off, one while it is on.
+    fn set_orientation_rule(&self, _auto_rotate_off: i32, _auto_rotate_on: i32) {}
     /// Asks the player for the right to post notifications where the system makes it a runtime
     /// permission. A refusal changes nothing else. The default does nothing.
     fn ensure_notification_permission(&self) {}
@@ -451,6 +454,8 @@ pub mod fake {
         pub cancelled_notifications: Mutex<Vec<u32>>,
         /// `acquire` and `release`, as the wake lock was asked for.
         pub wake_locks: Mutex<Vec<&'static str>>,
+        /// Each orientation rule asked for: with auto-rotate off, and on.
+        pub orientations: Mutex<Vec<(i32, i32)>>,
         /// How many times the notification permission was asked for.
         pub notification_permission_asks: std::sync::atomic::AtomicU32,
     }
@@ -597,6 +602,13 @@ pub mod fake {
 
         fn cancel_job_notification(&self, id: u32) {
             self.cancelled_notifications.lock().unwrap().push(id);
+        }
+
+        fn set_orientation_rule(&self, auto_rotate_off: i32, auto_rotate_on: i32) {
+            self.orientations
+                .lock()
+                .unwrap()
+                .push((auto_rotate_off, auto_rotate_on));
         }
 
         fn acquire_wake_lock(&self) {

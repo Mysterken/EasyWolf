@@ -6299,6 +6299,31 @@ mod background_start {
     }
 
     #[test]
+    fn the_game_orientation_lasts_from_the_loading_to_the_way_back_to_the_library() {
+        const LAUNCHER: (i32, i32) = (13, 13);
+        const GAME: (i32, i32) = (11, 13);
+        let (mut app, root) = app_with_game(game_dat());
+        let picker = std::sync::Arc::new(wolf_host::picker::fake::FakePicker::default());
+        app.set_picker(picker.clone());
+        let asked = || picker.orientations.lock().unwrap().clone();
+        assert_eq!(asked(), [LAUNCHER]);
+
+        app.start_game(0);
+        assert_eq!(asked(), [LAUNCHER, GAME], "as the loading begins");
+        tick_until(&mut app, |app| !app.is_launcher());
+        assert_eq!(asked(), [LAUNCHER, GAME]);
+        app.show_library();
+        assert_eq!(asked(), [LAUNCHER, GAME, LAUNCHER]);
+
+        // A start that fails.
+        std::fs::remove_dir_all(root.0.join("Games/Fixture Game")).unwrap();
+        app.start_game(0);
+        tick_until(&mut app, |app| app.start_job.is_none());
+        assert!(app.is_launcher());
+        assert_eq!(asked(), [LAUNCHER, GAME, LAUNCHER, GAME, LAUNCHER]);
+    }
+
+    #[test]
     fn a_game_that_cannot_be_read_leaves_its_reason_on_the_library() {
         let (mut app, root) = app_with_game(game_dat());
         let title = app.scene().unwrap().games()[0].title.clone();

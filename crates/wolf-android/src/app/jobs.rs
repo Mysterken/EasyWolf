@@ -1219,6 +1219,7 @@ impl MobileApp {
                 }
             }
         }
+        self.sync_orientation();
     }
 
     /// Deletes game `index` of the list from the library; its saves stay. A library that can

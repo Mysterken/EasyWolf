@@ -56,6 +56,8 @@ impl MobileApp {
     /// Sets the file picker the library's Add game button opens.
     pub fn set_picker(&mut self, picker: Arc<dyn Picker>) {
         self.picker = Some(picker);
+        self.orientation_shown = None;
+        self.sync_orientation();
         self.setup_about();
     }
 

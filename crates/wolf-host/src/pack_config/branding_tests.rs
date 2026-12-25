@@ -839,9 +839,9 @@ fn the_orientations_have_their_android_codes() {
     assert_eq!(AndroidOrientation::Portrait.manifest_code(), 1);
     assert_eq!(AndroidOrientation::Auto.manifest_code(), 10);
     for orientation in AndroidOrientation::ALL {
-        // 11 (`userLandscape`) is the blank app's alone: its activity follows the phone's
-        // auto-rotate there, and a packaged game keeps what its pack asks for.
-        assert_ne!(orientation.manifest_code(), 11);
+        // 13 (`fullUser`) is the blank app's alone: its activity changes the orientation there,
+        // and a packaged game keeps what its pack asks for.
+        assert_ne!(orientation.manifest_code(), 13);
         assert_eq!(
             AndroidOrientation::from_name(orientation.name()),
             Some(orientation)

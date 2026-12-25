@@ -109,6 +109,20 @@ impl JniPicker {
 }
 
 impl Picker for JniPicker {
+    fn set_orientation_rule(&self, auto_rotate_off: i32, auto_rotate_on: i32) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("setOrientationRule"),
+                jni_sig!("(II)V"),
+                &[JValue::Int(auto_rotate_off), JValue::Int(auto_rotate_on)],
+            )?;
+            Ok(())
+        }) {
+            log::error!("the orientation was not set: {error}");
+        }
+    }
+
     fn pick_folder(&self) {
         if let Err(error) = self.call(|env, activity| {
             env.call_method(activity, jni_str!("pickFolder"), jni_sig!("()V"), &[])?;

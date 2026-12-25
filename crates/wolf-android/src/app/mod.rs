@@ -70,6 +70,7 @@ mod editor_run;
 mod jobs;
 mod launcher;
 mod lifecycle;
+mod orientation;
 #[cfg(test)]
 mod policy_tests;
 mod render;
@@ -198,6 +199,8 @@ pub struct MobileApp {
     window_focused: bool,
     /// The game being read on a worker thread before it begins, if any.
     start_job: Option<StartGameJob>,
+    /// What the activity was last told the screen shows, for its orientation.
+    orientation_shown: Option<orientation::Shown>,
     /// The game being deleted from the library, if any.
     remove_job: Option<RemoveJob>,
     /// What the notification of the import shows, and when it was posted.
@@ -380,6 +383,7 @@ impl MobileApp {
             active_remove_slug: None,
             window_focused: false,
             start_job: None,
+            orientation_shown: None,
             remove_job: None,
             import_notice: NoticeThrottle::default(),
             remove_notice: NoticeThrottle::default(),

@@ -121,6 +121,11 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         super.onDestroy();
     }
 
+    /** Called by the app when its screen changes between the launcher and a game. */
+    public void setOrientationRule(int autoRotateOff, int autoRotateOn) {
+        rotation.setRule(autoRotateOff, autoRotateOn);
+    }
+
     private synchronized void startSpeech() {
         speech = new TextToSpeech(getApplicationContext(), this);
     }
