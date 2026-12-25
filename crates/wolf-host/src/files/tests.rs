@@ -296,7 +296,7 @@ fn a_memory_folder_keeps_writes_and_reads_packed_data_files() {
 fn paths_resolve_ignoring_case_on_a_case_sensitive_disk() {
     // The v2 game asks for `SystemFile/タイトル1.png` where the
     // disk has `Systemfile/タイトル1.PNG` (Windows never minded).
-    let root = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("easywolf-case-paths-{}", std::process::id()));
     std::fs::create_dir_all(root.join("Systemfile")).unwrap();
     std::fs::write(root.join("Systemfile/Title.PNG"), b"x").unwrap();
     std::fs::write(root.join("Exact.dat"), b"x").unwrap();
@@ -1424,7 +1424,7 @@ fn a_memory_folder_lists_an_archive_as_its_file_and_not_as_its_folder() {
 #[test]
 fn game_folders_ignore_the_case_of_a_save_name() {
     use wolf_core::SaveFiles;
-    let root = std::env::temp_dir().join(format!("easywolf-case-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("easywolf-case-saves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let folders: [Box<dyn SaveFiles>; 2] = [
         Box::new(MemoryGameFolder::new(None)),
