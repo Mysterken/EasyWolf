@@ -6,6 +6,7 @@ use crate::zip_source::{ReadAt, ZipSource};
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 use wolf_parsers::pe_icon::fixture::synthetic_pe;
 
 /// A fresh empty directory under the system temp folder, removed on drop.
@@ -457,6 +458,89 @@ fn progress_counts_files_and_bytes_up_to_the_totals() {
         seen.windows(2)
             .all(|pair| pair[0].bytes_done <= pair[1].bytes_done)
     );
+}
+
+/// Copies `files` with two workers into a progress callback that is slow to take the first
+/// report `held` picks: it publishes it only after the next report has been published, or
+/// after a wait that runs out when reports are made one at a time. Returns what was published,
+/// in the order it was published.
+fn published_with_a_late_report(
+    files: &[(&str, &[u8])],
+    held: fn(&Progress) -> bool,
+) -> Vec<Progress> {
+    let temp = TempDir::new();
+    let source = MemorySource::new(files);
+    let entries = source.list().unwrap();
+    let copies: Vec<(usize, String)> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (index, entry.path.clone()))
+        .collect();
+    let total = Progress {
+        files_total: files.len(),
+        bytes_total: entries.iter().map(|entry| entry.size).sum(),
+        ..Progress::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let options = ImportOptions {
+        workers: 2,
+        cancel: &cancel,
+        free_bytes: ROOMY,
+    };
+    let published = Mutex::new(Vec::new());
+    let holding = AtomicBool::new(false);
+    let (overtook, overtaken) = std::sync::mpsc::channel();
+    let overtaken = Mutex::new(overtaken);
+    copy_into(
+        &source,
+        &temp.0,
+        &copies,
+        &entries,
+        total,
+        &options,
+        &|now| {
+            if held(&now) && !holding.swap(true, Ordering::SeqCst) {
+                let _ = overtaken
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2));
+                published.lock().unwrap().push(now);
+            } else {
+                published.lock().unwrap().push(now);
+                if holding.load(Ordering::SeqCst) {
+                    let _ = overtook.send(());
+                }
+            }
+        },
+    )
+    .unwrap();
+    published.into_inner().unwrap()
+}
+
+fn assert_never_goes_back(published: &[Progress], files: usize, bytes: u64) {
+    assert!(
+        published.windows(2).all(|pair| {
+            pair[0].files_done <= pair[1].files_done && pair[0].bytes_done <= pair[1].bytes_done
+        }),
+        "progress went backwards: {published:?}"
+    );
+    let last = published.last().unwrap();
+    assert_eq!((last.files_done, last.bytes_done), (files, bytes));
+}
+
+#[test]
+fn a_late_report_of_a_finished_file_does_not_take_progress_back() {
+    // Empty files have no chunks: the only reports are the start and one for each file.
+    let published =
+        published_with_a_late_report(&[("a", b""), ("b", b"")], |now| now.files_done == 1);
+    assert_never_goes_back(&published, 2, 0);
+}
+
+#[test]
+fn a_late_report_of_a_chunk_does_not_take_progress_back() {
+    let published =
+        published_with_a_late_report(&[("a", b"one"), ("b", b"three")], |now| now.bytes_done > 0);
+    assert_never_goes_back(&published, 2, 8);
 }
 
 #[test]

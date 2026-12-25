@@ -19,7 +19,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wolf_parsers::extract_pe_icon;
 
@@ -162,7 +162,9 @@ pub(crate) fn failed(error: impl fmt::Display) -> ImportError {
 /// Copies the game in `source` to `dest_root/<slug>`, the folder
 /// [`crate::sideload::locate_game_dir`] reads. Returns that folder.
 ///
-/// `progress` is called as bytes arrive, from any of the workers. The folder
+/// `progress` is called as bytes arrive, from any of the workers but one call at
+/// a time, and its counts never go down. It should return quickly, as the
+/// workers wait for it. The folder
 /// is renamed into place only once everything is copied; on any error or a
 /// cancel the partial copy is deleted.
 ///
@@ -372,16 +374,21 @@ pub(crate) fn copy_into(
 
     let mut in_source_order: Vec<&(usize, String)> = copies.iter().collect();
     in_source_order.sort_by_key(|(index, _)| *index);
-    let (next, files_done, bytes_done) =
-        (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0));
+    let next = AtomicUsize::new(0);
     let first_error: Mutex<Option<ImportError>> = Mutex::new(None);
     let stop = AtomicBool::new(false);
+    let done = Mutex::new(Progress {
+        files_done: 0,
+        bytes_done: 0,
+        ..total
+    });
+    // Counting and publishing are one step: two workers that counted in one
+    // order must not publish in the other.
     let report = |files: usize, bytes: u64| {
-        progress(Progress {
-            files_done: files,
-            bytes_done: bytes,
-            ..total
-        });
+        let mut done = done.lock().unwrap_or_else(|e| e.into_inner());
+        done.files_done += files;
+        done.bytes_done += bytes;
+        progress(*done);
     };
     report(0, 0);
     let work = || {
@@ -394,15 +401,11 @@ pub(crate) fn copy_into(
                 return;
             };
             let copied = copy_file(source, *index, &staging.join(relative), |chunk| {
-                let bytes = bytes_done.fetch_add(chunk, Ordering::Relaxed) + chunk;
-                report(files_done.load(Ordering::Relaxed), bytes);
+                report(0, chunk);
                 !(stop.load(Ordering::Relaxed) || options.cancel.load(Ordering::Relaxed))
             });
             match copied {
-                Ok(true) => {
-                    let files = files_done.fetch_add(1, Ordering::Relaxed) + 1;
-                    report(files, bytes_done.load(Ordering::Relaxed));
-                }
+                Ok(true) => report(1, 0),
                 Ok(false) => return,
                 Err(error) => {
                     stop.store(true, Ordering::Relaxed);
