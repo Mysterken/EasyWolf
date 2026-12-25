@@ -430,19 +430,15 @@ impl HudState {
 /// The gray and the coverage of what `draw` paints on a `region` sized canvas, two bytes per
 /// pixel: drawn over black and over white, which tells the two apart.
 fn mask_of(region: PixelRect, draw: impl Fn(&mut Canvas<'_>)) -> Vec<u8> {
-    let draw_over = |backdrop: u32| {
-        let mut pixels = vec![backdrop; region.area()];
-        if let Some(mut canvas) = Canvas::new(&mut pixels, region.width, region.height) {
-            draw(&mut canvas);
-        }
-        // The red byte of `0x00RRGGBB`.
-        pixels
-            .into_iter()
-            .map(|p| p.to_le_bytes()[2])
-            .collect::<Vec<u8>>()
-    };
-    let over_black = draw_over(0);
-    let over_white = draw_over(0x00FF_FFFF);
+    let mut black = vec![0_u32; region.area()];
+    let mut white = vec![0x00FF_FFFF_u32; region.area()];
+    if let Some(canvas) = Canvas::new(&mut black, region.width, region.height) {
+        draw(&mut canvas.with_twin(&mut white));
+    }
+    // The red byte of `0x00RRGGBB`.
+    let red = |p: u32| p.to_le_bytes()[2];
+    let over_black = black.into_iter().map(red);
+    let over_white = white.into_iter().map(red);
     over_black
         .into_iter()
         .zip(over_white)

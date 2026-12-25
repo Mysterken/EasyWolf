@@ -79,6 +79,9 @@ fn px(v: f64) -> i32 {
 /// A pixel buffer `width` x `height`, `0x00RRGGBB`.
 pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u32],
+    /// A second buffer of the same size that gets every blend too; empty without one. Drawing
+    /// over two backdrops at once works each shape out only once.
+    twin: &'a mut [u32],
     width: i32,
     height: i32,
     /// What every color's alpha is multiplied by: the player's opacity setting over the default.
@@ -93,10 +96,17 @@ impl<'a> Canvas<'a> {
         let pixels = pixels.get_mut(..(width as usize).checked_mul(height as usize)?)?;
         Some(Self {
             pixels,
+            twin: &mut [],
             width: w,
             height: h,
             alpha: 1.0,
         })
+    }
+
+    /// The canvas also drawing on `twin`, which holds as many pixels.
+    pub(crate) fn with_twin(mut self, twin: &'a mut [u32]) -> Self {
+        self.twin = twin;
+        self
     }
 
     /// The canvas with every color's alpha multiplied by `factor` (1.0 changes nothing).
@@ -133,6 +143,9 @@ impl Canvas<'_> {
         if let Some(pixel) = self.pixels.get_mut(index) {
             *pixel = blend_pixel(*pixel, rgba);
         }
+        if let Some(pixel) = self.twin.get_mut(index) {
+            *pixel = blend_pixel(*pixel, rgba);
+        }
     }
 
     /// Blends `rgba` at `(x, y)` with its alpha scaled by `coverage` (0 to 1), the edge pixels of
@@ -158,10 +171,24 @@ impl Canvas<'_> {
     fn disc(&mut self, cx: f64, cy: f64, radius: f64, fill: [u8; 4], border: Option<[u8; 4]>) {
         let reach = px(radius.ceil()) + 1;
         let (mid_x, mid_y) = (px(cx), px(cy));
+        // Squares of distances that settle a pixel without its square root: beyond the first
+        // nothing is painted, inside the second the fill covers it whole. Both keep half a
+        // pixel clear of the exact limits, so rounding cannot change which side a pixel is on.
+        let outside = (radius + 1.0).max(0.0).powi(2);
+        let inside = (radius - 1.5).max(0.0).powi(2);
         for y in mid_y - reach..=mid_y + reach {
             for x in mid_x - reach..=mid_x + reach {
                 // Pixel centers.
-                let d = (f64::from(x) + 0.5 - cx).hypot(f64::from(y) + 0.5 - cy);
+                let (dx, dy) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
+                let squared = dx * dx + dy * dy;
+                if squared > outside {
+                    continue;
+                }
+                if squared < inside {
+                    self.paint(x, y, fill, 1.0);
+                    continue;
+                }
+                let d = dx.hypot(dy);
                 let coverage = (radius - d + 0.5).clamp(0.0, 1.0);
                 match border {
                     Some(color) if d > radius - 1.0 => self.paint(x, y, color, coverage),
@@ -176,9 +203,17 @@ impl Canvas<'_> {
     fn ring(&mut self, cx: f64, cy: f64, radius: f64, width: f64, rgba: [u8; 4]) {
         let reach = px((radius + width).ceil()) + 1;
         let (mid_x, mid_y) = (px(cx), px(cy));
+        // The line lies between these squared distances; see [`Self::disc`].
+        let outside = (radius + width / 2.0 + 1.0).max(0.0).powi(2);
+        let inside = (radius - width / 2.0 - 1.0).max(0.0).powi(2);
         for y in mid_y - reach..=mid_y + reach {
             for x in mid_x - reach..=mid_x + reach {
-                let d = (f64::from(x) + 0.5 - cx).hypot(f64::from(y) + 0.5 - cy);
+                let (dx, dy) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
+                let squared = dx * dx + dy * dy;
+                if squared > outside || squared < inside {
+                    continue;
+                }
+                let d = dx.hypot(dy);
                 self.paint(x, y, rgba, width / 2.0 + 0.5 - (d - radius).abs());
             }
         }
@@ -299,6 +334,13 @@ impl Canvas<'_> {
                 let (fx, fy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
                 let d = segments
                     .iter()
+                    // A segment whose box is `reach` away cannot paint the pixel.
+                    .filter(|&&(from, to)| {
+                        fx >= from.0.min(to.0) - reach
+                            && fx <= from.0.max(to.0) + reach
+                            && fy >= from.1.min(to.1) - reach
+                            && fy <= from.1.max(to.1) + reach
+                    })
                     .map(|&(from, to)| segment_distance((fx, fy), from, to))
                     .fold(f64::INFINITY, f64::min);
                 self.paint(x, y, rgba, width / 2.0 + 0.5 - d);
