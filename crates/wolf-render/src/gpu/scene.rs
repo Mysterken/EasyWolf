@@ -619,11 +619,10 @@ impl<'l, 'a> SceneQuads<'l, 'a> {
 
     /// [`crate::scene::render_scene_with`] (Game.exe's legacy picture order) after its clear,
     /// unzoomed or under a map zoom ([`Self::map_zoom`]): the panorama, the inset
-    /// [`PictureSlot::BehindGround`], tile pass 0 (every
-    /// layer per cell up to its first star or triangle tile), the inset
-    /// [`PictureSlot::OverGround`], the characters with the triangle tiles between them, what
-    /// pass 0 left of every layer, the fog. `insets` appends the pictures of each inset slot
-    /// (usually through [`Self::pictures`]).
+    /// [`PictureSlot::BehindGround`], the first tile pass (every layer per cell up to its first
+    /// star or triangle tile), the inset [`PictureSlot::OverGround`], the characters with the
+    /// triangle tiles between them, what pass 0 left of every layer, the fog. `insets` appends the
+    /// pictures of each inset slot (usually through [`Self::pictures`]).
     pub fn legacy(
         &mut self,
         camera: &Camera2D,

@@ -6,8 +6,8 @@ use crate::ecma_regex;
 use crate::text_codes;
 use std::cmp::Ordering;
 
-/// Counts `cost` more commands for this interpreter and for the frame
-/// (`sys 108`, Game.exe's global counter, which every interpreter feeds).
+/// Counts `cost` more commands for this interpreter and for the frame (`sys 108`, one count for the
+/// whole game, which every interpreter feeds).
 pub(super) fn charge_commands(executed: &mut u64, variables: &mut VariableStore, cost: u64) {
     *executed = executed.saturating_add(cost);
     let cost = u32::try_from(cost).unwrap_or(u32::MAX);
@@ -89,11 +89,10 @@ pub(super) const STRING_SOURCE_ERROR: &str = "<<ERROR>>";
 /// operations also store what is left in a source variable.
 ///
 /// Three operations reach beyond the variables:
-/// - `0x40200`: the source must start `<<` (else it becomes `<<Error>>
-///   Missing "<<"`, a line break and the source, with an error window
-///   not shown); the special command handler replaces it
-///   ([`run_special_command`]); then (version 340 and up) its value codes
-///   are expanded again, and it is stored;
+/// - `0x40200`: the source must start `<<` (else it becomes `<<Error>> Missing "<<"`, a line break
+///   and the source, with an error window not shown); the special commands replace it
+///   ([`run_special_command`]); then (version 340 and up) its value codes are expanded again, and
+///   it is stored;
 /// - Load File `0x500`: the file the source names, decoded by the fourth
 ///   number ([`decode_file`], each `\r\n` read as `\n`) and value-expanded,
 ///   is stored; an empty name, or a file the host does not have,
@@ -420,9 +419,8 @@ fn load_file(
         return Some(current + &expanded(scope, &answer));
     }
     if source.is_empty() {
-        // An empty name answers `<NoFile>` (Game.exe 3.730 and up test the name before
-        // opening it, with no version gate in the handler; before 3.730 it was a "path
-        // too long" error).
+        // An empty name answers `<NoFile>` (Game.exe 3.730 and up test the name before opening it,
+        // with no version gate; before 3.730 it was a "path too long" error).
         return Some(STRING_NO_FILE.to_owned());
     }
     Some(match sources.host.read_file(source) {

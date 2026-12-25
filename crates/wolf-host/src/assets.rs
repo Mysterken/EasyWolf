@@ -285,7 +285,7 @@ pub struct MapAssets {
     pub event_textures: HashMap<String, Texture>,
 }
 
-/// `info` with the legacy window branch of `title`'s target added to what
+/// `info` with the legacy window rule of `title`'s target added to what
 /// `Game.dat` selects: an unlisted game's `false` never clears a stored 0 in
 /// settings byte 35.
 fn with_target_windows(info: SystemInfo, title: &str) -> SystemInfo {

@@ -553,8 +553,7 @@ fn repeating_confirm_and_cancel_answer_and_hold_the_directions() {
     assert_eq!(wait(0x10, &[confirm; 15], &on), 0);
     assert_eq!(wait(0x10, &[confirm; 16], &on), KEY_CONFIRM);
     assert_eq!(wait(0x10, &[confirm; 16], &RepeatSettings::DEFAULT), 0);
-    // Held with the variable odd, confirm keeps a wait that reads it
-    // from the directions (`edx`)...
+    // Held with the variable odd, confirm keeps a wait that reads it from the directions ...
     assert_eq!(wait(0x11, &[confirm, confirm_down], &on), 0);
     assert_eq!(
         wait(0x11, &[confirm, confirm_down], &RepeatSettings::DEFAULT),

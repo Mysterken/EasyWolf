@@ -7,8 +7,8 @@
 //! into ones it takes:
 //!
 //! - `[^]` (any character) and `[]` (none) become `(?s:.)` and `[^\s\S]`;
-//! - `\d` and `\w` (and their negations) cover ASCII only, as the C locale's
-//!   `regex_traits<wchar_t>` does (not confirmed), inside a class too;
+//! - `\d` and `\w` (and their negations) cover ASCII only, as in the C locale (not
+//!   confirmed for Game.exe), inside a class too;
 //! - `\<` and `\>` are the characters themselves, not word edges;
 //! - `[`, `&` and `~` inside a class are literals, not set operations.
 //!
@@ -123,8 +123,8 @@ fn with_cached<R>(
     })
 }
 
-/// Runs `f` on the compiled ECMAScript `pattern`; `None` for an invalid one (`std::regex`
-/// throws there).
+/// Runs `f` on the compiled ECMAScript `pattern`; `None` for an invalid one (Game.exe's
+/// `std::regex` throws there).
 pub(crate) fn with_compiled<R>(pattern: &str, f: impl FnOnce(Option<&Regex>) -> R) -> R {
     with_cached(
         &ECMA_PATTERNS,

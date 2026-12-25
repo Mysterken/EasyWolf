@@ -31,11 +31,10 @@ pub trait RandomSource {
     }
 }
 
-/// Game.exe's event random number generator (the UTF-8 3.x game):
-/// Park-Miller "MINSTD", `state * 16807 mod
-/// (2^31 - 1)`, stepped again while the state is above 2,000,000,000. A game
-/// seeded the same way rolls the same numbers; Game.exe seeds itself with
-/// `GetTickCount()` on its first roll, and the host's clock stands for it.
+/// Game.exe's event random number generator (the UTF-8 3.x game): Park-Miller "MINSTD", `state *
+/// 16807 mod (2^31 - 1)`, stepped again while the state is above 2,000,000,000. A game seeded the
+/// same way rolls the same numbers; Game.exe seeds itself from the system's tick count on its first
+/// roll, and the host's clock stands for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeededRandom {
     state: u32,
@@ -250,11 +249,10 @@ impl Default for RandomInner {
     }
 }
 
-/// The one generator of a running game: the event commands, the route
-/// commands and the `8_000_000 + x` references all draw from it, and system
-/// variable 110 reads and re-seeds it (Game.exe keeps a single global
-/// generator, stepped by every random roll and reached through the modes of
-/// one function: roll, get the seed, set the seed).
+/// The one generator of a running game: the event commands, the route commands and the `8_000_000 +
+/// x` references all draw from it, and system variable 110 reads and re-seeds it (Game.exe has a
+/// single generator, stepped by every random roll and reached by every roll and by reading and
+/// setting the seed).
 ///
 /// [`share`](Self::share) gives another handle on the same generator;
 /// [`Clone`] copies the generator, so a cloned world rolls on its own. The
@@ -527,8 +525,8 @@ mod tests {
 
     #[test]
     fn a_state_of_zero_is_replaced_not_stuck() {
-        // Zero would stay zero for ever; Game.exe takes `GetTickCount()`,
-        // the engine its default seed.
+        // Zero would stay zero for ever; Game.exe seeds from the clock, the engine its default
+        // seed.
         let rolled = rolls(SeededRandom::new(0), 3);
         assert!(rolled.iter().all(|&v| v != 0));
         assert_eq!(rolled, rolls(SeededRandom::default(), 3));

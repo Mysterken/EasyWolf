@@ -13,16 +13,14 @@
 //!   placed by their layout codes and aligned as Game.exe does
 //!   ([`crate::text_layout`]).
 //!
-//! Every picture is placed by its anchor, moved by its effect offset (shift
-//! and shake, command 290), and drawn with its opacity, its effect tint
-//! added to each channel, and its blend mode (add, subtract and multiply
-//! weighted by the pixel's alpha; Game.exe's exact formulas are not confirmed).
-//! File and text pictures turn by their angle about the center of their
-//! anchored box (`draw_rotated`); free-transform file pictures stretch
-//! their cell to their four corners (`draw_quad`). Not drawn yet: the
-//! picture's own color (except on shapes), and text zoom. A file whose
-//! image is not loaded is skipped. A file picture with image filters
-//! (command 290, [`FilteredTextureCache`]) is drawn from its filtered image.
+//! Every picture is placed by its anchor, moved by its effect offset (shift and shake, command
+//! 290), and drawn with its opacity, its effect tint added to each channel, and its blend mode
+//! (add, subtract and multiply weighted by the pixel's alpha; Game.exe's exact formulas are not
+//! confirmed). File and text pictures turn by their angle about the center of their anchored box
+//! (`draw_rotated`); free-transform file pictures stretch their cell to their four corners
+//! (`draw_quad`). Not drawn yet: the picture's own color (except on shapes), and text zoom. A file
+//! whose image is not loaded is skipped. A file picture with image filters (command 290,
+//! [`FilteredTextureCache`]) is drawn from its filtered image.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -131,13 +129,12 @@ impl PictureSlot {
 /// How a game orders its pictures against the scene.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PictureOrder {
-    /// "Picture Behavior Ver 2" (the settings cell 35 set): the seven layers
+    /// "Picture Behavior Ver 2" (the settings byte 35 set): the seven layers
     /// of [`PictureSlot`], by ID. Inside a layer, ascending Z-order and ID.
     #[default]
     AfterScene,
-    /// Game.exe's order with the settings cell 35 clear ("Picture Behavior
-    /// Ver 1"): by ID, negative pictures inside the scene, positive ones
-    /// around the windows.
+    /// Game.exe's order with settings byte 35 clear ("Picture Behavior Ver 1"): by ID, negative
+    /// pictures inside the scene, positive ones around the windows.
     Legacy,
 }
 
@@ -156,8 +153,7 @@ impl PictureOrder {
                 0..=99_999 => PictureSlot::AfterScene,
                 100_000.. => PictureSlot::AfterWindows,
             },
-            // The legacy branch of Game.exe's picture slots: the
-            // bucket bounds are Game.exe's `0x1869f` and `-0x1869f`.
+            // Game.exe's legacy picture slots: the bucket bounds are 99999 and -99999.
             Self::Legacy => match id {
                 ..-99_999 => PictureSlot::BehindGround,
                 -99_999..0 => PictureSlot::OverGround,
@@ -189,11 +185,10 @@ impl PictureOrder {
     }
 }
 
-/// Draws every picture of `pictures` onto `dest` by ascending
-/// `(z_order, id)`, as Game.exe sorts them (the comparator): a higher Z-order draws above, and among equal Z-orders the
-/// higher ID. Images come from `textures`, keyed by file name, and the
-/// icons and images of texts from `images`; `scroll` is the camera's
-/// top-left, for pictures linked to the map scroll.
+/// Draws every picture of `pictures` onto `dest` by ascending `(z_order, id)`, as Game.exe sorts
+/// them: a higher Z-order draws above, and among equal Z-orders the higher ID. Images come from
+/// `textures`, keyed by file name, and the icons and images of texts from `images`; `scroll` is the
+/// camera's top-left, for pictures linked to the map scroll.
 pub fn render_pictures(
     dest: &mut FrameBuffer,
     fonts: &FontEngine,

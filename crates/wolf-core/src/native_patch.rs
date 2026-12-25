@@ -866,10 +866,9 @@ fn cdb_row(
     }
 }
 
-/// The picture a command 150 made by hand in the layout's `Game.exe`
-/// (`native_picture_templates`), for a picture the base does not hold; `None`
-/// the `0x7D` one is the v2.10 `Picture::ctor`'s. The owner's two pictures differ only in the rows the
-/// writer sets, so one record serves any id.
+/// The picture a command 150 made by hand in the layout's `Game.exe` (`native_picture_templates`),
+/// for a picture the base does not hold; `None` the `0x7D` one is as v2.10 starts a picture. The
+/// owner's two pictures differ only in the rows the command writes, so one record serves any id.
 fn owner_template(layout: StateLayout) -> Option<Picture> {
     let record = match layout {
         StateLayout::Version200 => {

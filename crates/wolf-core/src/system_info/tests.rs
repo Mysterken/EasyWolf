@@ -530,7 +530,7 @@ fn variables_158_and_159_start_at_bytes_11_and_12_or_the_initialisers_6() {
         SystemInfo::from_game_dat(&game).apply(&mut vars);
         assert_eq!((at(&vars, 158), at(&vars, 159)), expected, "{len} bytes");
     }
-    // Both are read-only for events (the setter stops at 150).
+    // Both are read-only for events (writes stop at 150).
     assert!(!vars.set_int(SCOPE, 9_000_000 + 158, 1));
 }
 
@@ -794,9 +794,9 @@ fn the_boot_resolves_the_window_positions_before_any_event_writes_them() {
 
 #[test]
 fn the_choice_center_is_170_in_the_legacy_branch() {
-    // The legacy branch loads 0xAA (170) for any other value; only 1 centers
-    // at height / 5. A target can select it over a stored 1: the UTF-8 3.x
-    // game's byte is 1 and its cell 0.
+    // The legacy rule loads 0xAA (170) for any other value; only 1 centers at height / 5. A target
+    // can select it over a stored 1: the UTF-8 3.x game's byte is 1 and yet it takes the legacy
+    // rule.
     let mut game = sample_game();
     game.settings_bytes = sample_game_settings();
     let screen = SystemInfo::from_game_dat(&game);
@@ -804,11 +804,11 @@ fn the_choice_center_is_170_in_the_legacy_branch() {
     let info = screen.with_legacy_windows(true);
     assert_eq!(info.choice_center(), (160, 85));
     assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)]);
-    // The tile branch's keyboard input text: trunc(16 × 4.7), 16 × 12.5.
+    // The tile rule's keyboard input text: trunc(16 × 4.7), 16 × 12.5.
     assert_eq!(info.window_defaults()[12..14], [(40, 75), (41, 200)]);
-    // The height part is divided by the draw multiplier, not by what
-    // variable 119 reads (2 here too, natively confirmed): 85 logical for a game of up to 320 x 240 (drawn at 2x), 170
-    // for a larger one at multiplier 1.
+    // The height part is divided by the draw multiplier, not by what variable 119 reads (2 here
+    // too, as in Game.exe): 85 logical for a game of up to 320 x 240 (drawn at 2x), 170 for a
+    // larger one at multiplier 1.
     assert_eq!(info.draw_multiplier(), 2);
     assert_eq!(info.resolution_multiplier, 1);
     assert_eq!(info.choice_center().1, 85);
@@ -827,7 +827,7 @@ fn the_choice_center_is_170_in_the_legacy_branch() {
 
 #[test]
 fn v300_utf8_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
-    // Tile 16, the legacy branch, a 320 x 240 world drawn at 2x; the layout
+    // Tile 16, the legacy rule, a 320 x 240 world drawn at 2x; the layout
     // divisor `resolution_multiplier` stays 1 (variable 119 reads 2).
     let v300_utf8 = SystemInfo {
         screen_width: 320,
@@ -840,7 +840,7 @@ fn v300_utf8_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
     assert_eq!(v300_utf8.draw_multiplier(), 2);
     assert_eq!(v300_utf8.window_defaults()[9..11], [(26, 7), (27, 7)]);
     assert_eq!(v300_utf8.choice_center(), (160, 85));
-    // The screen branch is unchanged.
+    // The screen rule is unchanged.
     let screen = SystemInfo {
         legacy_windows: false,
         ..v300_utf8
@@ -851,9 +851,8 @@ fn v300_utf8_draws_at_2x_so_its_legacy_margin_is_7_and_its_choice_center_85() {
 
 #[test]
 fn a_short_settings_vector_takes_the_tile_branch() {
-    // The v2 game's vector is 21 bytes, v2.24's 22: no byte 35, and the
-    // unconfirmed executables kept laying their windows out from the tile
-    // size, and scaled the line spacing by it.
+    // The v2 game's vector is 21 bytes, v2.24's 22: no byte 35, and the unconfirmed builds kept
+    // laying their windows out from the tile size, and scaled the line spacing by it.
     let game_with = |len: usize| {
         let mut game = sample_game();
         game.settings_bytes = sample_game_settings();
@@ -876,7 +875,7 @@ fn a_short_settings_vector_takes_the_tile_branch() {
             "{len} bytes"
         );
         // Tile 16 on a 320 x 240 screen: icon (160, 68.8 -> 68) as the
-        // tile branch gives, margins 14 and center (160, 170) divided
+        // tile rule gives, margins 14 and center (160, 170) divided
         // by the draw scale (2), as a confirmed v2.01 executable does.
         assert_eq!(info.window_defaults()[4..6], [(5, 160), (6, 68)], "{len}");
         assert_eq!(info.window_defaults()[9..11], [(26, 7), (27, 7)], "{len}");
@@ -901,13 +900,13 @@ fn a_short_settings_vector_takes_the_tile_branch() {
         assert_eq!(info.window_defaults()[9..11], [(26, 8), (27, 8)], "{len}");
         assert_eq!(info.choice_center(), (160, 48), "{len} bytes");
     }
-    // The UTF-8 3.x game's flag is still the legacy branch, whatever the length.
+    // The UTF-8 3.x game's flag is still the legacy rule, whatever the length.
     let v300_utf8 = SystemInfo::from_game_dat(&game_with(41)).with_legacy_windows(true);
     assert!(v300_utf8.windows_use_tile_branch());
     assert_eq!(v300_utf8.choice_center(), (160, 85));
     let short = SystemInfo::from_game_dat(&game_with(21)).with_legacy_windows(true);
     assert_eq!(short.choice_center(), (160, 85));
-    // No Game.dat: the executable's own initial cell, the screen branch.
+    // No Game.dat: the executable's own initial value, the screen rule.
     let none = SystemInfo::default();
     assert!(!none.short_settings && !none.windows_use_tile_branch());
     assert_eq!(none.choice_center(), (320, 96));
@@ -1129,7 +1128,7 @@ fn an_editor_before_3_26_keeps_its_touch_check_on_every_step_for_latest_data() {
 
 #[test]
 fn latest_adjusted_version_is_229_when_the_header_is_not_utf8() {
-    // Probed on Game.exe 3.691: header byte 9 other than 'U' reads 229 whatever the footer.
+    // In Game.exe 3.691 header byte 9 other than 'U' reads 229 whatever the footer.
     for footer in [0xC2, 0xC3, 0xC4] {
         for saved in [None, Some(222), Some(373)] {
             let info = SystemInfo::from_game_dat(&latest_game(false, footer, saved));
@@ -1168,10 +1167,9 @@ fn word_18_is_compared_as_a_signed_16_bit_value() {
 
 #[test]
 fn utf8_latest_data_with_a_footer_below_c4_gets_the_pre_3_30_value() {
-    // Executables before 3.30 (3.06, 3.17, 3.19 and one more, read statically) only normalize
-    // non-UTF-8 data, so the word stays Latest there: every gate they know is open, none of the
-    // 3.30 ones. Static evidence on those builds only; the footer standing for the shipped
-    // executable's era is an assumption.
+    // Builds before 3.30 (3.06, 3.17, 3.19 and one more) only normalize non-UTF-8 data, so the word
+    // stays Latest there: every gate they know is open, none of the 3.30 ones. The footer standing
+    // for the shipped executable's era is an assumption.
     for footer in [0xC2, 0xC3] {
         for saved in [None, Some(0), Some(300), Some(319), Some(329)] {
             let info = SystemInfo::from_game_dat(&latest_game(true, footer, saved));
@@ -1193,8 +1191,8 @@ fn utf8_latest_data_with_a_footer_below_c4_gets_the_pre_3_30_value() {
 #[test]
 fn footer_c3_data_saved_by_a_3_30x_editor_keeps_that_editors_version() {
     // Editors 3.30 to 3.303 still write footer 0xC3 (3.311 is the first with 0xC4), and their
-    // executables know the 330 gates while leaving a UTF-8 Latest word alone: the gates open.
-    // Static evidence on 3.303 (330 gate, no Rule B) and 3.311 (first 0xC4); era reach: 3.30x.
+    // executables know the 330 gates while leaving a UTF-8 Latest word alone: the gates open. Holds
+    // on 3.303 (330 gate, no Rule B) and 3.311 (first 0xC4); era reach: 3.30x.
     for saved in [330, 331, 373] {
         let info = SystemInfo::from_game_dat(&latest_game(true, 0xC3, Some(saved)));
         assert_eq!(info.adjusted_version, i32::from(saved));
@@ -1209,9 +1207,9 @@ fn footer_c3_data_saved_by_a_3_30x_editor_keeps_that_editors_version() {
 
 #[test]
 fn variable_114_reads_zero_for_data_an_editor_before_3_50_saved() {
-    // Game.exe builds before Ver 3.50 have no variable 114 (3.05 to 3.396 confirmed: the getter
-    // returns 0); the first build that returns the word is by 3.599. Static evidence, saving
-    // editor standing for the executable; the resolved version still drives the gates.
+    // Game.exe builds before Ver 3.50 have no variable 114 (3.05 to 3.396: it reads 0); the first
+    // build that returns the word is by 3.599. The saving editor stands for the executable; the
+    // resolved version still drives the gates.
     let read = |utf8: bool, footer: u8, saved: Option<u16>| {
         let info = SystemInfo::from_game_dat(&latest_game(utf8, footer, saved));
         let mut vars = VariableStore::new();
@@ -1273,7 +1271,7 @@ fn a_word_below_3_40_stands_whatever_the_header() {
 
 #[test]
 fn variable_115_stays_on_game_exes_own_version_for_latest_data() {
-    // Not probed: only word 15 was read, so the raw word still decides variable 115.
+    // Unverified for variable 115, which the raw word still decides.
     for (utf8, saved) in [(false, Some(222)), (true, Some(300)), (true, Some(339))] {
         let info = SystemInfo::from_game_dat(&latest_game(utf8, 0xC4, saved));
         assert_eq!(info.game_exe_version, GAME_EXE_VERSION);
@@ -1307,7 +1305,7 @@ fn events_cannot_overwrite_them() {
     }
     assert_eq!(vars.get_int(SCOPE, 9_000_117), 240);
     assert_eq!(vars.get_int(SCOPE, 9_000_118), 16);
-    // 320 x 240: natively confirmed (v3.396, v3.599, v3.691, v3.739) at 2.
+    // 320 x 240: 2 on v3.396, v3.599, v3.691 and v3.739.
     assert_eq!(vars.get_int(SCOPE, 9_000_119), 2);
     assert!(vars.set_int(SCOPE, 9_000_120, 1), "120 is writable");
     assert!(vars.set_int(SCOPE, 9_000_013, 1), "13 is writable");
@@ -1393,7 +1391,7 @@ fn a_pre_v220_executable_reads_its_missing_system_variables_as_minus_one() {
     ] {
         assert_eq!(read(old, n), -1, "variable {n}");
     }
-    // The cases the old getter lists still answer.
+    // The variables the old builds have still answer.
     assert_eq!(read(old, 112), read(None, 112));
     assert_eq!(
         read(old, SYSTEM_TILE_SIZE_MODE),
@@ -1428,8 +1426,8 @@ fn screen_branch_message_window_x_is_screen_width_over_40() {
 }
 
 /// Variable 119 reads 2 at the natural 320 x 240 screen and the multiplier above it, as the
-/// official runtimes do; layout keeps dividing by the draw multiplier. Natively confirmed on
-/// v3.396, v3.599, v3.691 and v3.739 at 320 x 240; other eras unverified.
+/// official runtimes do; layout keeps dividing by the draw multiplier. Holds on v3.396, v3.599,
+/// v3.691 and v3.739 at 320 x 240; other eras unverified.
 #[test]
 fn variable_119_reads_2_at_320x240_and_the_multiplier_on_larger_screens_pinned_v3396_v3599_v3691_v3739()
  {

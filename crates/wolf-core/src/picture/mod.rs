@@ -71,9 +71,9 @@ pub struct Picture {
     /// Drawn in map coordinates (scrolls with the map) instead of screen
     /// coordinates.
     pub link_to_scroll: bool,
-    /// Scaled nearest-neighbour whatever the picture filter setting: system
-    /// variable 123 was 1 when the picture was shown (as Game.exe stores it per picture);
-    /// a move keeps it. Not part of a save here: a restored picture is false.
+    /// Scaled nearest-neighbour whatever the picture filter setting: system variable 123 was 1 when
+    /// the picture was shown (Game.exe keeps it per picture); a move keeps it. Not part of a save
+    /// here: a restored picture is false.
     pub nearest_scaling: bool,
     /// How it looks this tick.
     pub look: PictureLook,
@@ -166,10 +166,8 @@ impl Picture {
         }
     }
 
-    /// Only file pictures take a free transform: Game.exe's text and
-    /// window shows never test header bit 26 (the show type switch
-    /// sends them past it), and a free-transform move
-    /// on them is a plain move.
+    /// Only file pictures take a free transform: Game.exe's text and window shows never test header
+    /// bit 26 (those show types ignore it), and a free-transform move on them is a plain move.
     fn takes_free_transform(&self) -> bool {
         matches!(self.source, PictureSource::File(_))
     }
@@ -407,10 +405,9 @@ pub struct PictureChange {
 }
 
 impl PictureChange {
-    /// This change with its position converted between screen and map
-    /// coordinates, for a picture whose linked state is `was_linked` and a
-    /// camera at `(cx, cy)` (the setter and the move function
-    /// `L` is the link bit, `R` the relative flag):
+    /// This change with its position converted between screen and map coordinates, for a picture
+    /// whose linked state is `was_linked` and a camera at `(cx, cy)` (a show or a move; `L` is the
+    /// link bit, `R` the relative flag):
     ///
     /// - `L`: the position gives screen coordinates and is stored plus the
     ///   camera, unless it is an offset (`R`) of a picture that is already
@@ -436,9 +433,8 @@ impl PictureChange {
         }
     }
 
-    /// `look` with this change's values; the position stays when
-    /// `positions` is false (a free transform: Game.exe's setters
-    /// leave alone).
+    /// `look` with this change's values; the position stays when `positions` is false (a free
+    /// transform: Game.exe leaves it alone).
     fn apply_to(&self, look: &PictureLook, positions: bool) -> PictureLook {
         let position = |current: i32, value: Keep<i32>| match (value, self.relative) {
             _ if !positions => current,

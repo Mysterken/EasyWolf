@@ -202,8 +202,7 @@ pub enum KeyDevice {
     },
 }
 
-/// What a mouse read gives, from the low nibble of the flags (the jump
-/// table).
+/// What a mouse read gives, from the low nibble of the flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseReadMode {
     /// Mode 0: the buttons named by bits 4, 5 and 6 (codes 20, 21, 22).
@@ -302,11 +301,9 @@ impl DirectionKeys {
         matches!(self, Self::Up | Self::Down | Self::Left | Self::Right)
     }
 
-    /// The numpad code a wait's held read takes: the modes of several keys their [`WaitCodes`] code, the
-    /// single keys their key pressed this frame or
-    /// held on a frame "4-Dir"'s wait code reads one,
-    /// whatever else is held. `open`
-    /// is Game.exe's `edx`: when false, only the single keys' presses
+    /// The numpad code a wait's held read takes: the modes of several keys their [`WaitCodes`]
+    /// code, the single keys their key pressed this frame or held on a frame "4-Dir"'s wait code
+    /// reads one, whatever else is held. When `open` is false, only the single keys' presses
     /// answer.
     fn wait_code(self, wait: &WaitCodes, input: &ControlInput, open: bool) -> Option<i32> {
         let (held, pressed) = (&input.held, &input.pressed);
@@ -592,11 +589,9 @@ impl KeyInput {
             .unwrap_or(0)
     }
 
-    /// The direction keys' code. A wait's held read takes the frame's
-    /// [`WaitCodes`], unless confirm or
-    /// cancel, read by the command, is held with system variable 59 / 60
-    /// odd (`edx`): then only a single key's press
-    /// answers.
+    /// The direction keys' code. A wait's held read takes the frame's [`WaitCodes`], unless confirm
+    /// or cancel, read by the command, is held with system variable 59 / 60 odd: then only a single
+    /// key's press answers.
     fn direction_code(
         &self,
         input: &ControlInput,

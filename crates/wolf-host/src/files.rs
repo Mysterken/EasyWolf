@@ -354,9 +354,8 @@ impl wolf_core::StringHost for DiskGameFolder {
         crate::audio_length::duration_ms(&self.read_file(file)?)
     }
 
-    /// The entry names of the folder (`FindFirstFileW`, minus `.` and `..`),
-    /// sorted; `None` when it is no folder inside the game
-    /// folder.
+    /// The entry names of the folder (minus `.` and `..`), sorted; `None` when it is no folder
+    /// inside the game folder.
     fn list_folder(&self, folder: &str) -> Option<Vec<String>> {
         let mut names: Vec<String> = std::fs::read_dir(self.path(folder)?)
             .ok()?

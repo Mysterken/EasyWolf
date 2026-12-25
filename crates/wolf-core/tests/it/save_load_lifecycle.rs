@@ -99,10 +99,8 @@ fn load_file_into_original(file: &str, version: i32) -> String {
 
 #[test]
 fn load_file_empty_path_writes_no_file_at_every_version() {
-    // Game.exe 3.735's handler tests the name before opening it and has
-    // no version compare besides 340: the Game.dat version does not
-    // matter (3730 would not be a version of this scale anyway: 3.730
-    // is 373).
+    // Game.exe 3.735 tests the name before opening it, with no version condition past 340: the Game.dat
+    // version does not matter (3730 would not be a version of this scale anyway: 3.730 is 373).
     for version in [330, 372, 373, 3729, 3730] {
         assert_eq!(
             load_file_into_original("", version),
@@ -430,7 +428,7 @@ fn parallel_events_cannot_load() {
     };
     let mut interpreter = EventInterpreter::parallel();
     interpreter.start(SCOPE, &[command(220, &[1, 1]), add(1, 1)]);
-    // The handler still returns 1: the event goes on.
+    // The command still succeeds: the event goes on.
     assert_eq!(
         interpreter.resume(&NONE, &mut world),
         Some(InterpreterSignal::Completed)

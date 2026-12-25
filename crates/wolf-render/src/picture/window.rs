@@ -69,11 +69,9 @@ pub(crate) fn draw_window_image(
     draw_window_cell(dest, texture, cell, (at, size), (paint, scale));
 }
 
-/// The `cell` of `texture` cut into 3 x 3 equal parts (a third of its width
-/// and height each), the corners drawn as they are and the
-/// edges and middle stretched to `size` (Game.exe's choice window,
-/// nine `DrawExtendGraph` calls). A window smaller than two
-/// corners is the whole cell stretched.
+/// The `cell` of `texture` cut into 3 x 3 equal parts (a third of its width and height each), the
+/// corners drawn as they are and the edges and middle stretched to `size` (as Game.exe's choice
+/// window is drawn). A window smaller than two corners is the whole cell stretched.
 pub(super) fn draw_window_cell(
     dest: &mut FrameBuffer,
     texture: &Texture,

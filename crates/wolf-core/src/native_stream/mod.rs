@@ -1,14 +1,12 @@
 //! The decoded state stream of a Game.exe save as a typed, lossless tree.
 //!
-//! [`NativeStream::parse`] reads the whole stream in the layout the header
-//! record's version magic picks ([`StateLayout`]); [`NativeStream::write`]
-//! gives the same bytes back. A field the spec names is typed. Every other
-//! field is kept as the bytes the stream holds ([`Raw`]), at its place and
-//! named by its object offset (`+0x...`), so a later decode replaces one
-//! `Raw` by typed fields without touching the rest. The stream carries no
-//! tags, so one description of its order serves both ways: the parse below
-//! is the only walker of the layouts, and `native_state` / `native_tail` of
-//! [`crate::save::NativeSave`] are projections of it.
+//! [`NativeStream::parse`] reads the whole stream in the layout the header record's version magic
+//! picks ([`StateLayout`]); [`NativeStream::write`] gives the same bytes back. A field the spec
+//! names is typed. Every other field is kept as the bytes the stream holds ([`Raw`]), at its place
+//! and named by a placeholder (`+0x...`), so a later decode replaces one `Raw` by typed fields
+//! without touching the rest. The stream carries no tags, so one description of its order serves
+//! both ways: the parse below is the only walker of the layouts, and `native_state` / `native_tail`
+//! of [`crate::save::NativeSave`] are projections of it.
 //!
 //! Strings are kept as stored ([`RawText`]: the bytes of the game's text
 //! encoding, the terminator among them), so a round trip needs no encoding
@@ -151,17 +149,16 @@ impl Gates {
         self.magic >= 0x93
     }
 
-    /// The map record's layer count word, from `0x93`: Game.exe's reader presets
-    /// [`GATED_MAP_LAYERS`] and reads the word only for a later build, so a `0x91` or
-    /// `0x92` map record goes from the height straight to the tiles
-    ///.
+    /// The map record's layer count word, from `0x93`: Game.exe presets [`GATED_MAP_LAYERS`] and
+    /// reads the word only for a later build, so a `0x91` or `0x92` map record goes from the height
+    /// straight to the tiles.
     pub(crate) fn map_layers(self) -> bool {
         self.magic >= 0x93
     }
 
-    /// The record list between the pictures and the `0x6f` marker, its count included, from
-    /// `0x93`: Game.exe's picture reader and its list reader both test the magic, so in an
-    /// older save the marker follows the pictures.
+    /// The record list between the pictures and the `0x6f` marker, its count included, from `0x93`:
+    /// Game.exe tests the magic at both places, so in an older save the marker follows the
+    /// pictures.
     pub(crate) fn record_list(self) -> bool {
         self.magic >= 0x93
     }
@@ -232,8 +229,8 @@ impl Gates {
         }
     }
 
-    /// The bytes of a character's two getter words ([`names::GETTERS`]): from `0x9E`, whatever
-    /// the layout (Game.exe's character reader reads them only past `0x9D`).
+    /// The bytes of a character's two computed words ([`names::GETTERS`]): from `0x9E`, whatever
+    /// the layout (Game.exe reads them only past `0x9D`).
     pub(crate) fn getters_len(self) -> usize {
         if self.magic >= 0x9E { 8 } else { 0 }
     }
@@ -328,11 +325,11 @@ const GLOBAL_984_RUN: &str = "+0xd9c global +0x984";
 /// The system block's vector (from `0x93`).
 const VECTOR_DA0_RUN: &str = "+0xda0 vector";
 
-/// A run of the stream no field of the spec names (yet): its bytes as stored,
-/// counts and lengths of the run included, and the object offsets that name it.
+/// A run of the stream no field of the spec names (yet): its bytes as stored, counts and lengths of
+/// the run included, and the names it goes by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raw {
-    /// The object offsets (`+0x...`) or the place that name the run.
+    /// The placeholder offsets (`+0x...`) or the place that name the run.
     pub name: &'static str,
     /// The run's bytes as stored.
     pub bytes: Vec<u8>,
@@ -406,8 +403,8 @@ pub struct HeaderMaps {
     pub by_name: Vec<HeaderEntry>,
 }
 
-/// A character object (§C): a map event, the hero or a follower.
-/// The fields after the first three rows are named by their object offset.
+/// A character record (§C): a map event, the hero or a follower. The fields after the first three
+/// rows are named by placeholder offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Character {
     /// A map event's ID, `-2` for the hero, `-3..=-7` for the followers.
@@ -416,7 +413,7 @@ pub struct Character {
     pub half_tile: (i32, i32),
     /// (`i32`), (`u8`).
     pub raw_c0_ba: Raw,
-    /// The two virtual getter results; empty in the `0x9B` layout.
+    /// Two computed words; empty in the `0x9B` layout.
     pub raw_getters: Raw,
     /// The tile of the character's graphic; -1 when it has none.
     pub raw_44: Raw,
@@ -541,9 +538,9 @@ pub(crate) const V200_FOG_VARIABLES: [u32; 5] = [61, 62, 63, 64, 65];
 pub(crate) const V200_WINDOW_AT: usize = 30;
 /// The system variables of those four words, in order.
 pub(crate) const V200_WINDOW_VARIABLES: [u32; 4] = [1, 2, 3, 4];
-/// The other message and choice window variables of that record, as (variable, byte, width):
-/// where Game.exe 2.23's save writer puts the field its own setter stores for the variable.
-/// 14 is "Show Choice Window?": a title screen that turns it off needs the load to bring it back.
+/// The other message and choice window variables of that record, as (variable, byte, width): where
+/// a Game.exe 2.23 save keeps each variable. 14 is "Show Choice Window?": a title screen that turns
+/// it off needs the load to bring it back.
 pub(crate) const V200_MESSAGE_FIELDS: [(u32, usize, SystemField); 12] = [
     (0, 26, SystemField::I32),
     (5, 141, SystemField::I16),
@@ -1027,9 +1024,9 @@ impl NativeStream {
 }
 
 impl NativeStream {
-    /// The names of the fields in which `other` differs from this stream,
-    /// for a report: a section's field, or a character's run named by its
-    /// object offsets. Never the bytes themselves, which may be game text.
+    /// The names of the fields in which `other` differs from this stream, for a report: a section's
+    /// field, or a character's run named by its names. Never the bytes themselves, which may be
+    /// game text.
     pub fn differences(&self, other: &Self) -> Vec<String> {
         let (a, b) = (self, other);
         let mut out = Vec::new();

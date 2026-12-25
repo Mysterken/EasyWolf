@@ -168,7 +168,7 @@ fn a_command_242_edit_survives_a_save_and_a_load() {
 fn a_stream_whose_first_tile_word_is_minus_one_keeps_the_file_s_tiles() {
     let seed = seed();
     let mut stream = seed.native_stream().expect("the seed's stream");
-    // Game.exe never writes it; its reader takes the marker and no tiles.
+    // Game.exe never writes it, and takes the marker and no tiles.
     stream.map.tiles_from_map_file = true;
     stream.map.tiles.clear();
     let bytes = with_stream(&seed, &stream);

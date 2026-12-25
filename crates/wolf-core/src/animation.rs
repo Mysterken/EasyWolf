@@ -3,8 +3,8 @@
 
 use wolf_parsers::map::WolfEventPage;
 
-/// What a standing character with "Idle Animation" adds to its accumulator
-/// per frame step (a double constant in Game.exe).
+/// What a standing character with "Idle Animation" adds to its accumulator per frame step (as in
+/// Game.exe).
 pub(crate) const IDLE_ACCUMULATION: f64 = 0.75;
 
 /// What a moving character with "Walk Animation" adds to its accumulator

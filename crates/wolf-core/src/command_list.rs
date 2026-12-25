@@ -1,12 +1,12 @@
 //! A shared, immutable event command list with its block structure indexed.
 //!
-//! An event page's or common event's commands never change once loaded, and every frame that
-//! runs them shares one [`CommandList`] (behind an `Arc`). The interpreter's branch, case and
-//! loop jumps all ask one question of the list: from a command at depth `d`, where is the next
-//! command at depth `d` or shallower? Game.exe's handlers answer it by walking the list; here it
-//! is answered once per command, the first time a frame of the list asks
-//! ([`CommandList::block_end`]), and from then on in O(1) by every frame that shares the list.
-//! The answers are the walk's own: the index only skips the deeper commands the walk passes over.
+//! An event page's or common event's commands never change once loaded, and every frame that runs
+//! them shares one [`CommandList`] (behind an `Arc`). The interpreter's branch, case and loop jumps
+//! all ask one question of the list: from a command at depth `d`, where is the next command at
+//! depth `d` or shallower? Game.exe answers it by walking the list; here it is answered once per
+//! command, the first time a frame of the list asks ([`CommandList::block_end`]), and from then on
+//! in O(1) by every frame that shares the list. The answers are the walk's own: the index only
+//! skips the deeper commands the walk passes over.
 
 use std::fmt;
 use std::ops::Deref;

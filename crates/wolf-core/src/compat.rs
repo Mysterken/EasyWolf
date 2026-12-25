@@ -129,8 +129,8 @@ pub enum PictureBox {
     #[default]
     IntegerOffsets,
 }
-/// First `adjusted_version` whose text reads `\wE[n]` as a border width: v2.24 and v2.2961
-/// show it as text, v3.05 reads it (measured natively).
+/// First `adjusted_version` whose text reads `\wE[n]` as a border width: v2.24 and v2.2961 show it
+/// as text, v3.05 reads it (measured in Game.exe).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
 
 /// First `adjusted_version` (2.20) whose bordered ASCII space is two pixels wider: the builds
@@ -356,10 +356,10 @@ pub struct CompatProfile {
     /// What a `\sp[n]` does with the typewriter's overshoot.
     pub inline_speed_overshoot: InlineSpeedOvershoot,
     /// The game's executable is a build before v2.20 (file version `1.0`: v2.02a, v2.10,
-    /// [`ExeVersion::PRE_V220_GAME`]), whose system variable getter answers fewer variables: the
-    /// ones [`pre_v220_system_variable_reads_minus_one`] names read -1. The data of these
-    /// builds reads as 2.29 and cannot tell them apart; only the executable can, so the gate
-    /// is off when it is unknown ([`Self::with_executable`]).
+    /// [`ExeVersion::PRE_V220_GAME`]), which answers fewer system variables: the ones
+    /// [`pre_v220_system_variable_reads_minus_one`] names read -1. The data of these builds reads
+    /// as 2.29 and cannot tell them apart; only the executable can, so the gate is off when it is
+    /// unknown ([`Self::with_executable`]).
     pub pre_v220_system_variables: bool,
     /// System variable 30 is an ordinary stored variable the clock never touches (data before
     /// [`CLOCK_MILLIS_VERSION`]: v2.0x to v2.23 executables read what was last written). From
@@ -382,7 +382,7 @@ pub struct CompatProfile {
     /// `CreateFontA` with the face name's Shift-JIS bytes ([`Self::with_executable`]; off when
     /// the executable is unknown).
     pub pre_v220_ansi_fonts: bool,
-    /// The game's executable is a v3.x build, whose fonts come from `CreateFontW`
+    /// The game's executable is a v3.x build, whose fonts are Unicode ones
     /// ([`Self::with_executable`]; off when the executable is unknown).
     pub v3_executable_fonts: bool,
     /// The host the engine stands for ([`Self::with_host_locale`]).
@@ -436,10 +436,9 @@ pub const CLOCK_MILLIS_VERSION: i32 = 224;
 /// The face an ANSI font call falls to when the host's code page cannot read the face name.
 pub const ANSI_FACE_FALLBACK: &str = "Courier New";
 
-/// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: its getter's `switch` ends
-/// at 112 (v2.10) and lists no case for 51, 69, 70, 75, 76 and 83, which fall to its default.
-/// v2.02a's ends at 111 and also misses 50, which the executable's version cannot tell from
-/// v2.10's.
+/// Whether system variable `n` reads -1 in a `Game.exe` before v2.20: in v2.10 nothing above 112
+/// reads, nor do 51, 69, 70, 75, 76 and 83. v2.02a also stops at 111 and lacks 50, which the
+/// executable's version cannot tell from v2.10's.
 pub const fn pre_v220_system_variable_reads_minus_one(n: u32) -> bool {
     n >= 113 || matches!(n, 51 | 69 | 70 | 75 | 76 | 83)
 }

@@ -25,17 +25,13 @@ impl EventActor {
         started || flags & ROUTE_SKIP != 0
     }
 
-    /// A step toward `direction` (Game.exe's step functions): with
-    /// `turn_first` (their argument 1, the move
-    /// commands) the character turns before the test, so it turns even when
-    /// the step cannot be made; without (random moves and steps forward) it
-    /// turns only with the step. A step that starts resets the move
-    /// frequency timer. A refused `turn_first` step still turns the
-    /// character toward it and keeps its walk cycle going, so it walks in
-    /// place against the obstacle; the cycle runs on in the frame's
-    /// animation update, once (Game.exe leaves the accumulator alone, and
-    /// the timer keeps counting). A refused step without `turn_first`
-    /// changes nothing. True when it started.
+    /// A step toward `direction` (as Game.exe steps): with `turn_first` (the move commands) the
+    /// character turns before the test, so it turns even when the step cannot be made; without
+    /// (random moves and steps forward) it turns only with the step. A step that starts resets the
+    /// move frequency timer. A refused `turn_first` step still turns the character toward it and
+    /// keeps its walk cycle going, so it walks in place against the obstacle; the cycle runs on in
+    /// the frame's animation update, once (Game.exe leaves the accumulator alone, and the timer
+    /// keeps counting). A refused step without `turn_first` changes nothing. True when it started.
     pub(super) fn try_step<C: CollisionWorld>(
         &mut self,
         direction: Direction,

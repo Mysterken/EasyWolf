@@ -18,8 +18,7 @@ pub(super) const ZOOM_SAME: i32 = 4;
 pub(super) const COLOR_SAME: i32 = 0x0100_0000;
 /// `int_args[12]` bit 25: explicit colors in `int_args[15..18]`.
 pub(super) const COLORS_GIVEN: i32 = 0x0200_0000;
-/// Command 290 on pictures, resolved in `scope`: `None` for the forms not
-/// decoded. Confirmed in Game.exe (handler, per-picture setter).
+/// Command 290 on pictures, resolved in `scope`: `None` for the forms not decoded.
 ///
 /// `[header, duration, first ID, last ID, p1, p2, p3, delay]`, the delay
 /// optional; every value resolves
@@ -63,10 +62,9 @@ pub(super) const COLORS_GIVEN: i32 = 0x0200_0000;
 /// - `28` change Z-order to `p1` (Sample Game
 ///   `SampleMapA` event 20: `[448, 0, 10, 10, 1, 0, 0]`).
 ///
-/// Types above 28 are not decoded.
-/// Game.exe's setter divides a duration of 2 or more by its
-/// frame skip divisor (1 at full speed) before any type reads it, so every
-/// effect here gets the divided duration.
+/// Types above 28 are not decoded. Game.exe divides a duration of 2 or more by its frame skip
+/// divisor (1 at full speed) before any type reads it, so every effect here gets the divided
+/// duration.
 pub(super) fn effect_command(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -211,13 +209,11 @@ pub(super) enum CharacterCommand {
     /// Type 52: a picture attached to or taken off the character.
     Attach(PictureAttach),
 }
-/// Command 290 on a character, resolved in `scope` for the event running
-/// as `running`: the character and what happens to it, `Some(None)` when
-/// nothing does (an ID naming no character, or a facing out of range; the followers
-/// `-3..=-7` are characters like any other, `v3.691`); `None` for other targets
-/// and the types not decoded. Confirmed in Game.exe (see
-/// [`crate::character_effect`]): reached from the handler when header bits
-/// 0..4 are `1`.
+/// Command 290 on a character, resolved in `scope` for the event running as `running`: the
+/// character and what happens to it, `Some(None)` when nothing does (an ID naming no character, or
+/// a facing out of range; the followers `-3..=-7` are characters like any other, `v3.691`); `None`
+/// for other targets and the types not decoded. See [`crate::character_effect`]: selected when
+/// header bits 0..4 are `1`.
 ///
 /// `[header, frames, character, _, p1, p2, p3]`; the character as command
 /// 201's ([`route_target`]). Header bits 4..12:
@@ -362,14 +358,12 @@ pub(super) enum ShakeCommand {
 pub(super) const SHAKE_VERTICAL: i32 = 0;
 pub(super) const SHAKE_HORIZONTAL: i32 = 1;
 pub(super) const SHAKE_STOP: i32 = 2;
-/// Command 280 "Shake Screen", resolved in `scope`: `None` for modes 3 and
-/// up, which Game.exe does nothing for. Confirmed in Game.exe:
-/// `[header, frames]`; header bits 0..4 the strength (editor
-/// "Power 1..7" = 0..6), bits 4..8 the speed ("Speed 1 (Slow)..7 (Fast)" =
-/// 0..6), bits 8..12 the mode ("Vert. Shake; Horz. Shake; Stop Shake").
-/// Only the start reads `frames`, resolved as a reference.
-/// Sample Game `SampleMapA` event 14 "Effect Lady" line 16: `[68, 30]`, a
-/// vertical shake of strength 4 and speed 4 for 30 frames.
+/// Command 280 "Shake Screen", resolved in `scope`: `None` for modes 3 and up, which Game.exe does
+/// nothing for. As in Game.exe: `[header, frames]`; header bits 0..4 the strength (editor "Power
+/// 1..7" = 0..6), bits 4..8 the speed ("Speed 1 (Slow)..7 (Fast)" = 0..6), bits 8..12 the mode
+/// ("Vert. Shake; Horz. Shake; Stop Shake"). Only the start reads `frames`, resolved as a
+/// reference. Sample Game `SampleMapA` event 14 "Effect Lady" line 16: `[68, 30]`, a vertical shake
+/// of strength 4 and speed 4 for 30 frames.
 pub(super) fn screen_shake_command(
     command: &EventCommand,
     scope: &Scope<'_>,

@@ -1,12 +1,10 @@
-//! Character effects (command 290, target 1 "Character"): flash and shake
-//! on the hero or a map event, confirmed in Game.exe.
+//! Character effects (command 290, target 1 "Character"): flash and shake on the hero or a map
+//! event, as in Game.exe.
 //!
-//! The handler sends header bits 0..4 = 1 to the character effect: the
-//! character is `int_args[2]` resolved as command 201 does (`-2` the hero, `-1`
-//! the running map event, `n >= 0` map event `n`; nothing happens when it
-//! names none), and header bits 4..12 pick the effect through the jump
-//! table: `0` flash, `1`
-//! shake. Every argument is resolved as a reference.
+//! Header bits 0..4 = 1 select the character effect: the character is `int_args[2]` resolved as
+//! command 201 does (`-2` the hero, `-1` the running map event, `n >= 0` map event `n`; nothing
+//! happens when it names none), and header bits 4..12 pick the effect: `0` flash, `1` shake. Every
+//! argument is resolved as a reference.
 //!
 //! The character's step (the map update for map
 //! events, the hero's movement half for the hero; both
@@ -17,15 +15,13 @@
 //! additive pass; [`CharacterEffects::flash_tint`] gives `o`. The shake's
 //! offset is added to the character's screen position.
 //!
-//! Types 2 and 3 are the character twins of the picture blinks (Blink A and
-//! Blink B): the setter keeps the colour, the interval and a phase,
-//! the step advances the phase, and the draw adds the blink's
-//! offset to the flash's. Types 7..=16 change the character's settings
-//! instead ([`CharacterChange`]); type 4 is an opacity offset
-//! ([`CharacterEffect::Opacity`]); type 52 attaches a picture to the character
-//! ([`crate::picture::PictureAttachments`]); type 51 draws extra character sheets over the base
-//! one ([`CharacterChange::OverlayLayer`]); types 5, 6 and 17..=49 are not emulated.
-//! The followers (`-7..=-3`) take every type in Game.exe (their slots).
+//! Types 2 and 3 are the character twins of the picture blinks (Blink A and Blink B): the effect
+//! keeps the colour, the interval and a phase, the step advances the phase, and the draw adds the
+//! blink's offset to the flash's. Types 7..=16 change the character's settings instead
+//! ([`CharacterChange`]); type 4 is an opacity offset ([`CharacterEffect::Opacity`]); type 52
+//! attaches a picture to the character ([`crate::picture::PictureAttachments`]); type 51 draws
+//! extra character sheets over the base one ([`CharacterChange::OverlayLayer`]); types 5, 6 and
+//! 17..=49 are not emulated. The followers (`-7..=-3`) take every type in Game.exe (their slots).
 
 use crate::actor::RouteTarget;
 use crate::direction::Direction;
@@ -56,11 +52,10 @@ pub enum CharacterEffect {
         /// Frames the tint fades out over.
         frames: i32,
     },
-    /// Type 4 "Opacity": `[header, frames, character, _, offset]`: an offset
-    /// added to the character's opacity, eased from the one shown now to
-    /// `offset` over `frames`; `-255` hides the character and `0` shows it as
-    /// it is. Not clamped when set; the draw clamps the sum to `0..=255`.
-    /// Confirmed in Game.exe (setter, draw and step paths).
+    /// Type 4 "Opacity": `[header, frames, character, _, offset]`: an offset added to the
+    /// character's opacity, eased from the one shown now to `offset` over `frames`; `-255` hides
+    /// the character and `0` shows it as it is. Not clamped when set; the draw clamps the sum to
+    /// `0..=255`.
     Opacity {
         /// The offset eased to.
         offset: i32,
@@ -98,10 +93,9 @@ pub enum CharacterEffect {
     },
 }
 
-/// A setting command 290 changes on a character (types 7..=16 through the
-/// jump table). Types 8 and 10..=14 read `int_args[4]`
-/// as it is (not as a reference), clamped to `0..=1`; the others resolve
-/// their arguments.
+/// A setting command 290 changes on a character (types 7..=16). Types 8 and 10..=14 read
+/// `int_args[4]` as it is (not as a reference), clamped to `0..=1`; the others resolve their
+/// arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CharacterChange {
     /// Type 7: pixel movement by `(int_args[4],
@@ -168,9 +162,8 @@ pub enum CharacterChange {
     /// Type 51 with the sheet name `<CLEAR>` ([`CLEAR_OVERLAYS`]): every overlay sheet comes
     /// off the character, the base sheet stays.
     ClearOverlays,
-    /// The types Game.exe takes and leaves out (5, 6, 17..=49 and
-    /// anything past 52 return at once, or reach a handler the engine
-    /// does not model): the command is valid and changes nothing.
+    /// The types Game.exe takes and leaves out (5, 6, 17..=49 and anything past 52 return at once,
+    /// or do something the engine does not model): the command is valid and changes nothing.
     NoOp,
 }
 
@@ -548,9 +541,9 @@ mod tests {
 
     #[test]
     fn a_rearmed_blink_a_draws_at_phase_one() {
-        // The UTF-8 3.x game map 151 event 4 "hero shade": `290 [33, 5, -2, 0, -40, -40,
-        // -35]` runs in a parallel event every frame, the setter resets the
-        // phase to 0, the hero's step makes it 1 and the draw follows.
+        // The UTF-8 3.x game map 151 event 4 "hero shade": `290 [33, 5, -2, 0, -40, -40, -35]` runs
+        // in a parallel event every frame, the command resets the phase to 0, the hero's step makes
+        // it 1 and the draw follows.
         let mut effects = CharacterEffects::default();
         for _ in 0..3 {
             effects.apply(CharacterEffect::Blink {
@@ -801,7 +794,7 @@ mod tests {
 
     #[test]
     fn the_opacity_offset_eases_from_where_it_is_to_the_target() {
-        // Confirmed in Game.exe: `to - (to - from) × remaining / total`, the count dropping once a step.
+        // As in Game.exe: `to - (to - from) × remaining / total`, the count dropping once a step.
         let mut effects = CharacterEffects::default();
         assert_eq!(effects.opacity_offset(), 0);
         effects.apply(CharacterEffect::Opacity {

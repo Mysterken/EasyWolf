@@ -82,8 +82,7 @@ fn save_data_read_check_is_one_for_a_save_that_loads() {
     assert_eq!(saves.int(-1, DEFAULT_SAVE_PATH, 9_000_024), 0);
     memory.write("Save/SaveData03.sav", b"not a save");
     assert_eq!(saves.int(3, DEFAULT_SAVE_PATH, 9_000_024), 0, "unreadable");
-    // Writing a save stores 1 in it, as Game.exe's writer does, so a
-    // loaded game carries it.
+    // Writing a save stores 1 in it, as Game.exe does, so a loaded game carries it.
     assert!(saves.save(4, DEFAULT_SAVE_PATH, &saved()));
     let written = saves.load(4, DEFAULT_SAVE_PATH).unwrap();
     assert_eq!(written.variables.system.get(&24), Some(&1));

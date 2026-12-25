@@ -560,8 +560,7 @@ fn the_pro_skip_marker_in_a_common_event_ends_the_whole_call_stack() {
 
 #[test]
 fn editor_debug_commands_are_silent_no_ops() {
-    // CE 112 "Create Equipment List" runs 107 at line 11:
-    // Game.exe's two handlers only set a flag and report success.
+    // CE 112 "Create Equipment List" runs 107 at line 11: Game.exe only sets a flag for both.
     let mut world = EventWorld::default();
     let commands = [command(106, &[]), command(107, &[])];
     let mut interpreter = EventInterpreter::new();

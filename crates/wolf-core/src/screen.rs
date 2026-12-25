@@ -1,7 +1,5 @@
-//! Screen color tone and flash (command 151), confirmed in Game.exe (handler
-//! and per-frame step), map zoom (command
-//! 290, target 2, see [`MapZoom`]) and the screen shake
-//! (command 280, see [`ScreenShake`]).
+//! Screen color tone and flash (command 151), as in Game.exe, map zoom (command 290, target 2, see
+//! [`MapZoom`]) and the screen shake (command 280, see [`ScreenShake`]).
 //!
 //! A tone is one offset per channel, red, green, blue: `-255` removes the
 //! channel, `0` leaves it, positive values brighten it. Command 151 gives
@@ -9,7 +7,7 @@
 //! `(c - 100) × 255 / 100`, truncated, in 16 bits. The tone changes from its
 //! current value to the new one over the command's frames + 1.
 //!
-//! Game.exe draws the map with `DxLib`'s draw brightness set to
+//! In Game.exe the map is drawn at brightness
 //! `255 + offset` (at most 255), so a darkening channel `v` becomes
 //! `v × (255 + offset) / 255`. A positive offset is added to every pixel
 //! drawn so far, `min(v + offset, 255)`, once over the whole map scene.
@@ -24,7 +22,6 @@
 //! alpha-blended at `remaining × 255 / total`, after
 //! the map and pictures and before the message windows.
 //!
-//! Both live in Game.exe's screen object.
 //! Each frame, after the main event and the parallel common events, its
 //! step eases the tone, `current = (start - target) × remaining
 //! / total + target`, before counting the frame, and counts the flash
@@ -187,9 +184,7 @@ impl ScreenTone {
 /// Zoom percentage of a map drawn at its own size.
 pub const ZOOM_NEUTRAL: i32 = 100;
 
-/// The map's zoom (command 290, target 2), confirmed in Game.exe: the setter
-/// on the map object and the per-frame step in the
-/// map update.
+/// The map's zoom (command 290, target 2), as in Game.exe: it advances one step each frame.
 ///
 /// The map, with its characters, is drawn scaled by `zoom / 100` around a
 /// fixed screen point, the center: a screen point `p` is drawn at
@@ -228,10 +223,10 @@ impl Default for MapZoom {
 }
 
 impl MapZoom {
-    /// The state as the 11 `i32` of the map record, as Game.exe's zoom
-    /// setter writes them: to x, from x, to y, from y, to zoom, from zoom (each target at the
-    /// lower address), total frames, frames left, then the center x,
-    /// center y and zoom shown. A neutral zoom is `[0, 0, 0, 0, 100, 100, 0, 0, 0, 0, 100]`.
+    /// The state as the 11 `i32` of the map record, as Game.exe saves them: to x, from x, to y,
+    /// from y, to zoom, from zoom (each target at the lower address), total frames, frames left,
+    /// then the center x, center y and zoom shown. A neutral zoom is `[0, 0, 0, 0, 100, 100, 0, 0,
+    /// 0, 0, 100]`.
     pub fn to_raw_words(&self) -> [i32; 11] {
         let (from, to, now) = (self.from, self.to, self.current);
         [
@@ -420,10 +415,8 @@ fn power_of_two(n: i32) -> i32 {
     1_i32.checked_shl(n.unsigned_abs()).unwrap_or(0)
 }
 
-/// The screen shake (command 280), confirmed in Game.exe: the handler
-/// the setter and the per-frame step in
-/// the map update (before the map's zoom and the
-/// events)..
+/// The screen shake (command 280), as in Game.exe: it steps each frame, before the map's zoom and
+/// the events.
 ///
 /// The vertical and horizontal shakes are separate (mode 0 "Vert. Shake"
 /// moves the screen up and down, mode 1 "Horz. Shake" left and right) and
@@ -929,9 +922,9 @@ pub enum CameraWrite {
     Y(i32),
 }
 
-/// What system variables 104 / 105 clamp and wrap their values by (The UTF-8 3.x game getter, setter): the map and the screen
-/// in pixels, and the tile size. Everything 0 until the runner knows the
-/// map, which leaves a position as it is and a write at 0.
+/// What system variables 104 / 105 clamp and wrap their values by (as in the UTF-8 3.x game): the
+/// map and the screen in pixels, and the tile size. Everything 0 until the runner knows the map,
+/// which leaves a position as it is and a write at 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CameraSpace {
     /// The map's size, `(W * ts, H * ts)`.

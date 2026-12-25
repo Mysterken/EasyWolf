@@ -139,9 +139,9 @@ pub(crate) fn tile_tag(tag_numbers: &[u8], raw: u32) -> u8 {
 }
 
 /// The passability slots of a tile stack from the top layer down, or slot 0 alone when every layer
-/// is empty: Game.exe's slot lookup answers 0 for the blank and default autotile ids
-/// (100000, 104444) and the layer loop ends on layer 0 with that slot, so a cell with no tile
-/// takes slot 0's flags (the border of a map filled with them is as solid as slot 0 says).
+/// is empty: Game.exe takes slot 0 for the blank and default autotile ids (100000, 104444) and the
+/// layer loop ends on layer 0 with that slot, so a cell with no tile takes slot 0's flags (the
+/// border of a map filled with them is as solid as slot 0 says).
 pub(crate) fn stack_slots_or_slot_zero(
     slots: impl Iterator<Item = usize>,
 ) -> impl Iterator<Item = usize> {
@@ -538,11 +538,10 @@ impl<'a> MapCollision<'a> {
         self.unit_tiles_open(at.x, at.y, 0, units.wrapping_add(1), false)
     }
 
-    /// Whether `(x, y)` is on the map and its tile stack takes a landing
-    /// character: Game.exe's tile check with direction 0 (from the
-    /// step test). From the top layer down, a tile blocked on all four
-    /// edges refuses, even when it matches the layer below; the first tile
-    /// that does not match the layer below accepts.
+    /// Whether `(x, y)` is on the map and its tile stack takes a landing character: Game.exe's tile
+    /// check with direction 0. From the top layer down, a tile blocked on all four edges refuses,
+    /// even when it matches the layer below; the first tile that does not match the layer below
+    /// accepts.
     fn landing_open(&self, x: i32, y: i32) -> bool {
         let Some(cell) = self.cell_index(x, y) else {
             return false;
@@ -696,11 +695,10 @@ impl UnitTiles<'_> {
     ///   position lies on the tile's edge (left / right: by `x`'s parity
     ///   and the column; down: even `y`; up: odd `y`).
     ///
-    /// Direction 0 (and 10) tests only full blocks. A diagonal direction
-    /// (1, 3, 7, 9) is refused: Game.exe's bit table (`1 << (dir / 2 − 1)`)
-    /// gives it no edge to test, and its movers split a diagonal into
-    /// cardinal tests instead ([`MapCollision::is_unit_step_open`]).
-    /// `loops` are the axes that wrap ([`Self::in_bounds`]).
+    /// Direction 0 (and 10) tests only full blocks. A diagonal direction (1, 3, 7, 9) is refused:
+    /// the edge bits (`1 << (dir / 2 − 1)`) give it no edge to test, and its movers split a
+    /// diagonal into cardinal tests instead ([`MapCollision::is_unit_step_open`]). `loops` are the
+    /// axes that wrap ([`Self::in_bounds`]).
     pub fn tiles_open(
         &self,
         x: i32,

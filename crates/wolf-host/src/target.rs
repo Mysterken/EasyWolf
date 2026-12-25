@@ -8,11 +8,11 @@
 /// What a game's executable does that its `Game.dat` does not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
-    /// The executable runs its legacy window branch (runtime settings cell
+    /// The executable runs its legacy window rule (runtime settings cell
     /// 35 is 0): the line spacing scaled by the tile size, the window
     /// defaults from the tile size, and the pictures drawn in the legacy
     /// order (negative IDs inside the scene, positive ones around the
-    /// windows). Else the screen branch, with every picture over
+    /// windows). Else the screen rule, with every picture over
     /// the scene.
     pub legacy_windows: bool,
     /// The executable draws the pictures with a negative ID inside the
@@ -21,11 +21,11 @@ pub struct Target {
     /// buckets -2 and -1 between the panorama and the last tile layer, and
     /// the fog after them: the title's dust shows over picture -1 in the
     /// native golden). The window branch is not implied: that game's stays
-    /// the screen branch.
+    /// the screen rule.
     pub negative_pictures_in_scene: bool,
 }
 
-/// The screen branch: the Sample Game, its v3 build, the v2 game and v2.24
+/// The screen rule: the Sample Game, its v3 build, the v2 game and v2.24
 /// (measured or not, nothing shows them in the legacy one).
 const SCREEN: Target = Target {
     legacy_windows: false,
@@ -38,7 +38,7 @@ const V300_TARGET: Target = Target {
     negative_pictures_in_scene: true,
 };
 
-/// The games measured to run the legacy branch, or to draw their negative
+/// The games measured to run the legacy rule, or to draw their negative
 /// pictures inside the scene, by `Game.dat` title.
 const TARGETS: &[(u64, Target)] = &[
     (V300_TITLE_KEY, V300_TARGET),

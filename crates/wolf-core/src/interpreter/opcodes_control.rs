@@ -169,17 +169,15 @@ pub(super) fn named_event_exists(
 ) -> bool {
     called_name(command, caller).is_some_and(|name| events.by_name(&name).is_some())
 }
-/// Command 210's call of a map event: the target is `int_args[0]` resolved as
-/// a reference, below 500,000 a map event ID of the map shown (`-1` the
-/// running event), and `int_args[1]` the page, resolved as a reference and
-/// 0 when left out. Game.exe's handler reads the page from the second
-/// argument after the opcode, which is `int_args[1]` here.
+/// Command 210's call of a map event: the target is `int_args[0]` resolved as a reference, below
+/// 500,000 a map event ID of the map shown (`-1` the running event), and `int_args[1]` the page,
+/// resolved as a reference and 0 when left out. Game.exe reads the page from the second argument
+/// after the opcode, which is `int_args[1]` here.
 ///
-/// `None` when the target is not a map event (a common event, or an ID
-/// below -1, which are [`call_frame`]'s). `Some(None)` when the event, or
-/// its page, is not on the map: Game.exe's routine leaves with status 1,
-/// so the command is understood and does nothing. `Some(Some((id, page, commands)))`
-/// when there is a page `page` of event `id` to run.
+/// `None` when the target is not a map event (a common event, or an ID below -1, which are
+/// [`call_frame`]'s). `Some(None)` when the event, or its page, is not on the map: Game.exe does
+/// nothing either, so the command is understood and does nothing. `Some(Some((id, page,
+/// commands)))` when there is a page `page` of event `id` to run.
 pub(super) fn map_event_call(
     command: &EventCommand,
     caller: &Scope<'_>,
@@ -605,9 +603,8 @@ pub(super) fn choice_prompt(
         opening: CHOICE_OPENING_UPDATES,
     })
 }
-/// Command 112, confirmed in Game.exe: `int_args[0]`
-/// holds the condition count (low nibble) and the else flag (`0x10`), as in
-/// 111; then one descriptor per condition `i`:
+/// Command 112, as in Game.exe: `int_args[0]` holds the condition count (low nibble) and the else
+/// flag (`0x10`), as in 111; then one descriptor per condition `i`:
 ///
 /// - bits 0..24: the string tested, a variable reference (`C[9]` is
 ///   `1600009`);
@@ -622,9 +619,8 @@ pub(super) fn choice_prompt(
 /// side is used as it is. The first condition that holds picks case
 /// `i + 1`; with none, the else case if flagged.
 ///
-/// Operators 4..=6 came with Ver 3.50
-/// ([`CompatProfile::string_condition_extended_operators`]): before it they
-/// are past Game.exe's table and never hold.
+/// Operators 4..=6 came with Ver 3.50 ([`CompatProfile::string_condition_extended_operators`]):
+/// before it they are unknown to Game.exe and never hold.
 ///
 /// `None` (skipped) when a side does not name a string (how Game.exe reads
 /// a number as a string is not confirmed) or for an operator above 6.
@@ -670,13 +666,11 @@ pub(super) fn evaluate_string_condition(
     }
     Some((header & CONDITION_ELSE_FLAG != 0).then_some(CaseTarget::Else))
 }
-/// String operator `op` of command 112 (jump table): `0`
-/// equal, `1` not equal, `2` `left` contains `right`, `3` starts with it, `4`
-/// does not contain it, `5` ends with it. Game.exe compares bytes (`find`
-/// on the Shift-JIS strings); this compares the decoded text. Its search
-/// finds nothing for an empty `right` (it returns `npos` at once), so an
-/// empty `right` is not contained, started or ended with: `2`, `3` and `5`
-/// are false and `4` true. `None` for 6 ([`regex_matches`]) and above.
+/// String operator `op` of command 112: `0` equal, `1` not equal, `2` `left` contains `right`, `3`
+/// starts with it, `4` does not contain it, `5` ends with it. Game.exe compares bytes (on the
+/// Shift-JIS strings); this compares the decoded text. Its search finds nothing for an empty
+/// `right`, so an empty `right` is not contained, started or ended with: `2`, `3` and `5` are false
+/// and `4` true. `None` for 6 ([`regex_matches`]) and above.
 pub(super) fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
     let searchable = !right.is_empty();
     Some(match op {
@@ -693,19 +687,15 @@ pub(super) fn string_holds(op: i32, left: &str, right: &str) -> Option<bool> {
 const STRING_FIRST_350_OPERATOR: i32 = 4;
 /// Operator 6 of command 112: the regular expression match.
 pub(super) const STRING_REGEX_MATCH: i32 = 6;
-/// Command 112's operator 6: whether all of `text` matches
-/// `pattern`. Game.exe widens both strings, builds a
-/// `std::wregex` from the pattern with the default (ECMAScript) syntax
-/// and calls `std::regex_match`
-/// (`_Matcher::_Match` with `_Full` set), so a pattern found inside the text
-/// is not enough: `"W.*"` holds for `"Wolf"`, `"ol"` does not.
+/// Command 112's operator 6: whether all of `text` matches `pattern`. Game.exe widens both strings,
+/// builds a `std::wregex` from the pattern with the default (ECMAScript) syntax and matches the
+/// whole text (`_Matcher::_Match` with `_Full` set), so a pattern found inside the text is not
+/// enough: `"W.*"` holds for `"Wolf"`, `"ol"` does not.
 ///
-/// An invalid pattern throws `std::regex_error`; the handler's catch block
-/// shows the error text and goes on with the next condition,
-/// this one not holding. Patterns are read by the `regex` crate, which
-/// rejects what it lacks (backreferences, lookaround): those conditions do
-/// not hold either. Classes such as `\d` and `\w` follow Unicode here; what
-/// `regex_traits<wchar_t>` puts in them is not confirmed.
+/// For an invalid pattern Game.exe shows the error text and goes on with the next condition, this
+/// one not holding. Patterns are read by the `regex` crate, which rejects what it lacks
+/// (backreferences, lookaround): those conditions do not hold either. Classes such as `\d` and `\w`
+/// follow Unicode here; what Game.exe puts in them is not confirmed.
 pub(super) fn regex_matches(text: &str, pattern: &str) -> bool {
     // Checked alone first (in the cache): wrapping an unbalanced pattern (`a)|(b`) could
     // make it valid.
@@ -746,8 +736,7 @@ pub(super) fn jump_to_case(
     }
     commands.len()
 }
-/// The π Game.exe's angle functions use (a stored double, less
-/// precise than [`std::f64::consts::PI`]).
+/// The π Game.exe's angle functions use (less precise than [`std::f64::consts::PI`]).
 // The shorter value is the point: it changes truncated results.
 #[allow(clippy::approx_constant)]
 pub(super) const ANGLE_PI: f64 = 3.141_592_653_5;

@@ -199,13 +199,11 @@ pub(super) fn load_bgs(data: &SaveData) -> Vec<AudioRequest> {
         }))
         .collect()
 }
-/// Puts a loaded save's state into the world: its variables (the
-/// read-only system variables the host sets are kept), every common
-/// event's self variables, the party, and, from a Game.exe save, the
-/// changeable database and the pictures. System variable 24 reads 1, as
-/// Game.exe's loader marks the state it read before copying
-/// it into the running game, and system variable 25 is the `slot` loaded
-/// (a boot common event loads slot 1 until it reads 1 there).
+/// Puts a loaded save's state into the world: its variables (the read-only system variables the
+/// host sets are kept), every common event's self variables, the party, and, from a Game.exe save,
+/// the changeable database and the pictures. System variable 24 reads 1, as Game.exe marks the
+/// state it loads, and system variable 25 is the `slot` loaded (a boot common event loads slot 1
+/// until it reads 1 there).
 ///
 /// The save's database replaces the engine's values when its types and
 /// fields are the engine's ([`Databases::restore_variable`]); one that
@@ -449,7 +447,7 @@ pub(super) fn transfer_transition(command: &EventCommand) -> Option<bool> {
 /// "Transfer to A" sits at (11, 26)). `int_args[5]`, when present, is the
 /// facing (resolved, kept when it is not 1..=9 or is 5).
 ///
-/// Game.exe's handler:
+/// As in Game.exe:
 /// - target `-1` is the hero; `-10001` the hero, to the row `int_args[1]`
 ///   (resolved) of `SysDataBase` type 7, whose fields 0, 1 and 2 are the
 ///   map ID, x and y, each resolved as a reference, the coordinates in

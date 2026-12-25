@@ -447,7 +447,7 @@ fn effects_shift_and_tint_pictures() {
         (0, 0),
     );
     assert_eq!(fb.get_pixel(0, 0), Some(Color::BLACK), "moved away");
-    // The tint scales the brightness (`SetDrawBright`): +254 red
+    // The tint scales the brightness (draw brightness): +254 red
     // is 509/255 of the texture's 100 (the part above 255 is the second
     // additive pass), -254 blue is 1/255 of it.
     assert_eq!(fb.get_pixel(4, 3), Some(Color::rgb(199, 100, 0)));
@@ -1503,7 +1503,7 @@ fn rotation_pivot_follows_game_exe_rounding() {
     assert_eq!(pivot(Anchor::BottomRight, (10, 10)), (7, 8));
     assert_eq!(pivot(Anchor::TopCenter, (10, 10)), (10, 11));
     assert_eq!(pivot(Anchor::BottomCenter, (10, 10)), (10, 8));
-    // Truncation is toward zero, as `cvttss2si`.
+    // Truncation is toward zero, as in Game.exe.
     assert_eq!(pivot(Anchor::TopLeft, (-4, -4)), (-1, -2));
     // Zoom scales the box first.
     let zoomed = rotation_pivot(Anchor::TopLeft, (0, 0), (4, 2), (200, 300));

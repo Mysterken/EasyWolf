@@ -20,11 +20,10 @@ pub(super) fn angle_of(x: i32, y: i32) -> i32 {
 pub(super) fn angle_of_full_turn(x: i32, y: i32) -> i32 {
     truncate(f64::from(y).atan2(f64::from(x)) / ANGLE_PI * 1800.0 + 3600.0).rem_euclid(3600)
 }
-/// The angle functions of assignment codes 9..12 (Game.exe, jump
-/// tables), on the destination `current` and the
-/// operand `value`; `None` for other codes. Angles are in tenths of a
-/// degree, and every result is truncated toward 0 (`cvttsd2si`), so
-/// `sin 300` is 499 for the 0.49999999998 the game's π gives:
+/// The angle functions of assignment codes 9..12 (as in Game.exe), on the destination `current` and
+/// the operand `value`; `None` for other codes. Angles are in tenths of a degree, and every result
+/// is truncated toward 0 (as Game.exe truncates), so `sin 300` is 499 for the 0.49999999998 the
+/// game's π gives:
 ///
 /// - `9` the angle of the point `(current, value)`: `(3600 - t) % 3600` for
 ///   `t = atan2(value, current) / -π * 1800`, in `0..3600`, 0
@@ -145,9 +144,9 @@ pub(super) fn combine(op: i32, a: i32, b: i32, random: &mut dyn RandomSource) ->
         7 => a | b,
         8 => a ^ b,
         9 => shift(a, b),
-        // Game.exe's table ends at 9: a larger operator (the editor writes 15
-        // for "no second operation") bypasses it; Game.exe then reads an
-        // uninitialized slot in integers, and `a` stands in for it.
+        // The operators end at 9: a larger one (the editor writes 15 for "no second operation")
+        // bypasses it; Game.exe then reads an uninitialized slot in integers, and `a` stands in for
+        // it.
         _ => a,
     })
 }
@@ -201,12 +200,12 @@ pub(super) fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> 
         _ => return angle_function(op, current, value),
     })
 }
-/// [`assign_variable`] in real numbers (Game.exe's real-number assignment table), the value
-/// `value` a double, every result truncated toward 0 and saturated:
+/// [`assign_variable`] in real numbers (as Game.exe assigns real numbers), the value `value` a
+/// double, every result truncated toward 0 and saturated:
 ///
 /// - `0..=4` `= += -= *= /=` in doubles (a `*=` by a factor that saturates multiplies by 1, a
 ///   `/=` by 0 divides by 1);
-/// - `5` the integer remainder `current % trunc(value)` (`idiv`, a divisor of 0 acts as 1);
+/// - `5` the integer remainder `current % trunc(value)` (a divisor of 0 acts as 1);
 /// - `6` / `7` at least / at most, compared in doubles: `trunc(value)` when it wins, else
 ///   `current`;
 /// - `8` the absolute value: `trunc(value)`, negated for a negative `value`;
@@ -250,8 +249,8 @@ pub(super) fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
         _ => return None,
     })
 }
-/// The integer value of operand `raw`: a number, a variable, or a string
-/// variable read as a decimal number (Game.exe parses it with `atoi`).
+/// The integer value of operand `raw`: a number, a variable, or a string variable read as a decimal
+/// number (read as C's `atoi` reads it, as in Game.exe).
 pub(super) fn operand(scope: &Scope<'_>, raw: i32) -> i32 {
     scope
         .get_string(raw)
@@ -406,11 +405,9 @@ impl VariableOps {
     }
 }
 
-/// Command 121: `[dest, a, b, flags]`, confirmed in Game.exe and
-/// matched against the comments next to the Sample Game's 4,148 variable
-/// operations. Bits 12..16 of `flags` combine `a` and `b` ([`combine`]);
-/// bits 8..12 apply the result to `dest` ([`assign_variable`]); the low
-/// byte holds [`variable_flags`]:
+/// Command 121: `[dest, a, b, flags]`, matched against the comments next to the Sample Game's 4,148
+/// variable operations. Bits 12..16 of `flags` combine `a` and `b` ([`combine`]); bits 8..12 apply
+/// the result to `dest` ([`assign_variable`]); the low byte holds [`variable_flags`]:
 ///
 /// - `0x04` / `0x08`: `a` / `b` is a plain number ("1100000000" and
 ///   "1000000" in CE 79, `C[11] = 1600000 + C[0]` in CE 37);

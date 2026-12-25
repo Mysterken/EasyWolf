@@ -2,9 +2,9 @@
 //! per pixel (`0` shows what is drawn, `0xFF` hides it), written by fills and by mask images,
 //! and read by the pictures, the characters and the map whose mask flag is on.
 //!
-//! The core records the writes in order ([`MaskState::ops`]); the renderer rasterizes them into
-//! the buffer (Game.exe draws them into its mask screen as they come, and records them too).
-//! Confirmed in Game.exe `v3.691` (the handler's target 3 branch).
+//! The core records the writes in order ([`MaskState::ops`]); the renderer rasterizes them into the
+//! buffer (Game.exe draws them into its mask screen as they come, and records them too). As in
+//! Game.exe `v3.691` (target 3).
 //!
 //! A Game.exe save lists that history and flags the pictures and characters the mask clips
 //! ([`SavedMask`]).

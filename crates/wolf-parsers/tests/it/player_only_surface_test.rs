@@ -287,13 +287,12 @@ fn the_wording_scan_tells_claims_from_disclaimers() {
     assert_eq!(affirmative_claims("ok\nExtract it"), ["line 2: extract"]);
 }
 
-/// Hex numbers of address width in the confirmed executables' code, data and
-/// heap ranges that are values, not addresses: command headers, a 24-bit
+/// Hex numbers of address width that look like addresses but are values: command headers, a 24-bit
 /// sample bound and a color.
 const NOT_ADDRESSES: [u64; 4] = [0x98_2000, 0x99_2000, 0x80_0000, 0x64_6464];
 
-/// The `0x` numbers of six to eight digits in `line` that fall where the
-/// confirmed executables keep their code, data and heap.
+/// The `0x` numbers of six to eight digits in `line` that fall in the ranges that read as
+/// addresses.
 fn executable_addresses(line: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = line;

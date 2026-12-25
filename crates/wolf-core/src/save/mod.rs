@@ -89,10 +89,9 @@ pub const SYSTEM_CURRENT_SAVE: u32 = 25;
 /// System variable 29, the play time in seconds (`Editor.Lang.SystemValue.txt`).
 pub const SYSTEM_PLAY_TIME: u32 = 29;
 
-/// The frames a second of the system block's play counter: its word reads 3622 in the save the slot list shows as 0:01, whose
-/// common event splits system variable 29 into `n / 3600` hours and
-/// `n % 3600 / 60` minutes. Inferred from the five saves we have, not confirmed
-/// in Game.exe's reader of the variable.
+/// The frames a second of the system block's play counter: its word reads 3622 in the save the slot
+/// list shows as 0:01, whose common event splits system variable 29 into `n / 3600` hours and `n %
+/// 3600 / 60` minutes. Inferred from the five saves we have, not confirmed in Game.exe.
 pub(crate) const PLAY_FRAMES_PER_SECOND: i32 = 60;
 
 /// The file 221 / 222 / 220 use when no file name is given: slot `n` is
@@ -182,7 +181,7 @@ pub type SaveEntropy = Rc<dyn Fn() -> u8>;
 /// | `0x14` | `0x7B` | early v2.00 |
 /// | `0x15` | `0x7D` | v2.00 to v2.10 |
 /// | `0x16` | `0x80` | v2.20 to v2.24z |
-/// | `0x20` | `0x9E` | v3 remakes (no executable of this length read) |
+/// | `0x20` | `0x9E` | v3 remakes (no build of this length seen) |
 /// | `0x23` | `0x8A` | v3.05 to v3.396 |
 /// | `0x26` | `0x99` | v3.599 to v3.651 |
 /// | `0x29` | `0x9E` | v3.69 |

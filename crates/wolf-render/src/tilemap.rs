@@ -27,9 +27,8 @@ pub enum StarFilter {
     NonStarOnly,
     /// Roofs, canopies and archways, drawn over characters.
     StarOnly,
-    /// Game.exe's tile pass 0: per cell, the
-    /// layers from the bottom, up to the first star or triangle tile. A
-    /// plain tile above such a tile is left to the later passes.
+    /// Game.exe's first tile pass: per cell, the layers from the bottom, up to the first star or
+    /// triangle tile. A plain tile above such a tile is left to the later passes.
     GroundPass,
     /// What [`Self::GroundPass`] and [`Self::TriangleChipsOnly`] leave: the
     /// star tiles and every tile above a star in its cell. Same tiles as

@@ -1985,8 +1985,8 @@ fn a_page_less_event_with_a_sprite_animates_along_a_move_route() {
     let (m, t) = floor();
     let tiles = MapCollision::new(&m, &t);
     let context = context(&tiles, (8, 8));
-    // Command 201's setter: eight steps right, 8 ticks each. The cycle
-    // takes its next pattern every 11 ticks of unbroken walking.
+    // Command 201: eight steps right, 8 ticks each. The cycle takes its next pattern every 11 ticks
+    // of unbroken walking.
     let route = forced(0, vec![cmd(2, &[]); 8]);
     actor.start_forced_route(route, None, &context, &mut DetachedHost);
     let columns: Vec<usize> = (0..64)
@@ -3212,8 +3212,8 @@ fn an_event_given_a_sprite_at_runtime_becomes_solid() {
 
 #[test]
 fn the_hero_starts_with_walk_animation_on_and_idle_animation_off() {
-    // Game.exe's character constructor: walk animation on, idle animation off, animation
-    // frequency 2 (the `Player`'s own).
+    // A Game.exe character starts with walk animation on, idle animation off, animation frequency 2
+    // (the `Player`'s own).
     let hero = EventActor::hero();
     assert!(hero.has_option(page_options::WALK_ANIMATION));
     assert!(!hero.has_option(page_options::IDLE_ANIMATION));

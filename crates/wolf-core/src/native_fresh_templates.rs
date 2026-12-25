@@ -1,7 +1,6 @@
-//! The system blocks a fresh stream starts from: one per decoded layout, probed
-//! across the slot saves of the three builds. Each is the block of a game
-//! at its first frame: the play time and counter 0, no music playing, the
-//! music's volume, pitch and pan at 100, 100 and 0. Everything else in the
+//! The system blocks a fresh stream starts from: one per decoded layout, taken from the slot saves
+//! of the three builds. Each is the block of a game at its first frame: the play time and counter
+//! 0, no music playing, the music's volume, pitch and pan at 100, 100 and 0. Everything else in the
 //! block is a constant of the build.
 
 /// The `0x9E` layout (the Sample Game): 842 bytes.

@@ -51,9 +51,8 @@ pub(super) const LITERAL_LIMIT: i32 = 1_000_000;
 /// instead of tiles. `Some(true)` if the event should wait for the scroll,
 /// `None` for the operations not decoded.
 ///
-/// Game.exe switches on the operation first (`v3.691`): only the scroll reads
-/// `int_args[1..=2]` (a scroll without them is not decoded); return, lock and unlock need just
-/// the header.
+/// Game.exe (`v3.691`) looks at the operation first: only the scroll reads `int_args[1..=2]` (a
+/// scroll without them is not decoded); return, lock and unlock need just the header.
 pub(super) fn scroll_screen(
     command: &EventCommand,
     scope: &Scope<'_>,
@@ -217,9 +216,8 @@ pub(super) fn evaluate_condition(command: &EventCommand, scope: &Scope<'_>) -> O
     }
     Some(CaseTarget::Else)
 }
-/// Command 151, confirmed in Game.exe (`v3.691`):
-/// `(flash, percent, frames)`, for [`ScreenTone::flash`] when `flash`, else
-/// [`ScreenTone::change`]; `None` when there is no header.
+/// Command 151, as in Game.exe `v3.691`: `(flash, percent, frames)`, for [`ScreenTone::flash`] when
+/// `flash`, else [`ScreenTone::change`]; `None` when there is no header.
 ///
 /// With five or more arguments, `[header, frames, red, green, blue, ..]`, the colors are
 /// references (any padded argument past the fifth is ignored). With fewer, `[colors, frames]`:
@@ -241,8 +239,7 @@ pub(super) fn screen_tone_command(
     };
     Some((header & SCREEN_TONE_FLASH != 0, percent, frames))
 }
-/// Command 270, confirmed in Game.exe, on the party's
-/// sprites ([`Party`]). Bits 0..4 of `int_args[0]`:
+/// Command 270, as in Game.exe, on the party's sprites ([`Party`]). Bits 0..4 of `int_args[0]`:
 ///
 /// - `1`: insert the sprite at position `int_args[1]` (1 the leader): the
 ///   literal `str_args[0]`, or with bit `0x100` the string `int_args[2]`
@@ -294,8 +291,8 @@ pub(super) enum ScreenEffect {
 }
 /// Lowest screen x a mask image is written at (Game.exe clamps to `0xffffd8f2`).
 const MASK_MIN_X: i32 = -9998;
-/// Command 290 on the screen and all pictures (handler, target 3, `kind = (header >> 4) & 0xFF`),
-/// resolved in `scope`; `None` for other targets. Confirmed in Game.exe `v3.691`:
+/// Command 290 on the screen and all pictures (target 3, `kind = (header >> 4) & 0xFF`), resolved
+/// in `scope`; `None` for other targets. As in Game.exe `v3.691`:
 ///
 /// - `0` resets every picture's effects and mask flag and the mask buffer;
 /// - `1` / `2` turn the mask flag of the pictures `minmax(int_args[2], int_args[3])` on / off;
@@ -362,10 +359,8 @@ pub(super) fn screen_effect_command(
 pub(super) const EFFECT_TARGET_MAP: i32 = 2;
 /// Header bits 4..12 of command 290: the effect type.
 pub(super) const EFFECT_TYPE_MASK: i32 = 0xFF0;
-/// Command 290 on the map, resolved in `scope`: `[x, y, percent, frames]`
-/// for [`MapZoom::change`], or `None` for other targets. Confirmed in Game.exe
-/// (reached from the handler when header bits 0..4
-/// are `2`).
+/// Command 290 on the map, resolved in `scope`: `[x, y, percent, frames]` for [`MapZoom::change`],
+/// or `None` for other targets. Selected when header bits 0..4 are `2`.
 ///
 /// The map has one effect type, `0` (bits 4..12), the zoom; Game.exe does
 /// nothing for other types, which are reported here. `[header, frames, _,

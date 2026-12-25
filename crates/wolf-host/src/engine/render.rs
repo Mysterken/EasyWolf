@@ -771,10 +771,9 @@ impl EngineHost {
         true
     }
 
-    /// Shows what stands in for the scene, `true` when it does: a frozen screen is not drawn
-    /// (the frame kept shows), and command 130 mode 2's first run shows nothing but the
-    /// transition, over the cleared screen (the engine's clear color; provisional, Game.exe's
-    /// clear was not confirmed).
+    /// Shows what stands in for the scene, `true` when it does: a frozen screen is not drawn (the
+    /// frame kept shows), and command 130 mode 2's first run shows nothing but the transition, over
+    /// the cleared screen (the engine's clear color; provisional, not confirmed in Game.exe).
     fn render_held_frame(&mut self) -> bool {
         if self.events.world.screen_transition.frozen
             && let Some(frozen) = &self.frozen_frame
@@ -1112,7 +1111,7 @@ impl EngineHost {
             text: skin.text_color(KEY_INPUT_TEXT_ROW),
             ime_bg: skin.text_colors.get(KEY_INPUT_IME_ROW).copied(),
             underline: skin.text_color(KEY_INPUT_UNDERLINE_ROW),
-            // `SetKeyInputStringColor`'s cursor color is the text color.
+            // The cursor takes the text color.
             cursor: skin.text_color(KEY_INPUT_TEXT_ROW),
         };
         let at = (

@@ -409,11 +409,9 @@ fn party_operations_3_4_9_and_10_ask_the_hero_to_switch_synchro_and_following() 
 
 #[test]
 fn party_remove_replace_and_remove_by_sprite() {
-    // The v2 game (handler): 0 empties the slot at
-    // the position, 2 sets it without moving the others (`[2, 1]` swaps
-    // the hero's sheet all over the game), 3 empties every slot holding
-    // the sprite; the follower operations 3..=6, 9 and 10 change nothing
-    // here.
+    // The v2 game: 0 empties the slot at the position, 2 sets it without moving the others (`[2,
+    // 1]` swaps the hero's sheet all over the game), 3 empties every slot holding the sprite; the
+    // follower operations 3..=6, 9 and 10 change nothing here.
     let mut world = EventWorld::default();
     for (position, file) in [(1, "C.png"), (1, "B.png"), (1, "A.png")] {
         world.party.insert(position, file);
@@ -454,8 +452,7 @@ fn party_remove_replace_and_remove_by_sprite() {
 
 #[test]
 fn transition_commands_keep_the_settings_and_run_on() {
-    // Sample Game CE 48 line 162: no image, 10 frames, "(Wait)".
-    // Game.exe stores them and returns 1.
+    // Sample Game CE 48 line 162: no image, 10 frames, "(Wait)". Game.exe stores them and goes on.
     let commands = [command(160, &[-1, 0x0001_000A]), message("after")];
     let (mut interpreter, mut world) = run(&commands);
     assert_eq!(interpreter.resume(&NONE, &mut world), shown("after"));

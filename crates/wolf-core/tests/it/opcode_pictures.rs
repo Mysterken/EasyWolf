@@ -945,8 +945,8 @@ fn picture_z_order_is_set_by_effect_28_and_read_by_field_23() {
 
 #[test]
 fn non_picture_updates_and_command_240_run_on() {
-    // 177 / 178 set Game.exe's flag and return 1; 240 without a tileset to
-    // change (or short of its flags) changes nothing and goes on.
+    // 177 / 178 set Game.exe's flag and go on; 240 without a tileset to change (or short of its
+    // flags) changes nothing and goes on.
     let commands = [
         command(OPCODE_STOP_NON_PIC, &[0]),
         command(OPCODE_RESUME_NON_PIC, &[0]),
@@ -1039,10 +1039,9 @@ fn screen_mask_commands_set_pictures_mask_ops_characters_and_map() {
     assert!(world.mask.active && world.mask.ops.is_empty());
 }
 
-/// Before 3.00 `\wE[n]` is no code: v2.24 and v2.2961 show `\wE[3]` as its six characters
-/// (a 14-character line measured natively), v3.05 on set the border with it
-///. A text picture and a message show it alike; `\E` borders in
-/// both eras.
+/// Before 3.00 `\wE[n]` is no code: v2.24 and v2.2961 show `\wE[3]` as its six characters (a
+/// 14-character line measured in Game.exe), v3.05 on set the border with it. A text picture and a
+/// message show it alike; `\E` borders in both eras.
 #[test]
 fn the_border_width_code_is_text_in_v2_data() {
     use wolf_core::CompatProfile;

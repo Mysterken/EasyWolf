@@ -965,7 +965,7 @@ fn info_issues(args: &[i32], issues: &mut Issues) {
     // argument reads as 0 with the assignment still run: neither is a skip.
     let header = args[1];
     let source = (header >> 12) & 0x0F;
-    // Game.exe's handler writes nothing for the other sources.
+    // Game.exe writes nothing for the other sources.
     if !(1..=4).contains(&source) {
         return;
     }

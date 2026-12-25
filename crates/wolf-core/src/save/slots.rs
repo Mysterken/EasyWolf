@@ -7,9 +7,9 @@ use super::*;
 const SLOT_STEM: &str = "SaveData";
 
 impl Saves {
-    /// Writes `data` as the save of `slot` and `path`, with system
-    /// variable 24 set to 1 as Game.exe's writer sets it; false for a negative slot or when the host cannot write.
-    /// A Game.exe save when one can be written ([`Self::write_save`]).
+    /// Writes `data` as the save of `slot` and `path`, with system variable 24 set to 1 as Game.exe
+    /// does; false for a negative slot or when the host cannot write. A Game.exe save when one can
+    /// be written ([`Self::write_save`]).
     pub fn save(&self, slot: i32, path: &str, data: &SaveData) -> bool {
         self.write_save(slot, path, data) != SaveWrite::Failed
     }

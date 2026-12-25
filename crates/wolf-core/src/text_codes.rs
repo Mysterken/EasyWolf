@@ -9,13 +9,12 @@
 //!   `\cself[n]`, `\udb[a:b:c]`, `\cdb[a:b:c]`, `\sdb[a:b:c]`, and the XY
 //!   array cells `\xy[a:x:y]` and `\xyN[name:x:y]`. They nest:
 //!   `\f[\cself[18]]` resolves `\cself[18]` first;
-//! - formatting codes, which display no text: `\f[n]` font size, `\m[n]`
-//!   line size, `\c[n]` color, `\font[n]`, `\-[n]` letter spacing, `\mx[n]`,
-//!   `\my[n]` shifts, `\ax[n]`, `\ay[n]` positions, `\sp[n]` speed,
-//!   `\space[n]` line height, `\isize[n]` icon size, `\E` / `\N` borders,
-//!   `\A+` / `\A-` anti-aliasing, and the display controls `\>`, `\<`;
-//!   also, from the editor's help and Game.exe's marker table, `\cR[n]` ruby color, `\fR[n]` ruby size, `\f+[n]`, `\wE[n]`,
-//!   `\cE[n]`, `\cS[n]`, `\bx[n]`, `\sh+` / `\sh-` and `\se[file]`;
+//! - formatting codes, which display no text: `\f[n]` font size, `\m[n]` line size, `\c[n]` color,
+//!   `\font[n]`, `\-[n]` letter spacing, `\mx[n]`, `\my[n]` shifts, `\ax[n]`, `\ay[n]` positions,
+//!   `\sp[n]` speed, `\space[n]` line height, `\isize[n]` icon size, `\E` / `\N` borders, `\A+` /
+//!   `\A-` anti-aliasing, and the display controls `\>`, `\<`; also, from the editor's help and
+//!   Game.exe's markers, `\cR[n]` ruby color, `\fR[n]` ruby size, `\f+[n]`, `\wE[n]`, `\cE[n]`,
+//!   `\cS[n]`, `\bx[n]`, `\sh+` / `\sh-` and `\se[file]`;
 //! - the message controls `\.` (wait 16 frames), `\!` (wait for a key) and
 //!   `\^` (close without one), kept as [`TextSpan::Control`];
 //! - `\i[n]` / `\iS[n]` show icon `n` and `\img[path]` / `\imgS[path]` the
@@ -34,10 +33,9 @@
 //! Escapes not in the list, and value codes the caller cannot resolve, stay
 //! as written.
 //!
-//! Command 122 and 112 read their strings through [`encode_markers`], which
-//! compiles the recognised codes into `0x01` markers the way Game.exe's text compiler does;
-//! [`expand`] reads a marker like the code it came from, so a string
-//! compiled when it was stored and one written out in full show alike.
+//! Command 122 and 112 read their strings through [`encode_markers`], which compiles the recognised
+//! codes into `0x01` markers the way Game.exe does; [`expand`] reads a marker like the code it came
+//! from, so a string compiled when it was stored and one written out in full show alike.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -72,8 +70,7 @@ const BARE_FORMATTING: [(&str, FormatCode); 10] = [
 pub const DOT_WAIT_FRAMES: u32 = 16;
 /// Passes resolving nested value codes, innermost first.
 const MAX_VALUE_PASSES: usize = 16;
-/// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`
-/// (in the code encoder), so they reach ±5000.
+/// Game.exe stores pen positions and moves biased by 5000 in `0..=10000`, so they reach ±5000.
 const MAX_PEN_OFFSET: i32 = 5000;
 /// `\-[n]` is held within this either way.
 const MAX_LETTER_SPACING: i32 = 100;
@@ -96,8 +93,8 @@ pub enum Align {
     Right,
 }
 
-/// A formatting code that sizes or places the text after it. Arguments are
-/// read like Game.exe's encoder reads them (`atoi`, so a non-number is 0).
+/// A formatting code that sizes or places the text after it. Arguments are read as Game.exe reads
+/// them (like C's `atoi`, so a non-number is 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutCode {
     /// `\f[n]`: font size of the following text.
@@ -387,8 +384,7 @@ pub enum TextSpan {
     },
 }
 
-/// What a message control does when the message's display reaches it
-/// (Game.exe's code dispatcher).
+/// What a message control does when the message's display reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogControl {
     /// `\.`: the display waits this many frames.
@@ -853,11 +849,9 @@ pub(crate) fn without_markers(text: &str) -> String {
 /// `raw` with its value codes replaced by `value(name, arg)` where that
 /// returns a value; formatting codes, tags and `\\` stay as written.
 ///
-/// Command 122 stores a literal string this way: Game.exe's handler
-/// runs it through the value-code expander before
-/// assigning it, so Sample Game CE 179 can build `C[7]` from
-/// `"..\f[\cself[17]]\cself[7]"` (the name already in `C[7]`) and show it
-/// as the text picture `"\cself[7]"`.
+/// Command 122 stores a literal string this way: Game.exe expands its value codes before assigning
+/// it, so Sample Game CE 179 can build `C[7]` from `"..\f[\cself[17]]\cself[7]"` (the name already
+/// in `C[7]`) and show it as the text picture `"\cself[7]"`.
 pub fn expand_values(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
     let mut text = raw.to_owned();
     for _ in 0..MAX_VALUE_PASSES {
@@ -869,13 +863,11 @@ pub fn expand_values(raw: &str, value: impl Fn(&str, &str) -> Option<String>) ->
     text
 }
 
-/// A regular expression pattern with its embedded values filled in, as
-/// command 112's operator 6 reads its right side:
-/// each `<<inner>>` (`inner` holding no `<` or `>`, found left to right
-/// with Game.exe's own `std::regex` `<<([^<>]+)>>`) is replaced by `inner`
-/// run through [`expand_values`], without the brackets.
-/// Everything else stays as written, so the pattern's own escapes (`\d`,
-/// `\\`) are not read as text codes.
+/// A regular expression pattern with its embedded values filled in, as command 112's operator 6
+/// reads its right side: each `<<inner>>` (`inner` holding no `<` or `>`, found left to right as
+/// the regular expression `<<([^<>]+)>>` does) is replaced by `inner` run through
+/// [`expand_values`], without the brackets. Everything else stays as written, so the pattern's own
+/// escapes (`\d`, `\\`) are not read as text codes.
 pub fn expand_regex_values(pattern: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
     #[allow(
         clippy::expect_used,
@@ -1011,9 +1003,8 @@ const NUMBERED_MARKERS: [(&str, u8, Number); 19] = [
     ("s", marker_tag::SPEED, Number::Small { trailer: true }),
 ];
 
-/// `raw` as Command 122 and 112 keep a string: its value codes replaced by
-/// `value(name, arg)` ([`expand_values`]), then each text code
-/// compiled to the marker Game.exe's text compiler makes of it.
+/// `raw` as Command 122 and 112 keep a string: its value codes replaced by `value(name, arg)`
+/// ([`expand_values`]), then each text code compiled to the marker Game.exe makes of it.
 ///
 /// A marker is `0x01`, its length less one, a tag, and the argument:
 /// the bare codes (`\\`, `\E`, `\N`, `\<`, `\>`, `\.`, `\!`, `\^`, `\A+`,
@@ -2395,7 +2386,7 @@ mod tests {
 
     #[test]
     fn unknown_and_unrepresentable_codes_stay_as_written() {
-        // Game.exe's compiler reads `\wE[` but never `\w[`.
+        // Game.exe reads `\wE[` but never `\w[`.
         for raw in [
             r"\w[20]",
             r"\cR[3]",

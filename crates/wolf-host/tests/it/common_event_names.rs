@@ -1,6 +1,6 @@
-//! Command 300 calls the common event that carries a name, the LAST one when several share it
-//! (Game.exe's name table keeps the highest ID), and an unnamed event is never callable by name.
-//! A game that ships the editor's template event next to its own redefinition of it runs its own.
+//! Command 300 calls the common event that carries a name, the LAST one when several share it (in
+//! Game.exe the highest ID wins), and an unnamed event is never callable by name. A game that ships
+//! the editor's template event next to its own redefinition of it runs its own.
 
 use pretty_assertions::assert_eq;
 use wolf_core::CommonEvents;

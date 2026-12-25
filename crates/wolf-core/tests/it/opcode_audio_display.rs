@@ -1771,7 +1771,7 @@ fn bgm_commands_set_the_playing_volume_and_pitch() {
         world,
     );
     assert_eq!(bgm_levels(&world), (100, 70));
-    // Events may write both (setter cases 95 and 96).
+    // Events may write both (variables 95 and 96).
     let mut world = world;
     assert!(world.variables.set_int(SCOPE, 9_000_096, 150));
     assert_eq!(bgm_levels(&world), (100, 150));

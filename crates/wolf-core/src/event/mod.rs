@@ -742,11 +742,9 @@ impl EventRunner {
         self.world.main_event_in_common = self.interpreter.in_common_event();
     }
 
-    /// Sets system variable 12 "Message Showing?" from the open
-    /// message: Game.exe reads it live, so the parallel events
-    /// see a message from the tick it opens until the tick it closes. Only
-    /// `MessageWindow::update` writes it: a choice prompt does
-    /// not.
+    /// Sets system variable 12 "Message Showing?" from the open message: Game.exe reads it live, so
+    /// the parallel events see a message from the tick it opens until the tick it closes. Only
+    /// `MessageWindow::update` writes it: a choice prompt does not.
     fn update_message_showing(&mut self) {
         let showing = self.shown_message().is_some();
         self.write_message_showing(showing);

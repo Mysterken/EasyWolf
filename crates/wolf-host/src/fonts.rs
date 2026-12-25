@@ -1,16 +1,13 @@
 //! Finding the fonts a game names.
 //!
-//! `Game.dat` names four font families: the primary font and three
-//! sub-fonts. Game.exe registers the `*.ttf`, `*.otf` and `*.ttc` files of
-//! the game folder and its `Data` folder with Windows (`FindFirstFileW` and
-//! `AddFontResourceExW`), so a family name finds
-//! them before the installed fonts. Here a [`FontLibrary`] holds the
-//! game's fonts, and on platforms with a disk another the host's;
-//! [`assign_fonts`] gives each slot of a [`FontEngine`] the family it names.
-//! A name is a family name or a face's full name; the game's own fonts are also found by a name
-//! with a font file extension. A slot whose name finds nothing takes a stand-in: MS Gothic, which
-//! Windows' font mapper picks, before Ver 3.00, and Yu Gothic UI from it; text no
-//! font covers is drawn by the engine's bitmap font.
+//! `Game.dat` names four font families: the primary font and three sub-fonts. Game.exe registers
+//! the `*.ttf`, `*.otf` and `*.ttc` files of the game folder and its `Data` folder with Windows, so
+//! a family name finds them before the installed fonts. Here a [`FontLibrary`] holds the game's
+//! fonts, and on platforms with a disk another the host's; [`assign_fonts`] gives each slot of a
+//! [`FontEngine`] the family it names. A name is a family name or a face's full name; the game's
+//! own fonts are also found by a name with a font file extension. A slot whose name finds nothing
+//! takes a stand-in: MS Gothic, which Windows' font mapper picks, before Ver 3.00, and Yu Gothic UI
+//! from it; text no font covers is drawn by the engine's bitmap font.
 //!
 //! Wrapped fonts (`*.ttf.wolfx`, `*.otf.wolfx`, `*.ttc.wolfx`) are found like plain ones and
 //! unwrapped in memory by [`FontLibrary::add_font_data`] when they are keyless

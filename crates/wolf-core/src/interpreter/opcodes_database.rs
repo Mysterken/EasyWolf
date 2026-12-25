@@ -34,19 +34,16 @@ pub(super) fn indexed_address(
         field_index: field,
     }
 }
-/// Command 252: `[type, row, column, flags, count]` (confirmed in Game.exe). The
-/// action is `(flags >> 12) & 0x0F`: `0` inserts `count` default rows at
-/// `row` (a row past the last appends), stopping at [`VARIABLE_DB_MAX_ROWS`]
-/// rows, `1` deletes up to `count` rows from `row`, `2` copies row `count` (the
-/// fifth argument is the *source row* here, a negative one row 0; the third
-/// argument is ignored) over row `row` (a destination past the last row grows
-/// the type), `3` sorts `count` rows from `row` by the field `column` (see
-/// `Databases::sort_rows`). A `count` of 0 or less inserts, deletes and sorts
-/// nothing. The type is given by name (bit 16, `str_args[1]`) or index; the
-/// database is the one in bits 8..12 (the variable database otherwise; a 3.3
-/// game's CE 8 `[1, 1600015, 0, 69632, 1]` deletes the row `C[15]` of type
-/// `InputTarget`, whose flags are `0x11000`).
-/// Other actions are skipped (false).
+/// Command 252: `[type, row, column, flags, count]` (as in Game.exe). The action is `(flags >> 12)
+/// & 0x0F`: `0` inserts `count` default rows at `row` (a row past the last appends), stopping at
+/// [`VARIABLE_DB_MAX_ROWS`] rows, `1` deletes up to `count` rows from `row`, `2` copies row `count`
+/// (the fifth argument is the *source row* here, a negative one row 0; the third argument is
+/// ignored) over row `row` (a destination past the last row grows the type), `3` sorts `count` rows
+/// from `row` by the field `column` (see `Databases::sort_rows`). A `count` of 0 or less inserts,
+/// deletes and sorts nothing. The type is given by name (bit 16, `str_args[1]`) or index; the
+/// database is the one in bits 8..12 (the variable database otherwise; a 3.3 game's CE 8 `[1,
+/// 1600015, 0, 69632, 1]` deletes the row `C[15]` of type `InputTarget`, whose flags are
+/// `0x11000`). Other actions are skipped (false).
 pub(super) fn apply_dynamic_rows(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let [type_index, row, column, flags, count, ..] = command.int_args.as_slice() else {
         return false;
@@ -232,19 +229,15 @@ pub(super) fn parse_csv(text: &str) -> Vec<Vec<String>> {
     }
     records
 }
-/// Command 257: `[type, row, field, flags, count]` on a made-up (`TempDB`)
-/// type (confirmed in Game.exe 3.691 and a 3.x game's own build; other eras are
-/// unconfirmed). The type is `str_args[1]` (value codes
-/// expanded) when bit 16 of the flags is set, else the string variable
-/// `type` names, else the number `type` reads, as text. The action is
-/// `(flags >> 12) & 0x0F`: `0` inserts `count` empty rows, `1` deletes up to
-/// `count` rows, `2` copies row `count` over row `row`, `3` sorts `count`
-/// rows from `row` by the field `field` (descending when bits 20..24 are
-/// not 0). Bits 24..28 other than 0 make it act on the cells of row `row`
-/// instead, from the field `field` (a sort orders the cells by value). A
-/// negative `row` (or `field` in cell mode) changes nothing; `count` below 1
-/// makes an insert, delete or sort do nothing. Other actions are skipped
-/// (false).
+/// Command 257: `[type, row, field, flags, count]` on a made-up (`TempDB`) type (as in Game.exe
+/// 3.691 and a 3.x game's own build; other eras are unconfirmed). The type is `str_args[1]` (value
+/// codes expanded) when bit 16 of the flags is set, else the string variable `type` names, else the
+/// number `type` reads, as text. The action is `(flags >> 12) & 0x0F`: `0` inserts `count` empty
+/// rows, `1` deletes up to `count` rows, `2` copies row `count` over row `row`, `3` sorts `count`
+/// rows from `row` by the field `field` (descending when bits 20..24 are not 0). Bits 24..28 other
+/// than 0 make it act on the cells of row `row` instead, from the field `field` (a sort orders the
+/// cells by value). A negative `row` (or `field` in cell mode) changes nothing; `count` below 1
+/// makes an insert, delete or sort do nothing. Other actions are skipped (false).
 pub(super) fn apply_temp_db_edit(command: &EventCommand, scope: &mut Scope<'_>) -> bool {
     let [type_arg, row, field, flags, count, ..] = command.int_args.as_slice() else {
         return false;

@@ -1,10 +1,8 @@
-//! Command 124's map-position sub-modes that convert between screen pixels
-//! and map tiles, zoom aware (Game.exe 3.733 handler).
+//! Command 124's map-position sub-modes that convert between screen pixels and map tiles, zoom
+//! aware (as in Game.exe 3.733).
 //!
-//! The sub-mode is the header's bits 16..24 ([`SubMode`]). Game.exe does its
-//! pixel math in 32-bit integers and the zoom in `double`s, truncating a
-//! `double` with `CVTTSD2SI` (out of range gives `i32::MIN`), so these
-//! functions wrap where it wraps.
+//! The sub-mode is the header's bits 16..24 ([`SubMode`]). Game.exe's pixel math wraps at 32 bits,
+//! and a zoomed value out of range reads `i32::MIN`, so these functions wrap where it wraps.
 
 use crate::map_info::MapInfo;
 use crate::screen::MapZoom;
@@ -67,8 +65,7 @@ pub struct ScreenSpace {
     pub zoom_percent: i32,
 }
 
-/// `CVTTSD2SI`: truncation toward zero, `i32::MIN` ("integer indefinite")
-/// for NaN and values that do not fit.
+/// Truncation toward zero, `i32::MIN` for NaN and values that do not fit.
 fn truncate(value: f64) -> i32 {
     if value.is_nan() || value <= -2_147_483_649.0 || value >= 2_147_483_648.0 {
         i32::MIN
@@ -104,10 +101,9 @@ impl ScreenSpace {
         f64::from(self.zoom_percent) / 100.0
     }
 
-    /// Screen pixel `(sx, sy)` to world pixel: the
-    /// inverse of the zoom, plus the camera, wrapped into the map by the
-    /// signed `IDIV` remainder. `None` when the map or tile has no size
-    /// (the `IDIV` would trap).
+    /// Screen pixel `(sx, sy)` to world pixel: the inverse of the zoom, plus the camera, wrapped
+    /// into the map by the signed remainder. `None` when the map or tile has no size (dividing
+    /// would fail).
     pub fn world_pixel(&self, sx: i32, sy: i32) -> Option<(i32, i32)> {
         let scale = self.scale();
         let axis = |screen: i32, camera: i32, center: i32, tiles: i32| {
@@ -276,7 +272,7 @@ mod tests {
             zoom_percent: 0,
             ..zoomed(0)
         };
-        // x / 0.0 = inf -> CVTTSD2SI gives i32::MIN; added to the camera.
+        // x / 0.0 = inf reads i32::MIN; added to the camera.
         let (wx, _) = s.world_pixel(300, 120).expect("in range");
         assert_eq!(wx, (64i32.wrapping_add(i32::MIN).wrapping_add(640)) % 640);
     }

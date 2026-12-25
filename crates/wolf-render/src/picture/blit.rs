@@ -12,8 +12,7 @@ pub(super) use super::paint::{Paint, Pma, PreparedPaint};
 /// `angle % 3600 == 0`).
 pub(super) const FULL_TURN: i32 = 3600;
 
-/// Radians per tenth of a degree, Game.exe's constant (a little
-/// below π / 1800).
+/// Radians per tenth of a degree, as in Game.exe (a little below π / 1800).
 pub(super) const RADIANS_PER_TENTH: f64 = 0.001_745_329_251_944_444_6;
 
 /// The `pattern`-th cell (1-based, row by row) of `texture` cut into
@@ -592,11 +591,9 @@ pub(super) struct Rotation {
     pub(super) angle: i32,
 }
 
-/// Frame point a rotated file picture turns about: the center of its
-/// anchored box (Game.exe's, in two forms, the second
-/// for version 2.30 and later), computed in floating point and truncated
-/// toward zero. `cell` is the image cell, `zoom` its width and height
-/// percentages.
+/// Frame point a rotated file picture turns about: the center of its anchored box (as in Game.exe,
+/// in two forms, the second for version 2.30 and later), computed in floating point and truncated
+/// toward zero. `cell` is the image cell, `zoom` its width and height percentages.
 ///
 /// The centered-top and centered-bottom anchors take a detour: Game.exe
 /// first places their box's left edge at `x`, then adds a half size
@@ -788,14 +785,12 @@ fn active_columns(
     (first < end).then_some((first, end))
 }
 
-/// Draws `src` of `texture` stretched to the quad `corners` (top-left,
-/// top-right, bottom-left, bottom-right in frame pixels), as Game.exe's
-/// free-transform pictures (`DxLib`'s `DrawModiGraphF`).
-/// The quad is two triangles, top-left / top-right /
-/// bottom-right and top-left / bottom-right / bottom-left, each mapping
-/// the cell affinely from its corners. Each frame pixel whose center lies
-/// in one (edges included, the shared diagonal drawn once) takes the
-/// source pixel it maps to (nearest neighbour), clipped to the frame.
+/// Draws `src` of `texture` stretched to the quad `corners` (top-left, top-right, bottom-left,
+/// bottom-right in frame pixels), as Game.exe's free-transform pictures look. The quad is two
+/// triangles, top-left / top-right / bottom-right and top-left / bottom-right / bottom-left, each
+/// mapping the cell affinely from its corners. Each frame pixel whose center lies in one (edges
+/// included, the shared diagonal drawn once) takes the source pixel it maps to (nearest neighbour),
+/// clipped to the frame.
 ///
 /// Provisional: `DxLib`'s split diagonal, edge rule and filtering are not
 /// confirmed.
@@ -933,8 +928,7 @@ pub(super) fn texture_point(triangle: Triangle, p: (f64, f64)) -> Option<(f64, f
     ))
 }
 
-/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0),
-/// as Game.exe's `cvttss2si` casts.
+/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0), as in Game.exe.
 pub(super) fn trunc_to_i32(value: f64) -> i32 {
     // `as` from a float truncates and saturates, which is the intent.
     #[allow(clippy::cast_possible_truncation)]

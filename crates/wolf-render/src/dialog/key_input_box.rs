@@ -22,8 +22,8 @@ pub struct Preedit<'a> {
 /// input method's caret), or to the end of the composition. A text wider than the box scrolls to keep
 /// the cursor in view. It is drawn like the other windows (`skin`).
 ///
-/// Game.exe's own code draws no such box (it keeps the text in system
-/// string 68, for the game to show); this is the host's.
+/// Game.exe draws no such box (it keeps the text in system string 68, for the game to show); this
+/// is the host's.
 #[allow(clippy::too_many_arguments)]
 pub fn render_text_entry(
     dest: &mut FrameBuffer,

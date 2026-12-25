@@ -1677,8 +1677,8 @@ fn positioned_message_origin_has_zero_inset_at_scale_1_and_scale_2() {
 
 #[test]
 fn message_text_never_wraps_at_any_screen_width() {
-    // Game.exe's message window has its wrap flag at 0: 60 characters stay on one line on a
-    // 320 wide screen and on a 640 wide one alike.
+    // Game.exe's message window does not wrap: 60 characters stay on one line on a 320 wide screen
+    // and on a 640 wide one alike.
     let fonts = vector_fonts();
     let top = MessageOrigin { x: -1, y: 0 };
     let first_line = |screen: (u32, u32), scale| {
@@ -1884,7 +1884,7 @@ fn choice_rows_are_a_separation_apart_and_the_cursor_keeps_fixed_pixels() {
 #[test]
 fn choice_rows_are_the_separation_times_half_the_draw_multiplier_apart() {
     // Section 10.1: byte 12 (system variable 159) in choice mode. Screen
-    // branch `trunc(e0 * separation / 2)`; legacy branch the separation
+    // branch `trunc(e0 * separation / 2)`; legacy rule the separation
     // scaled by the tile first: the UTF-8 3.x game's 9 at tile 16 is 4 logical
     // pixels, so rows 16 apart where `12 + 9` was 21.
     let names = options(&["Start", "Continue", "Quit"]);

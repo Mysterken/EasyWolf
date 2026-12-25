@@ -1,6 +1,6 @@
-//! Opcode interaction ("torture") tests: commands whose handlers meet in one event, checked
-//! against what `Game.exe` does with them (`v3.691`): every combination must run (nothing is
-//! skipped), and a read that finds nothing stores its fallback and is counted as an anomaly.
+//! Opcode interaction ("torture") tests: commands that meet in one event, checked against what
+//! `Game.exe` does with them (`v3.691`): every combination must run (nothing is skipped), and a
+//! read that finds nothing stores its fallback and is counted as an anomaly.
 
 use crate::common::*;
 use pretty_assertions::assert_eq;
@@ -227,7 +227,7 @@ fn command_124_ignores_unknown_header_bits_and_defaults_what_it_cannot_read() {
     world.variables.set_int(SCOPE, 2_000_002, 55);
     world.variables.set_int(SCOPE, 2_000_003, 55);
     let commands = [
-        // The hero's tile x, plain and with bits the handler does not read.
+        // The hero's tile x, plain and with bits the command does not read.
         command(124, &[2_000_000, 0x1000, -2, 0]),
         command(124, &[2_000_001, 0x0400_1000 | 0x40, -2, 0]),
         // A tile sub-mode that does not exist: 0, still written.

@@ -1,5 +1,5 @@
-//! What command 124 reads of the map and its characters: a snapshot the
-//! [`crate::EventRunner`] takes before the events run (confirmed in Game.exe).
+//! What command 124 reads of the map and its characters: a snapshot the [`crate::EventRunner`]
+//! takes before the events run (as in Game.exe).
 
 use std::sync::Arc;
 
@@ -18,14 +18,12 @@ use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::save::MapTileset;
 use crate::variables::EventScope;
 
-/// Command 124 character fields, in the editor's order ("X Position
-/// (Standard); Y Position (Standard); X Position (Precise); Y Position
-/// (Precise); Height Off Ground (px); Direction (1-9); Screen X Position;
-/// Screen Y Position; Shadow Sprite Number; Current Tile Tag Number; Event
-/// ID (Even If Erased); On Screen?; Active Page; Run Type; Range Extension
-/// X; Range Extension Y; Animation Pattern (0-9); Moving?; Chip Columns; Chip
-/// Rows; Total Patterns"). Game.exe's switch has 31 cases; 21..30
-/// have no editor name.
+/// Command 124 character fields, in the editor's order ("X Position (Standard); Y Position
+/// (Standard); X Position (Precise); Y Position (Precise); Height Off Ground (px); Direction (1-9);
+/// Screen X Position; Screen Y Position; Shadow Sprite Number; Current Tile Tag Number; Event ID
+/// (Even If Erased); On Screen?; Active Page; Run Type; Range Extension X; Range Extension Y;
+/// Animation Pattern (0-9); Moving?; Chip Columns; Chip Rows; Total Patterns"). There are 31 source
+/// fields; 21..30 have no editor name.
 pub mod character_field {
     /// X position (standard), in tiles.
     pub const X: i32 = 0;
@@ -69,7 +67,7 @@ pub mod character_field {
     pub const CHIP_ROWS: i32 = 19;
     /// Total animation patterns.
     pub const TOTAL_PATTERNS: i32 = 20;
-    /// The last case of Game.exe's field switch; fields above it read 0.
+    /// The last field Game.exe has; fields above it read 0.
     pub const LAST: i32 = 30;
 }
 
@@ -612,7 +610,7 @@ impl MapInfo {
             .map_or(CharacterLookup::Missing, CharacterLookup::Found)
     }
 
-    /// Field `field` of `character` (Game.exe's switch):
+    /// Field `field` of `character` (as in Game.exe):
     ///
     /// - `0` / `1`: `(position / 2 + width) % width` (the tile, wrapped by
     ///   the map's size), likewise Y;
@@ -649,8 +647,7 @@ impl MapInfo {
         let (width, height) = self.size;
         let HalfPoint { x, y } = character.position;
         let event = character.event.as_ref();
-        // A map with no size (a bare snapshot) wraps nothing; Game.exe's
-        // `idiv` would trap on it.
+        // A map with no size (a bare snapshot) wraps nothing; dividing by it would fail.
         let unsized_map = self.size == (0, 0);
         Some(match field {
             X | Y | PRECISE_X | PRECISE_Y if unsized_map => match field {
@@ -746,8 +743,7 @@ fn quarter_to_pixels(quarter: i32, camera: i32) -> i32 {
     quarter.wrapping_sub(camera.wrapping_mul(4)) / 4
 }
 
-/// `(value + size) % size` with Game.exe's 32-bit `idiv`; `None` for an
-/// empty map.
+/// `(value + size) % size` in 32-bit arithmetic, as Game.exe; `None` for an empty map.
 fn wrap(value: i32, size: i32) -> Option<i32> {
     value.wrapping_add(size).checked_rem(size)
 }

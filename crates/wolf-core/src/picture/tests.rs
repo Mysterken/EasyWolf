@@ -1646,10 +1646,9 @@ fn a_v3_move_still_clears_the_link_to_the_scroll() {
 
 #[test]
 fn command_124_reads_a_linked_pictures_position_less_the_camera() {
-    // A fog layer that tiles the map reads each cloud's X / Y, adds the
-    // camera back (system variables 104 / 105) and compares that with the map
-    // size: the read is the screen position, which the setter's stored map
-    // position less the scroll gives.
+    // A fog layer that tiles the map reads each cloud's X / Y, adds the camera back (system
+    // variables 104 / 105) and compares that with the map size: the read is the screen position,
+    // which the stored map position less the scroll gives.
     let mut pictures = Pictures::new();
     pictures.set_camera((100, 10));
     pictures.apply(show_with(1, linked(20, 5)));
@@ -3037,7 +3036,7 @@ fn only_a_once_pattern_switch_writes_the_pictures_own_pattern() {
         let picture = pictures.get(1).unwrap();
         (start, picture.pattern, picture.effects.pattern().is_some())
     };
-    // Once writes from the setter on, keeps the last pattern and is then dropped.
+    // Once writes from the command on, keeps the last pattern and is then dropped.
     assert_eq!(after(PatternMode::Once), (2, 4, false));
     assert_eq!(after(PatternMode::Loop), (1, 1, true));
     assert_eq!(after(PatternMode::RoundTrip), (1, 1, true));

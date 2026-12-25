@@ -702,9 +702,8 @@ impl Player {
         self.step_open_from(self.position(), direction, collision)
     }
 
-    /// `Self::step_open` from `at`, a position the character is not at:
-    /// Game.exe's `CanMove(x, y, direction)`, which the
-    /// diagonal steps ask of the positions around them.
+    /// `Self::step_open` from `at`, a position the character is not at: Game.exe's passability
+    /// test, which the diagonal steps ask of the positions around them.
     pub fn step_open_from<C: CollisionWorld>(
         &self,
         at: HalfPoint,

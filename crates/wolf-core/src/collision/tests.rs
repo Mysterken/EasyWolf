@@ -247,7 +247,7 @@ fn unpainted_autotile_cells_fall_through() {
     let m = map(2, 1, &[&[FLOOR, DEFAULT_AUTOTILE_ID]]);
     assert!(!passable(&m));
     // The blank chip is empty everywhere, ground included: a cell of nothing else takes slot 0's
-    // flags (here ALL_BLOCKED), as Game.exe's slot lookup answers 0 for it.
+    // flags (here ALL_BLOCKED), as Game.exe does.
     let m = map(
         2,
         1,
@@ -272,7 +272,7 @@ fn unpainted_autotile_cells_fall_through() {
 #[test]
 fn all_empty_stack_takes_slot_zero_flags() {
     // The border of a map painted with blank (100000) and default (104444) chips: every layer is
-    // empty, Game.exe's lookup answers slot 0, and slot 0's flags decide (the border of one game's map).
+    // empty, Game.exe takes slot 0, and slot 0's flags decide (the border of one game's map).
     let mut t = test_tileset();
     assign_autotile_files(&mut t, 2);
     t.passability_flags[0] = 0x0F;

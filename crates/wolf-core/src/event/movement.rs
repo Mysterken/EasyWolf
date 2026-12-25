@@ -73,12 +73,10 @@ impl EventRunner {
         }
     }
 
-    /// The hero's movement half (Game.exe, before the main
-    /// event): a step under way advances, also while an event runs
-    /// (Game.exe's character step has no such check), or the hero follows its forced route;
-    /// a hero that arrives on a tile while no event runs marks the
-    /// player-touch events whose area holds it (trigger 3),
-    /// and every tick it is on a tile, the event-touch ones (trigger 4).
+    /// The hero's movement half (Game.exe, before the main event): a step under way advances, also
+    /// while an event runs (Game.exe's steps do not stop for it), or the hero follows its forced
+    /// route; a hero that arrives on a tile while no event runs marks the player-touch events whose
+    /// area holds it (trigger 3), and every tick it is on a tile, the event-touch ones (trigger 4).
     pub(super) fn move_hero(
         &mut self,
         player: &mut Player,
@@ -478,10 +476,9 @@ impl EventRunner {
         }
     }
 
-    /// One pass of the hero's route runner: its next frame, or, with
-    /// `start`, the pass command 201's setter runs on the route it installs
-    /// ([`EventActor::start_forced_route`]). Steps are tested against the
-    /// map and the solid events.
+    /// One pass of the hero's route runner: its next frame, or, with `start`, the pass command 201
+    /// runs on the route it installs ([`EventActor::start_forced_route`]). Steps are tested against
+    /// the map and the solid events.
     pub(super) fn step_hero(
         &mut self,
         player: &mut Player,

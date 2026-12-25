@@ -198,9 +198,9 @@ pub const OPCODE_SCREEN_TONE: u32 = 151;
 /// Command 141: the obsolete audio command. `Game.exe` (`v3.691`) shows an
 /// "unsupported command" dialog and goes on, so here it is a no-op.
 pub const OPCODE_AUDIO_LEGACY_DIALOG: u32 = 141;
-/// Command 256: the v3.x temporary database file save / load (`v3.691`: with `0x10000`
-/// set it reads `str_args[0..4]` and checks the `<S>` suffix, then hands off to the database loader).
-/// Not modelled: the handler's file effects are unconfirmed, so it stays an unsupported command
+/// Command 256: the v3.x temporary database file save / load (`v3.691`: with `0x10000` set it reads
+/// `str_args[0..4]` and checks the `<S>` suffix, then hands off to the database loader). Not
+/// modelled: the command's file effects are unconfirmed, so it stays an unsupported command
 /// (reported, nothing changes); `audit_game_static` counts how many a corpus game carries.
 pub const OPCODE_DB_TEMP_FILE_IO: u32 = 256;
 /// Command 270: party sprites.
@@ -270,20 +270,20 @@ pub const OPCODE_EFFECT: u32 = 290;
 /// Command 126: enable or disable basic keys (see
 /// [`KeyPermissions::apply`]).
 pub const OPCODE_KEY_PERMISSIONS: u32 = 126;
-/// Command 125: allow or forbid moving the hero by clicking (Game.exe
-/// handler; see [`EventWorld::click_move`]).
+/// Command 125: allow or forbid moving the hero by clicking (as in Game.exe; see
+/// [`EventWorld::click_move`]).
 pub const OPCODE_CLICK_MOVE: u32 = 125;
 
 /// The key code command 125's simulated key press takes for Enter
 /// (`DIK_RETURN` 28 plus 100).
 const KEY_CODE_ENTER: i32 = 128;
-/// Command 241: change the tileset of the map shown to the one `int_args[0]`
-/// names (Game.exe, handler).
+/// Command 241: change the tileset of the map shown to the one `int_args[0]` names (as in
+/// Game.exe).
 pub const OPCODE_CHANGE_TILESET: u32 = 241;
 /// Command 280: shake the screen (see `screen_shake_command`).
 pub const OPCODE_SCREEN_SHAKE: u32 = 280;
-/// Command 99: an editor checkpoint ("`Special` Checkpoint"). Game.exe's
-/// dispatcher has no case for it and moves on.
+/// Command 99: an editor checkpoint ("`Special` Checkpoint"). Game.exe does nothing for it and
+/// moves on.
 pub const OPCODE_CHECKPOINT: u32 = 99;
 /// Command 170: loop until broken.
 pub const OPCODE_LOOP: u32 = 170;
@@ -296,8 +296,7 @@ pub const OPCODE_LOOP_CONTINUE: u32 = 176;
 pub const OPCODE_ABORT: u32 = 172;
 /// Game End: quits the game.
 pub const OPCODE_END_GAME: u32 = 175;
-/// Command 173: erase a map event, at once or fading out (Game.exe
-/// see `erase_command`).
+/// Command 173: erase a map event, at once or fading out (see `erase_command`).
 pub const OPCODE_ERASE_EVENT: u32 = 173;
 /// Command 179: loop `int_args[0]` times.
 pub const OPCODE_LOOP_COUNT: u32 = 179;
@@ -1477,13 +1476,12 @@ impl EventInterpreter {
     }
 
     /// [`Self::resume`], but a command 201 that queued a route ends the call right after it
-    /// ([`RouteResume::RouteStarted`]): Game.exe's setter runs the character's route
-    /// (Game.exe's route runner) before the command returns, so the commands that follow in the same tick
-    /// must see what the route's first pass did, and the route must see the variables as they
-    /// are at the 201. The caller starts [`EventWorld::move_routes`] (the
-    /// [`crate::EventRunner`] does) and calls again, until the result is
-    /// [`RouteResume::Done`]; the call that goes on reads the input the stopped call had left
-    /// instead of its own.
+    /// ([`RouteResume::RouteStarted`]): Game.exe runs the character's route before the command
+    /// returns, so the commands that follow in the same tick must see what the route's first pass
+    /// did, and the route must see the variables as they are at the 201. The caller starts
+    /// [`EventWorld::move_routes`] (the [`crate::EventRunner`] does) and calls again, until the
+    /// result is [`RouteResume::Done`]; the call that goes on reads the input the stopped call had
+    /// left instead of its own.
     pub fn resume_to_route(&mut self, input: &ControlInput, world: &mut EventWorld) -> RouteResume {
         self.yield_routes = true;
         let signal = self.resume(input, world);

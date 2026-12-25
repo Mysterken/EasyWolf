@@ -134,10 +134,10 @@ impl EventRunner {
         }
     }
 
-    /// `input` with the basic keys command 125 simulated last tick held for this one, then
-    /// cleared (Game.exe's `Input::update` ORs them into the held state), the keyboard keys it
-    /// simulated by code (`flags >> 28 == 1`, whose arrow keys also steer), and the rebindable
-    /// Confirm / Cancel / Sub keys (system variables 52..=54, `100 + DIK_*`).
+    /// `input` with the basic keys command 125 simulated last tick held for this one, then cleared
+    /// (Game.exe adds them to the held state), the keyboard keys it simulated by code (`flags >> 28
+    /// == 1`, whose arrow keys also steer), and the rebindable Confirm / Cancel / Sub keys (system
+    /// variables 52..=54, `100 + DIK_*`).
     fn with_simulated_keys(&mut self, input: &InputSnapshot) -> InputSnapshot {
         let simulated = std::mem::take(&mut self.world.simulated_basic_keys);
         let simulated_keys = std::mem::take(&mut self.world.simulated_keys);

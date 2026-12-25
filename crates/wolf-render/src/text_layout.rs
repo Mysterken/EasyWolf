@@ -59,10 +59,10 @@ use wolf_core::text_codes::{Align, ExpandedText, FormatCode, InlineImage, Layout
 
 use crate::font_engine::{FONT_SLOTS, FontEngine, MAX_BORDER_WIDTH};
 
-/// Units of spacing added at a line break without `\space` where the game's
-/// executable is not confirmed (`LineSpacing::Fixed`: the v2 game, v2.24): the
-/// gap between dialog lines, `crate::dialog::LINE_HEIGHT` less a glyph.
-/// Confirmed builds read `Game.dat` instead (`FontEngine::message_line_spacing`).
+/// Units of spacing added at a line break without `\space` where the game's build is not confirmed
+/// (`LineSpacing::Fixed`: the v2 game, v2.24): the gap between dialog lines,
+/// `crate::dialog::LINE_HEIGHT` less a glyph. Confirmed builds read `Game.dat` instead
+/// (`FontEngine::message_line_spacing`).
 pub const DEFAULT_LINE_SPACING: i32 = 2;
 /// Icon and image size before any `\isize`, in percent of the image.
 pub const DEFAULT_ICON_SIZE: i32 = 100;
@@ -1751,7 +1751,7 @@ mod tests {
         second_line(fonts, rule, message, raw) - base
     }
 
-    /// The UTF-8 3.x game's legacy branch at tile 16, or the Sample Game's screen one.
+    /// The UTF-8 3.x game's legacy rule at tile 16, or the Sample Game's screen one.
     fn game_dat(legacy: bool) -> LineSpacing {
         LineSpacing::GameDat { tile: 16, legacy }
     }
@@ -1829,7 +1829,7 @@ mod tests {
     #[test]
     fn v300_utf8_lines_are_spaced_by_the_legacy_branch_on_the_logical_frame() {
         // Variable 158 = 6, tile 16, scale 1 (e0 = 2): `trunc(6 * 16 / 32) =
-        // 3`, `trunc(2 * 3 / 2) = 3`, not the 6 of the screen branch.
+        // 3`, `trunc(2 * 3 / 2) = 3`, not the 6 of the screen rule.
         let mut fonts = vector_fonts().with_base_size(12);
         fonts.set_font_mode(FontMode::Retro);
         assert_eq!(added(&mut fonts, game_dat(true), 6, "a\nb", 1), 3);

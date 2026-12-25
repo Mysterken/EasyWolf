@@ -15,9 +15,8 @@ pub enum StateLayout {
     /// inside the map record, the party after the variable store, an older,
     /// shorter character record, and no keyed table or list.
     Version200,
-    /// Version magic `0x9B` (an early 3.x build with UTF-8 text): no event
-    /// tail after a map event, no virtual-getter pair or trailing flag in a
-    /// character.
+    /// Version magic `0x9B` (an early 3.x build with UTF-8 text): no event tail after a map event,
+    /// no computed word pair or trailing flag in a character.
     Version300Utf8,
     /// Version magic `0x9E` (the Sample Game build), and the v3.05 to v3.651
     /// builds (`0x8A`, `0x8B`, `0x8F` to `0x92`, `0x99`, `0x9C`), which write
@@ -83,8 +82,8 @@ impl StateLayout {
         }
     }
 
-    /// Whether characters hold the two virtual-getter `i32` and the trailing
-    /// flag, and map events the event tail.
+    /// Whether characters hold the two computed `i32` and the trailing flag, and map events the
+    /// event tail.
     pub(crate) fn has_extended_characters(self) -> bool {
         matches!(self, Self::Version224 | Self::Version300)
     }
@@ -420,8 +419,8 @@ pub struct NativePicture {
     pub free_transform: Option<Corners>,
     /// `-1` for a picture that is not moving.
     pub frames_remaining: i32,
-    /// The rank the picture was shown at here. Game.exe holds the
-    /// showing event's caller line there, which nothing reads back.
+    /// The rank the picture was shown at here. Game.exe holds the showing event's line number
+    /// there, which nothing reads back.
     pub show_order: i32,
     /// Whether any target half differs from its start half (position,
     /// opacity, zoom, angle, corners). The pairs are unverified against a

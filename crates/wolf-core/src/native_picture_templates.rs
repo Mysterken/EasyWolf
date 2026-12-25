@@ -88,9 +88,9 @@ pub(crate) const V3_PICTURE: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-/// The record of a `0x7D` picture after its text, as `Picture::ctor` of the v2.10 build leaves it
-/// (275 bytes): a 1 x 1 window, pattern 1, opacity 255, zoom 100, the two color words
-/// `0x646464`, the two 100 words, the `-1` run and the active flag 1.
+/// The record of a `0x7D` picture after its text, as the v2.10 build starts it (275 bytes): a 1 x 1
+/// window, pattern 1, opacity 255, zoom 100, the two color words `0x646464`, the two 100 words, the
+/// `-1` run and the active flag 1.
 pub(crate) fn v200_picture_rest() -> [u8; 275] {
     let mut rest = [0u8; 275];
     let mut put = |at: usize, value: i32| {

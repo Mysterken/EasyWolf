@@ -454,11 +454,10 @@ pub struct DbType {
     /// The `.dat`'s name source of this type ([`DbTypeDat::name_source`]); 0
     /// (stored row names) for a type that did not come from a `.dat`.
     ///
-    /// Game.exe's row-name getter reads it: 0 the row's stored name; 1 the
-    /// row's first string value; 2 the name of the same row of the type above
-    /// (the nearest one whose source is not 2); `10000 + t` / `20000 + t` /
-    /// `30000 + t` the name of the same row of type `t` of the system / user /
-    /// changeable database; anything else no name.
+    /// Game.exe reads it as: 0 the row's stored name; 1 the row's first string value; 2 the name of
+    /// the same row of the type above (the nearest one whose source is not 2); `10000 + t` /
+    /// `20000 + t` / `30000 + t` the name of the same row of type `t` of the system / user / changeable
+    /// database; anything else no name.
     pub name_source: u32,
     /// The `.dat`'s index info of each field, as stored (a field the `.dat`
     /// assigns no slot keeps its raw value); empty for a type that did not

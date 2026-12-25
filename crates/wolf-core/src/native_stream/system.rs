@@ -16,12 +16,12 @@ pub enum SystemPart {
     Bgm(RawText),
 }
 
-/// How the getter reads a system variable out of the system block.
+/// How Game.exe reads a system variable out of the system block.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SystemField {
-    /// A `u8` read as a signed byte (`movsx`).
+    /// A `u8` read as a signed byte.
     I8,
-    /// A `u16` read as a signed word (`movsx`).
+    /// A `u16` read as a signed word.
     I16,
     /// A little-endian `i32`.
     I32,
@@ -38,12 +38,12 @@ impl SystemField {
         })
     }
 
-    /// Writes `value` at `at` of `bytes` as the getter reads it back (a narrow field keeps the
-    /// low bits, as Game.exe's setter does); false when the run is too short.
+    /// Writes `value` at `at` of `bytes` as it reads back (a narrow field keeps the low bits, as in
+    /// Game.exe); false when the run is too short.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
-        reason = "the narrow fields truncate as Game.exe's setter does"
+        reason = "the narrow fields truncate as in Game.exe"
     )]
     pub(crate) fn write(self, bytes: &mut [u8], at: usize, value: i32) -> bool {
         let (width, le): (usize, [u8; 4]) = match self {
@@ -78,11 +78,9 @@ pub(crate) fn write_system_fields(
     }
 }
 
-/// The system variables the system block holds: the variable, the run and
-/// the offset in it, and the width. The cases of the getter's switch table
-/// give the object offset, the run of §D the place in the stream.
-/// Variable 12 is a global, 13 is computed, and the rest are
-/// not in the stream.
+/// The system variables the system block holds: the variable, the run and the offset in it, and the
+/// width. The offset is a placeholder name, the run of §D the place in the stream. Variable 12 is a
+/// global, 13 is computed, and the rest are not in the stream.
 pub(super) const SYSTEM_FIELDS: [(u32, &str, usize, SystemField); 23] = [
     (0, WINDOW_WORDS_RUN, 8, SystemField::I32),
     (1, WINDOW_WORDS_RUN, 12, SystemField::I32),
@@ -444,8 +442,8 @@ impl SystemBlock {
 
     /// Writes system variable `n` where the block holds it (the table of
     /// [`Self::system_variables`], the play time, and the fog, window, key repeat, master volume,
-    /// hero shadow and follower spacing words of a `0x7D` record); false, changing nothing, when the block does not hold
-    /// it. A narrow field keeps the low bits of `value`, as Game.exe's setter does.
+    /// hero shadow and follower spacing words of a `0x7D` record); false, changing nothing, when
+    /// the block does not hold it. A narrow field keeps the low bits of `value`, as Game.exe does.
     pub fn set_system_variable(&mut self, n: u32, value: i32) -> bool {
         if n == SYSTEM_PLAY_TIME {
             return self.set_play_seconds(value);

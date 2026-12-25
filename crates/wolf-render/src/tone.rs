@@ -1,11 +1,9 @@
-//! The screen color tone (command 151, `wolf_core::screen`) applied to the
-//! map screen. Per channel, a negative offset scales each value `v` to
-//! `v × (255 + offset) / 255`, and a positive one is added to it, clamped to
-//! 255, to everything drawn so far, the bare area around the map included.
-//! Game.exe draws the map with `DxLib`'s draw brightness at `255 + offset`
-//! (at most 255) and adds the positive offsets once over the finished scene;
-//! its pictures (positive IDs) and windows are drawn without the tone, so
-//! the host applies this after the scene and before them.
+//! The screen color tone (command 151, `wolf_core::screen`) applied to the map screen. Per channel,
+//! a negative offset scales each value `v` to `v × (255 + offset) / 255`, and a positive one is
+//! added to it, clamped to 255, to everything drawn so far, the bare area around the map included.
+//! In Game.exe the map is drawn at brightness `255 + offset` (at most 255) and the positive offsets
+//! are added once over the finished scene; its pictures (positive IDs) and windows are drawn
+//! without the tone, so the host applies this after the scene and before them.
 //!
 //! The flash (command 151 with bit 24) is a box over the whole screen in
 //! the flash's color, alpha-blended (`DxLib` blend mode 1) at

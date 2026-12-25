@@ -299,9 +299,8 @@ const ROUTE_DIRECTIONS: [Direction; 8] = [
 /// Game.dat settings every character's routes read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CharacterSettings {
-    /// Settings byte 1 is 8, "Character Sprite Direction: 8-Directional":
-    /// characters turn diagonally (set by the character
-    /// constructor).
+    /// Settings byte 1 is 8, "Character Sprite Direction: 8-Directional": characters turn
+    /// diagonally (every character starts with it).
     pub diagonal_sprites: bool,
     /// Settings byte 2, "Character Movement Direction": 8 or 4;
     /// random moves and faces do nothing with any other value.
@@ -512,8 +511,8 @@ pub struct EventActor {
     /// eight-direction step toward a goal and keeps it. Not part of the
     /// actor's saved fields: the [`crate::EventRunner`] restores it on load.
     pub(crate) diagonal_slide: bool,
-    /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8,
-    /// Game.exe's character data). Saved in the savestate's masks section.
+    /// Clipped by the screen mask while it is active (command 290 target 3 types 7 / 8, Game.exe's
+    /// clip). Saved in the savestate's masks section.
     pub mask_enabled: bool,
     /// Character sheets drawn over the base one, by layer slot (command 290 type 51 with a
     /// slot other than 0). Saved in the savestate's overlay section, not with the actor.
@@ -530,8 +529,8 @@ struct Erase {
     done: bool,
 }
 
-/// A step a route command tried (Game.exe's step functions):
-/// where it leads and whether the map or a character refused it.
+/// A step a route command tried (as Game.exe steps): where it leads and whether the map or a
+/// character refused it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepAttempt {
     /// Where the step leads, in half tiles (less the event's shift).
@@ -558,9 +557,8 @@ impl EventActor {
         }
     }
 
-    /// A party follower's settings: the hero's ([`Self::hero`]) without its
-    /// diagonal slide, which Game.exe's hero constructor alone sets (the
-    /// followers' own flag is not confirmed).
+    /// A party follower's settings: the hero's ([`Self::hero`]) without its diagonal slide, which
+    /// in Game.exe only the hero has (the followers' own flag is not confirmed).
     pub fn follower() -> Self {
         Self {
             diagonal_slide: false,
@@ -568,13 +566,11 @@ impl EventActor {
         }
     }
 
-    /// The hero's settings, for its forced routes: the
-    /// [`crate::EventRunner`] swaps the player in as the body while one
-    /// runs. Game.exe's character constructor gives it "Walk Animation" on, "Idle Animation"
-    /// off and animation frequency 2; move speed 3 (the hero's 8-tick walk) and move
-    /// frequency 0 (every frame) are provisional, not confirmed. It also sets the
-    /// diagonal slide (`diagonal_slide`), so the hero's
-    /// blocked diagonal move commands slide.
+    /// The hero's settings, for its forced routes: the [`crate::EventRunner`] swaps the player in
+    /// as the body while one runs. Game.exe starts a character with "Walk Animation" on, "Idle
+    /// Animation" off and animation frequency 2; move speed 3 (the hero's 8-tick walk) and move
+    /// frequency 0 (every frame) are provisional, not confirmed. It also sets the diagonal slide
+    /// (`diagonal_slide`), so the hero's blocked diagonal move commands slide.
     pub fn hero() -> Self {
         Self {
             event_id: None,
@@ -672,14 +668,12 @@ impl EventActor {
         self.host_route = true;
     }
 
-    /// Command 201's setter: [`Self::force_route`],
-    /// then the route runner once, before the setter returns, with the
-    /// runner's entry test (no jump under way, not between
-    /// tiles). A route of Next commands without "Repeat" thus ends here and
-    /// is gone before the hero's input half; mid-step, the pass is the
-    /// arrival frame's. A route of only settings replaces a game's route
-    /// like any other; during the host's walk ([`Self::force_host_route`])
-    /// its settings apply at once and the walk goes on.
+    /// Command 201: [`Self::force_route`], then the route runner once, before the command returns,
+    /// with the runner's entry test (no jump under way, not between tiles). A route of Next
+    /// commands without "Repeat" thus ends here and is gone before the hero's input half; mid-step,
+    /// the pass is the arrival frame's. A route of only settings replaces a game's route like any
+    /// other; during the host's walk ([`Self::force_host_route`]) its settings apply at once and
+    /// the walk goes on.
     pub fn start_forced_route<C: CollisionWorld>(
         &mut self,
         route: MovementRoute,

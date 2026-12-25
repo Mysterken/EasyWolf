@@ -22,9 +22,8 @@ pub const KEEP_TRANSITION: i32 = -2;
 /// of command 160.
 pub const TRANSITION_IMAGE_TYPE: i32 = 11;
 
-/// How later screen transitions are drawn. Before any command 160 they
-/// are the transition object's constructor settings: 20 frames, no
-/// image, no wait.
+/// How later screen transitions are drawn. Before any command 160 the transition starts with: 20
+/// frames, no image, no wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transition {
     /// The `SysDataBase` row of the transition image; `None` draws none.
@@ -65,7 +64,7 @@ impl Transition {
 /// Lowest value Game.exe's transition countdowns reach.
 const COUNTDOWN_FLOOR: i32 = -10;
 
-/// The screen transition under way (Game.exe's transition object).
+/// The screen transition under way (as Game.exe runs it).
 ///
 /// - 161: unless a transition is drawing, the
 ///   screen freezes and the host keeps the frame it

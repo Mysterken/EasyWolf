@@ -243,13 +243,12 @@ impl EventActor {
         }
     }
 
-    /// Pixels the character is drawn above its position, for tiles of
-    /// `tile_size` pixels (Game.exe's sprite Y): the
-    /// jump's arc, `3 * (half^2 - (left - half)^2) / (160 / tile_size)`
-    /// with `half` the jump's half and `left` its frames left, 10 pixels at the top of a 12-frame jump with 16-pixel
-    /// tiles; plus the height off the ground (route command 58).
-    /// Its shadow stays on the ground. In 32-bit arithmetic,
-    /// as Game.exe's; a tile size over 160 lifts by the height alone.
+    /// Pixels the character is drawn above its position, for tiles of `tile_size` pixels
+    /// (Game.exe's sprite Y): the jump's arc, `3 * (half^2 - (left - half)^2) / (160 / tile_size)`
+    /// with `half` the jump's half and `left` its frames left, 10 pixels at the top of a 12-frame
+    /// jump with 16-pixel tiles; plus the height off the ground (route command 58). Its shadow
+    /// stays on the ground. In 32-bit arithmetic, as Game.exe's; a tile size over 160 lifts by the
+    /// height alone.
     pub fn lift(&self, tile_size: i32) -> i32 {
         let left = i32::try_from(self.jump).unwrap_or(i32::MAX);
         let half = i32::try_from(self.jump_half).unwrap_or(i32::MAX);

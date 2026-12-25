@@ -97,9 +97,8 @@ pub struct Reveal {
 
 /// The typewriter's cap on its position.
 const MAX_POSITION: f64 = 50_000_000.0;
-/// Bytes of a marker without arguments: `0x01`, its length byte, its code
-/// (`\.`, `\!`, `\^`, `\r[`: `01 02 0e`, `01 02 0f`, `01 02 10`, `01 02 09`
-/// in Game.exe's marker table).
+/// Bytes of a marker without arguments: `0x01`, its length byte, its code (`\.`, `\!`, `\^`, `\r[`:
+/// `01 02 0e`, `01 02 0f`, `01 02 10`, `01 02 09` as Game.exe writes them).
 const MARKER_BYTES: u32 = 3;
 /// Bytes of a marker with three argument bytes (`01 05 <code>`, 6 in all):
 /// `\f`, `\m`, `\i`, `\iS`, `\mx`, `\my`, `\ax`, `\ay`, ....
@@ -1038,8 +1037,7 @@ mod tests {
 
     #[test]
     fn markers_count_their_compiled_bytes() {
-        // Game.exe's marker table: `01 <n> <code>
-        // <arguments>`.
+        // Game.exe's markers: `01 <n> <code> <arguments>`.
         let size = |raw: &str| shown(raw, Typewriter::default()).size;
         for (raw, bytes) in [
             ("\\E", 3),

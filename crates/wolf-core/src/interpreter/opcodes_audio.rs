@@ -11,8 +11,7 @@ pub(super) const SOUND_BGS: i32 = 1;
 pub(super) const SOUND_SE: i32 = 2;
 /// The row number `0xFFFF` stands for -1.
 pub(super) const SOUND_ROW_NONE: i32 = 0xFFFF;
-/// Command 140, confirmed in Game.exe; `None`
-/// for a row the list does not have.
+/// Command 140, as in Game.exe; `None` for a row the list does not have.
 ///
 /// `int_args[0]`: bits 0..4 the action, bits 4..8 the kind (0 BGM, 1 BGS,
 /// 2 SE), bits 24..28 the source. Arguments resolve as references; those

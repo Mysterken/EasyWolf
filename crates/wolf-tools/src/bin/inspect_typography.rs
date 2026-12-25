@@ -262,7 +262,7 @@ const CARD_DEFAULT_THICKNESS: i32 = 5;
 /// The authentic message line spacing of the native captures: `Game.dat` settings byte 11 sets
 /// system variable 158 to 6, which the `GameDat` rule turns into a 22px pitch at the 16px base font.
 const CARD_MESSAGE_SPACING: i32 = 6;
-/// The tile size (settings byte 0) the `GameDat` rule is given; the screen branch ignores it.
+/// The tile size (settings byte 0) the `GameDat` rule is given; the screen rule ignores it.
 const CARD_TILE_SIZE: i32 = 16;
 
 /// One of the four "Rosetta Stone" cards of the typography calibration: the text a synthetic

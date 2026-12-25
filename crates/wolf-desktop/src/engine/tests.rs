@@ -748,7 +748,7 @@ fn choice_windows_render_where_game_exe_centers_them() {
     assert_eq!(host.events.message(), Some("Well?"));
     assert!(host.events.interpreter.choices().is_some());
     // Without Game.dat the target is not a legacy one (the executable's
-    // own start is the screen branch): the boot's system variables 3 and 4
+    // own start is the screen rule): the boot's system variables 3 and 4
     // are (width / 2, height / 5) = (160, 48), the text's center X and the
     // window's top; margins of 8; "Yes" / "No" are 48 x 38 in 16-pixel
     // text, so the window is (128, 48), 64 x 54.

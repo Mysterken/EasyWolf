@@ -391,8 +391,7 @@ impl Scope<'_> {
         )
     }
 
-    /// System variable 23 "Ruby Font Size", as its setter stores it
-    /// (negatives as 0).
+    /// System variable 23 "Ruby Font Size", as a write stores it (negatives as 0).
     pub(super) fn ruby_size(&self) -> i32 {
         self.vars.system_var(SYSTEM_RUBY_FONT_SIZE).max(0)
     }
@@ -448,8 +447,8 @@ impl Scope<'_> {
             _ => None,
         } {
             let parts: Vec<i32> = arg.split(':').map(number).collect::<Option<Vec<i32>>>()?;
-            // Game.exe's value-code reader takes one, two or three parts: `[A]` is the name of type
-            // A, `[A:B]` the name of row B of type A, `[A:B:C]` the cell (A, B, C).
+            // Game.exe's value code takes one, two or three parts: `[A]` is the name of type A,
+            // `[A:B]` the name of row B of type A, `[A:B:C]` the cell (A, B, C).
             let index = |n: i32| usize::try_from(n).ok();
             let &[t, d, f] = parts.as_slice() else {
                 return match *parts.as_slice() {

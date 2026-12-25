@@ -2,13 +2,11 @@
 //! shift, shake and blinking, layered over a picture's own look, the image
 //! filters ([`PictureFilter`]) and the drawing order.
 //!
-//! Confirmed in Game.exe: the setter (one call per picture in the
-//! ID range), the per-frame countdown and the draw-time sums.
-//! Colors are kept as Game.exe keeps them, `0..=200` per
-//! channel with 100 neutral (`clamp(p / 2 + 100)` from the command's
-//! `-200..=200`), and drawn as a signed offset of `(c - 100) * 2.55 * 2` on
-//! the `0..=255` channel scale. How the draw applies that offset to the
-//! image is not confirmed; the renderer adds it.
+//! As in Game.exe: the command acts on each picture in the ID range, a countdown runs each frame
+//! and the draw sums the offsets. Colors are kept as Game.exe keeps them, `0..=200` per channel
+//! with 100 neutral (`clamp(p / 2 + 100)` from the command's `-200..=200`), and drawn as a signed
+//! offset of `(c - 100) * 2.55 * 2` on the `0..=255` channel scale. How the draw applies that
+//! offset to the image is not confirmed; the renderer adds it.
 //!
 //! The command layout is described in [`crate::picture`].
 
@@ -104,9 +102,9 @@ pub enum PictureEffect {
         /// What happens at the last pattern.
         mode: PatternMode,
     },
-    /// Type 28 ("Change Z-Order"): the picture's drawing order, kept on the
-    /// picture ([`crate::picture::Picture::z_order`]) rather than among its
-    /// effects. Game.exe stores `p1` at the picture's
+    /// Type 28 ("Change Z-Order"): the picture's drawing order, kept on the picture
+    /// ([`crate::picture::Picture::z_order`]) rather than among its effects. Game.exe puts `p1` in
+    /// the picture's
     ZOrder(i32),
     /// Type 11 ("Relative Position"): eases an extra pixel offset, added to the
     /// shift and the shake, from its current value to `(x, y)` over `duration`
@@ -179,9 +177,8 @@ pub enum PictureEffect {
         /// Whether the source is erased (type 16) or kept (type 15).
         remove_source: bool,
     },
-    /// Types 17, understood but not modelled: the setter
-    /// takes the command and the picture's look stays as it is. `value` is
-    /// the first parameter (`p1`), `duration` the divided duration.
+    /// Types 17, understood but not modelled: the command is accepted and the picture's look stays
+    /// as it is. `value` is the first parameter (`p1`), `duration` the divided duration.
     Extended {
         /// The effect type number.
         kind: i32,
@@ -473,8 +470,7 @@ impl Blink {
     }
 }
 
-/// An auto scale as Game.exe keeps it (setter case 7 of
-/// update).
+/// An auto scale as Game.exe keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct AutoScale {
     /// Amplitudes in percent points.
@@ -541,8 +537,7 @@ pub struct ZoomLook {
     pub percent: i32,
 }
 
-/// A zoom as Game.exe keeps it (setter case 4 of
-/// update, draw).
+/// A zoom as Game.exe keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Zoom {
     /// Where the zoom ends: centre and percent.
@@ -570,9 +565,8 @@ impl Default for Zoom {
 }
 
 impl Zoom {
-    /// Zooms to `percent` about `centre` over `duration` frames, from the
-    /// look this zoom shows now (the setter). A picture at
-    /// natural size zooms about the new centre from the first frame.
+    /// Zooms to `percent` about `centre` over `duration` frames, from the look this zoom shows now.
+    /// A picture at natural size zooms about the new centre from the first frame.
     fn restart(&mut self, centre: (i32, i32), percent: i32, duration: u32) {
         let span = i64::from(self.duration.max(1));
         let left = i64::from(self.remaining);
@@ -1463,7 +1457,7 @@ mod tests {
         assert!(effects.shake.times >= 999_998);
     }
 
-    /// The displayed pattern after the setter and each of `ticks` steps.
+    /// The displayed pattern after the command and each of `ticks` steps.
     fn patterns(effects: &mut PictureEffects, ticks: usize) -> Vec<Option<i32>> {
         let mut seen = vec![effects.pattern()];
         for _ in 0..ticks {
@@ -1611,7 +1605,7 @@ mod tests {
         }
     }
 
-    /// The horizontal zoom delta after the setter and each of `ticks` frames.
+    /// The horizontal zoom delta after the command and each of `ticks` frames.
     fn deltas(effects: &mut PictureEffects, ticks: usize) -> Vec<f64> {
         let mut seen = vec![effects.zoom_delta().0];
         for _ in 0..ticks {

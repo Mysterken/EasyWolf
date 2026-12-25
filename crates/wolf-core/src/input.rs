@@ -461,9 +461,8 @@ impl InputSnapshot {
     }
 }
 
-/// The direction keys that count, as Game.exe settles them every frame in
-/// `Input::update` from the keys held now
-/// (up, down, left, right) and the frame before.
+/// The direction keys that count, as Game.exe settles them every frame from the keys held now (up,
+/// down, left, right) and the frame before.
 ///
 /// Each axis and the four directions together keep one key. The keys are
 /// gone through in order, up, down, left, right; a key pressed this frame
@@ -616,7 +615,7 @@ pub struct RepeatSettings {
 }
 
 impl RepeatSettings {
-    /// As Game.exe's constructor sets them.
+    /// Game.exe's starting values.
     pub const DEFAULT: Self = Self {
         first: DEFAULT_KEY_REPEAT_FIRST,
         next: DEFAULT_KEY_REPEAT_NEXT,
@@ -660,11 +659,9 @@ impl Default for RepeatSettings {
     }
 }
 
-/// The frames the 8-dir code has kept its direction, for the direction
-/// keys' repeat: incremented
-/// every update, then zeroed when the code is none or differs from the frame
-/// before's (confirmed in both `Game.exe` builds). It is 0 on the press
-/// frame, so the first repeat comes `first` frames after it.
+/// The frames the 8-dir code has kept its direction, for the direction keys' repeat: incremented
+/// every update, then zeroed when the code is none or differs from the frame before's (as in
+/// `Game.exe`). It is 0 on the press frame, so the first repeat comes `first` frames after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DirectionRepeat(i32);
 

@@ -955,8 +955,8 @@ fn string_conditions_compare_with_each_operator() {
     assert!(test(3, "Wolf") && !test(3, "RPG"));
     assert!(test(4, "Editor") && !test(4, "RPG"));
     assert!(test(5, "RPG") && !test(5, "Wolf"));
-    // Game.exe's search finds no empty needle (`find("")` is `npos`):
-    // contains, starts with and ends with fail, does not contain holds.
+    // Game.exe's search finds no empty needle: contains, starts with and ends with fail, does not
+    // contain holds.
     assert!(!test(2, "") && !test(3, "") && !test(5, "") && test(4, ""));
     assert!(!test(0, "") && test(1, ""));
 }
@@ -1071,7 +1071,7 @@ fn regex_holds(text: &str, pattern: &str) -> bool {
 
 #[test]
 fn regex_string_conditions_match_the_whole_string() {
-    // `std::regex_match` (`_Full` set): the whole left side.
+    // The whole left side must match.
     assert!(regex_holds("Wolf", "W.*") && !regex_holds("Wolf", "ol"));
     assert!(regex_holds("Wolf", "Wolf|RPG") && !regex_holds("Wolf RPG", "Wolf|RPG"));
     assert!(regex_holds("Wolf", "^Wolf$") && !regex_holds("Wolfarl", "^Wolf$"));
@@ -1244,10 +1244,9 @@ fn calls_compile_the_text_codes_of_literal_string_arguments() {
 
 #[test]
 fn calls_write_only_the_given_numbers() {
-    // "Show" (CE 4) declares the defaults 0, 1, 2, 3, 4 and prints C[0..3].
-    // Game.exe's call writes only the numbers the call gives, so a
-    // call that gives fewer leaves the rest as they were, and one that
-    // gives none leaves all of them (never the declared defaults).
+    // "Show" (CE 4) declares the defaults 0, 1, 2, 3, 4 and prints C[0..3]. A Game.exe call writes
+    // only the numbers the call gives, so a call that gives fewer leaves the rest as they were, and
+    // one that gives none leaves all of them (never the declared defaults).
     let show = test_common_event(
         4,
         "Show",
@@ -1881,11 +1880,10 @@ fn info_stores_0_for_a_sub_mode_the_engine_cannot_read() {
 
 #[test]
 fn info_reads_the_map_size_and_id_with_the_header_bit_common_event_40_sets() {
-    // CE 40's `124 [C40, 0x3040, 0]`, `[C44, 0x3040, 15]` and `[C45,
-    // 0x3040, 16]` (native click-move notes, section 2) read the map ID
-    // and size. Sources 1..3 never read bit 0x40: it changes none of
-    // these reads, and Game.exe has no check that rejects a field read
-    // with it (`124 [1600012, 12352, 26]` reads a character field).
+    // CE 40's `124 [C40, 0x3040, 0]`, `[C44, 0x3040, 15]` and `[C45, 0x3040, 16]` (native
+    // click-move notes, section 2) read the map ID and size. Sources 1..3 never read bit 0x40: it
+    // changes none of these reads, and Game.exe does not reject a field read with it (`124
+    // [1600012, 12352, 26]` reads a character field).
     let read = |i: i32, field| command(124, &[2_000_000 + i, 0x3040, field]);
     let (values, skipped) = read_info(&[read(0, 0), read(1, 15), read(2, 16), read(3, 14)], 4);
     assert_eq!(values, [3, 20, 15, 7]);

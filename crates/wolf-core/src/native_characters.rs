@@ -20,7 +20,7 @@ use crate::save::{SavedEvent, StateLayout};
 /// The route header of a character no forced route has overwritten.
 const IDLE_ROUTE_HEADER: [u8; 6] = [3, 3, 3, 0, 3, 2];
 
-/// The value both virtual getters give for a map event.
+/// The value both computed words hold for a map event.
 const EVENT_GETTER: i32 = -1;
 
 /// Move type 1: the custom route, the only page whose is not 0.

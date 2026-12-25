@@ -166,12 +166,10 @@ fn draw_ground_pass(
     }
 }
 
-/// The characters with the triangle (▲) tiles between them by row, then what
-/// is left of every layer: Game.exe's passes `(1, row)` in the character sort
-/// and `(2, -1)`, the same triangle rule as [`render_scene_stacked`]. A
-/// triangle tile on a row above a character's foot row is behind it, so a
-/// sprite taller than its tile (the heroine asleep, her head on a pillow one
-/// row up) is drawn over the pillow, not under it.
+/// The characters with the triangle (▲) tiles between them by row, then what is left of every
+/// layer: as Game.exe draws them, the same triangle rule as [`render_scene_stacked`]. A triangle
+/// tile on a row above a character's foot row is behind it, so a sprite taller than its tile (the
+/// heroine asleep, her head on a pillow one row up) is drawn over the pillow, not under it.
 fn draw_after_ground_pass(
     framebuffer: &mut FrameBuffer,
     camera: &Camera2D,
@@ -1824,9 +1822,8 @@ mod tests {
 
     #[test]
     fn the_legacy_order_draws_a_triangle_tile_by_row_with_the_characters() {
-        // Game.exe's pass (1, row) sorts the triangle tiles in with the
-        // characters, in the legacy order too: a sprite one row below the
-        // tile covers it (the heroine's head over her pillow), one on its
+        // Game.exe sorts the triangle tiles in with the characters, in the legacy order too: a
+        // sprite one row below the tile covers it (the heroine's head over her pillow), one on its
         // row or above is covered by it.
         let on_it = legacy_triangle_frame(1);
         assert_eq!(on_it.get_pixel(2, TILE + 2), Some(Color::RED), "hidden");

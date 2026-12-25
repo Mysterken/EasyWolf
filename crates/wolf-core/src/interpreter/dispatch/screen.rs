@@ -27,9 +27,7 @@ pub(super) fn step_pictures_and_effects(
                 }
                 return Step::Yield(None);
             }
-            // Started, the handler returns 1 and the event goes on
-            // A 162 with "(Wait)" holds it at the next
-            // command's check.
+            // Started, the event goes on A 162 with "(Wait)" holds it at the next command's check.
             Step::Ran(true)
         }
         OPCODE_SCROLL_SCREEN => {
@@ -117,7 +115,7 @@ fn screen_state(cx: &Cmd<'_>, world: &mut EventWorld) -> bool {
         },
         OPCODE_TRANSITION => match transition_command(command, &scope) {
             Some((kind, frames, wait)) => {
-                // Game.exe stores the settings and returns 1.
+                // Game.exe stores the settings and goes on.
                 transition.set(kind, frames, wait);
                 true
             }

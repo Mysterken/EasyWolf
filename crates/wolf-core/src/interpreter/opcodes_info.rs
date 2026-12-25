@@ -39,9 +39,9 @@ impl InfoSources<'_> {
     }
 }
 
-/// Command 124 header bits other than the source (bits 12..16) and the
-/// assignment (bits 8..12). Game.exe's handler reads no others and has no check on them (games
-/// set `0x40` on map ID / size and character reads), so any other bit is ignored.
+/// Command 124 header bits other than the source (bits 12..16) and the assignment (bits 8..12).
+/// Game.exe reads no others and does not reject them (games set `0x40` on map ID / size and
+/// character reads), so any other bit is ignored.
 pub(super) mod info_flags {
     /// Limit the result to ±999,999.
     pub const CLAMP: i32 = 0x01;
@@ -49,20 +49,19 @@ pub(super) mod info_flags {
     pub const DEST_INDIRECT: i32 = 0x10;
     /// Coordinates are in half tiles.
     pub const HALF_UNIT: i32 = 0x20;
-    /// What the map coordinate source reads, bits 16..24: Game.exe's handler
-    /// reads `(header >> 16) & 0xFF`, valid 0..=30 and 150..=162
+    /// What the map coordinate source reads, bits 16..24: the source is `(header >> 16) & 0xFF`,
+    /// valid 0..=30 and 150..=162
     pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
 }
 
 /// An indirect 124 destination below the references names `V[n]`.
 pub(super) const NORMAL_VARIABLE_BASE: i32 = 2_000_000;
 
-/// Command 124, `[dest, header, ..]`, confirmed in Game.exe. Bits 12..16 of the header pick what is read ([`info_value`]);
-/// bits 8..12 apply it to `dest` with [`assign_variable`] (Game.exe's table
-/// has the same nine operators as 121's, saturating, dividing by
-/// 1 for 0); `0x01` limits the result to ±999,999; `0x10` makes `dest` hold
-/// the reference to write (a value below 1,000,000 is `V[n]`). CE 63 halves
-/// a picture's size with `/=` (header `0x4400`).
+/// Command 124, `[dest, header, ..]`, as in Game.exe. Bits 12..16 of the header pick what is read
+/// ([`info_value`]); bits 8..12 apply it to `dest` with [`assign_variable`] (the same nine
+/// operators as 121's, saturating, dividing by 1 for 0); `0x01` limits the result to ±999,999;
+/// `0x10` makes `dest` hold the reference to write (a value below 1,000,000 is `V[n]`). CE 63
+/// halves a picture's size with `/=` (header `0x4400`).
 ///
 /// Sources other than 1..4 write nothing. Game.exe pre-initializes the value to `0`
 /// (`v3.691`) and ignores header bits it does not read, so a source 1..=4 whose
@@ -78,7 +77,7 @@ pub(super) fn apply_info_operation(
         return false;
     };
     let source = (header >> 12) & 0x0F;
-    // Sources 0 and 5..15 leave the handler without a write.
+    // Sources 0 and 5..15 write nothing.
     if !(1..=4).contains(&source) {
         return true;
     }
@@ -212,9 +211,8 @@ fn map_position_info(
 /// Game.exe table) from arguments `args` (those after the
 /// header; the field is read as is):
 ///
-/// - `1` character `[char, field]`: `char` is read as a
-///   reference twice (by the handler, then by the lookup), see
-///   [`MapInfo::character`]; no such character reads -1, else
+/// - `1` character `[char, field]`: `char` is read as a reference twice (by the command, then by
+///   the lookup), see [`MapInfo::character`]; no such character reads -1, else
 ///   [`MapInfo::character_field`];
 /// - `3` system information `[field]` (table): `0`
 ///   "Current Map ID", `1` "Playing BGM Number (Only BGM

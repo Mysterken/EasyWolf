@@ -63,7 +63,7 @@ impl EventActor {
     // lint-complexity: allow(reason = "flat dispatch: one arm per move route command")
     #[allow(
         clippy::too_many_lines,
-        reason = "a flat match over the route command table, one short arm per command, mirroring Game.exe's dispatch"
+        reason = "a flat match over the route command table, one short arm per command"
     )]
     pub(super) fn run<C: CollisionWorld>(
         &mut self,
@@ -328,18 +328,15 @@ impl EventActor {
         }
     }
 
-    /// A jump by `units` position units (Game.exe's jump for route
-    /// command 21, whose steps are multiplied by [`Self::step_units`], and
-    /// its jump to a position for 62, `2 * target - position`), landing on tile
-    /// `landing`. A real jump turns toward its longer axis (vertical on
-    /// ties) unless the direction is fixed, then lands only on a tile that
-    /// takes it ([`CollisionWorld::can_land`]); otherwise it stays, turned.
-    /// With pass-through on, any tile on the map takes it.
-    /// A jump in place checks nothing. Landing moves at once and forgets
-    /// the facing saved on start; the jump lasts
-    /// `2 * ((isqrt(ux^2 + uy^2) - move speed + 15) / 2)` frames, with
-    /// Game.exe's 32-bit arithmetic. True when it landed somewhere else or
-    /// its frames are under way, which ends the command.
+    /// A jump by `units` position units (Game.exe's jump for route command 21, whose steps are
+    /// multiplied by [`Self::step_units`], and its jump to a position for 62, `2 * target -
+    /// position`), landing on tile `landing`. A real jump turns toward its longer axis (vertical on
+    /// ties) unless the direction is fixed, then lands only on a tile that takes it
+    /// ([`CollisionWorld::can_land`]); otherwise it stays, turned. With pass-through on, any tile
+    /// on the map takes it. A jump in place checks nothing. Landing moves at once and forgets the
+    /// facing saved on start; the jump lasts `2 * ((isqrt(ux^2 + uy^2) - move speed + 15) / 2)`
+    /// frames, in 32-bit arithmetic, as Game.exe. True when it landed somewhere else or its frames
+    /// are under way, which ends the command.
     pub(super) fn jump<C: CollisionWorld>(
         &mut self,
         (ux, uy): (i32, i32),
@@ -383,8 +380,7 @@ impl EventActor {
         self.saved_facing = None;
         self.idle_frames = 0;
         let squared = ux.wrapping_mul(ux).wrapping_add(uy.wrapping_mul(uy));
-        // `cvttsd2si` of the square root: a wrapped negative sum is NaN,
-        // which converts to `i32::MIN`.
+        // Truncating the square root: a wrapped negative sum is NaN, which converts to `i32::MIN`.
         let distance = squared.checked_isqrt().unwrap_or(i32::MIN);
         let half = distance
             .wrapping_sub(i32::from(self.move_speed))

@@ -2,12 +2,10 @@
 //! the mixer that times them, and the platform trait that plays them. No
 //! audio I/O happens here.
 //!
-//! Command 140 asks for music (BGM),
-//! background sounds (BGS, one track per channel) and sound effects (SE).
-//! The [`AudioMixer`] carries them out on an [`AudioEngine`] frame by frame
-//! as Game.exe's sound object does in its frame update:
-//! music fades in and out over `fade + 1` frames, sound effects
-//! wait their delay, and stops reach a channel.
+//! Command 140 asks for music (BGM), background sounds (BGS, one track per channel) and sound
+//! effects (SE). The [`AudioMixer`] carries them out on an [`AudioEngine`] frame by frame as
+//! Game.exe does each frame: music fades in and out over `fade + 1` frames, sound effects wait
+//! their delay, and stops reach a channel.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -500,8 +498,7 @@ enum Cue {
     Stop(i32),
 }
 
-/// Times the requests of command 140 and carries them out on an
-/// [`AudioEngine`] (Game.exe's sound object).
+/// Times the requests of command 140 and carries them out on an [`AudioEngine`] (as Game.exe does).
 ///
 /// - Music: a track equal to the one playing is not started
 ///   again. Another track starts at level 0 and fades in over `fade + 1`
@@ -844,11 +841,9 @@ pub fn map_bgs(databases: &Databases, map_id: u32) -> MapBgs {
     }
 }
 
-/// System variable 95 once new music starts at `volume` %: a volume of 0
-/// reads 100, whatever settings byte 39 says (Game.exe stores
-/// the BGM row's volume field, 0 → 100, for every file;
-/// a file by name plays from a row it
-/// registers).
+/// System variable 95 once new music starts at `volume` %: a volume of 0 reads 100, whatever
+/// settings byte 39 says (Game.exe takes the BGM row's volume field, 0 → 100, for every file; a
+/// file by name plays from a row it registers).
 pub fn bgm_volume_percent(volume: i32) -> i32 {
     if volume == 0 { 100 } else { volume }
 }
@@ -934,9 +929,8 @@ pub fn parse_audio_spec(spec: &str) -> Option<AudioSpec> {
     })
 }
 
-/// The sound effect a message's `\se[text]` plays (Game.exe's code `0x2a`),
-/// at 100 % volume and pitch unless `text`
-/// opens with a `<VOL=v,FREQ=f>` tag; `None` when it plays nothing.
+/// The sound effect a message's `\se[text]` plays (code `0x2a`), at 100 % volume and pitch unless
+/// `text` opens with a `<VOL=v,FREQ=f>` tag; `None` when it plays nothing.
 ///
 /// The tag is read when `text` starts with `<`, holds `VOL=` or `FREQ=`,
 /// is at least 5 bytes and holds a `>`: each of

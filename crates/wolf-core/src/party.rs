@@ -1,5 +1,4 @@
-//! The party's character sprites (command 270), confirmed in Game.exe
-//! (handler).
+//! The party's character sprites (command 270), as in Game.exe.
 //!
 //! Six slots: the leader (position 1, Game.exe) and five
 //! followers (positions 2..=6), each a character

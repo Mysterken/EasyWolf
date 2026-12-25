@@ -71,12 +71,10 @@ pub const COMMON_SELF_COUNT: usize = 100;
 /// keeps the item name in `C[8]`; string arguments arrive in `C[5..]`).
 pub const COMMON_SELF_STRINGS: std::ops::Range<usize> = 5..10;
 
-/// System variable 95, "Playing BGM Volume (%)": Game.exe
-/// (getter, setter), written when music
-/// starts ([`crate::audio::bgm_volume_percent`]).
+/// System variable 95, "Playing BGM Volume (%)": written when music starts
+/// ([`crate::audio::bgm_volume_percent`]).
 pub const SYSTEM_BGM_VOLUME: u32 = 95;
-/// System variable 96, "Playing BGM Tempo/Pitch (%)": the sound object's (getter, setter), 100 from
-/// its constructor, written when music starts
+/// System variable 96, "Playing BGM Tempo/Pitch (%)": 100 at the start, written when music starts
 /// ([`crate::audio::bgm_pitch_percent`]).
 pub const SYSTEM_BGM_PITCH: u32 = 96;
 /// System variables 104 and 105, "Camera X / Y" in pixels: the
@@ -686,9 +684,8 @@ pub struct VariableStore {
     /// The camera's top-left corner on the map in pixels, as system
     /// variables 104 / 105 read it; the runner sets it every frame.
     pub camera: (i32, i32),
-    /// Game.exe's global command counter: every command run
-    /// this frame by any interpreter counts 1, heavy file and regex string
-    /// commands 50 and the save file reads and writes 10. The runner zeroes
+    /// Game.exe's command count: every command run this frame by any interpreter counts 1, heavy
+    /// file and regex string commands 50 and the save file reads and writes 10. The runner zeroes
     /// it at the start of each frame; system variable 108 reads it.
     pub frame_commands: u32,
     /// The map and screen the camera variables clamp and wrap by, set by the
@@ -1027,9 +1024,9 @@ impl VariableStore {
         self.hero.shadow = i32::from(shadow);
     }
 
-    /// Takes the hero's shadow from system variable 36, where a loaded save put it, and
-    /// draws it at once (Game.exe's hero reset seeds the drawn shadow, no frame later). A
-    /// store that never held the variable keeps the shadow it shows.
+    /// Takes the hero's shadow from system variable 36, where a loaded save put it, and draws it at
+    /// once (Game.exe shows it at once, not a frame later). A store that never held the variable
+    /// keeps the shadow it shows.
     pub fn sync_hero_shadow_from_system(&mut self) {
         if let Some(&value) = self.system.get(&SYSTEM_HERO_SHADOW) {
             self.show_hero_shadow(low_byte(value));
@@ -1235,21 +1232,18 @@ impl VariableStore {
             .unwrap_or(0)
     }
 
-    /// System variable `n`: unset entries read as 0, except the playing
-    /// music's volume and pitch ([`SYSTEM_BGM_VOLUME`],
-    /// [`SYSTEM_BGM_PITCH`]), which read as 100 %, and the message speed
-    /// ([`SYSTEM_MESSAGE_SPEED`]), the message wait ([`SYSTEM_MESSAGE_WAIT`], 1; a game of
-    /// data before 3.00 stores 0 at boot, [`crate::SystemInfo::window_defaults`]), the picture text speed
-    /// ([`SYSTEM_PICTURE_TEXT_SPEED`], 1,000,000) and the key repeat's waits
-    /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]) and the
-    /// choice window's sounds ([`SYSTEM_CHOICE_CONFIRM_SE`] ..
-    /// [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe's constructor
-    /// sets them, 120, 16, 5 and -1, and the choice cursor
-    /// ([`SYSTEM_CHOICE_CURSOR`]),
-    /// -1 while no choice window is open, and the fog's number, blend mode
-    /// and opacity ([`DEFAULT_FOG_NUMBER`] .. [`DEFAULT_FOG_OPACITY`], assumed), and the panorama's
-    /// number ([`SYSTEM_PANORAMA_NUMBER`], -1 for none, assumed). The camera's position
-    /// ([`SYSTEM_CAMERA_X`], [`SYSTEM_CAMERA_Y`]) is the runner's.
+    /// System variable `n`: unset entries read as 0, except the playing music's volume and pitch
+    /// ([`SYSTEM_BGM_VOLUME`], [`SYSTEM_BGM_PITCH`]), which read as 100 %, and the message speed
+    /// ([`SYSTEM_MESSAGE_SPEED`]), the message wait ([`SYSTEM_MESSAGE_WAIT`], 1; a game of data
+    /// before 3.00 stores 0 at boot, [`crate::SystemInfo::window_defaults`]), the picture text
+    /// speed ([`SYSTEM_PICTURE_TEXT_SPEED`], 1,000,000) and the key repeat's waits
+    /// ([`SYSTEM_KEY_REPEAT_FIRST`], [`SYSTEM_KEY_REPEAT_NEXT`]) and the choice window's sounds
+    /// ([`SYSTEM_CHOICE_CONFIRM_SE`] .. [`SYSTEM_CHOICE_CANCEL_SE`]), which read as Game.exe starts
+    /// them, 120, 16, 5 and -1, and the choice cursor ([`SYSTEM_CHOICE_CURSOR`]), -1 while no
+    /// choice window is open, and the fog's number, blend mode and opacity ([`DEFAULT_FOG_NUMBER`]
+    /// .. [`DEFAULT_FOG_OPACITY`], assumed), and the panorama's number ([`SYSTEM_PANORAMA_NUMBER`],
+    /// -1 for none, assumed). The camera's position ([`SYSTEM_CAMERA_X`], [`SYSTEM_CAMERA_Y`]) is
+    /// the runner's.
     pub fn system_var(&self, n: u32) -> i32 {
         let unset = match n {
             SYSTEM_CAMERA_X => return self.camera_space.wrap_x(self.camera.0),
@@ -1486,9 +1480,8 @@ pub enum Comparison {
     Less,
     /// Left differs from right (code 5).
     NotEqual,
-    /// Every bit of `right` is set in `left`: `left & right == right`
-    /// (Game.exe's condition test, confirmed in both the command 111 and the
-    /// common event start condition paths). A `right` of 0 therefore always
+    /// Every bit of `right` is set in `left`: `left & right == right` (Game.exe's condition test,
+    /// in both command 111 and common event start conditions). A `right` of 0 therefore always
     /// holds, and a `right` with several bits needs all of them.
     BitsSet,
 }

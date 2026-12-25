@@ -18,9 +18,8 @@ pub trait MonotonicClock {
     fn now_ms(&self) -> u64;
 }
 
-/// Whether a new game (command 174) starts the counters over. NOT CONFIRMED in
-/// `Game.exe`: the simplest behaviour is kept, the counters run on. This is
-/// the one place to change it.
+/// Whether a new game (command 174) starts the counters over. NOT CONFIRMED in `Game.exe`: the
+/// simplest behaviour is kept, the counters run on. This is the one place to change it.
 const NEW_GAME_RESETS: bool = false;
 
 /// Milliseconds in the window variable 31 counts ticks over.

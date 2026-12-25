@@ -156,7 +156,7 @@ fn the_system_block_gives_the_system_variables_it_holds() {
     };
     let values: std::collections::BTreeMap<u32, i32> =
         block.system_variables().into_iter().collect();
-    // The getter's switch table: 10 is and 11 is, 15 and 16 are, 17..=19.
+    // The variables read: 10 is and 11 is, 15 and 16 are, 17..=19.
     let want = [
         (0, 1),
         (1, 20),

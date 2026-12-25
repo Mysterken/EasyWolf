@@ -331,7 +331,7 @@ pub struct ParallelPage<'a> {
     pub commands: &'a [EventCommand],
 }
 
-/// The map events whose active page runs in parallel, confirmed in Game.exe.
+/// The map events whose active page runs in parallel, as in Game.exe.
 ///
 /// When an event switches to a page, the interpreters kept for
 /// it (a container keyed by event ID) are cleared; a page

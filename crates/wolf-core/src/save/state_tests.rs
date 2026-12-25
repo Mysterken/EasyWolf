@@ -663,8 +663,8 @@ fn a_v305_to_v3651_stream_leaves_out_the_fields_of_the_later_builds() {
 #[test]
 fn a_map_record_holds_its_layer_count_from_0x93_and_three_layers_before() {
     use crate::native_stream::NativeStream;
-    // Game.exe's reader presets three layers and reads the count word only past 0x92: a
-    // v3.346 save (0x91) goes from the height straight to the tiles.
+    // Game.exe presets three layers and reads the count word only past 0x92: a v3.346 save (0x91)
+    // goes from the height straight to the tiles.
     let mut stream =
         NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
     stream.map.id = 7;
@@ -706,8 +706,8 @@ fn hero_written_under(magic: u16) -> (Vec<u8>, crate::native_stream::NativeStrea
 
 #[test]
 fn a_character_holds_its_kind_from_0x96() {
-    // Game.exe's character reader reads the kind (and, for kind 1, six interpreter words) only
-    // past 0x95: a 0x95 character has neither, and reads back as kind 0.
+    // Game.exe reads the kind (and, for kind 1, six interpreter words) only past 0x95: a 0x95
+    // character has neither, and reads back as kind 0.
     let (old_bytes, old) = hero_written_under(0x95);
     let (new_bytes, new) = hero_written_under(0x96);
     assert_eq!((old.hero_block.hero.kind, new.hero_block.hero.kind), (0, 1));
@@ -801,9 +801,9 @@ fn a_stream_holds_its_record_list_from_0x93() {
 #[test]
 fn a_system_block_counts_its_sound_tables_and_holds_the_bgm_pan_from_0x93() {
     use crate::native_stream::{BgsChannelState, NativeStream, RawText};
-    // Before 0x93 Game.exe's system reader takes channel 0's number as one word, the music's
-    // levels as three words (no pan), and channel 0's sound as one uncounted (name, three
-    // words) entry; from 0x93 both tables are counted keyed lists and the pan follows.
+    // Before 0x93 Game.exe takes channel 0's number as one word, the music's levels as three words
+    // (no pan), and channel 0's sound as one uncounted (name, three words) entry; from 0x93 both
+    // tables are counted keyed lists and the pan follows.
     let mut stream =
         NativeStream::fresh(StateLayout::Version224, WolfEncoding::ShiftJis, None).unwrap();
     let rain = BgsChannelState {

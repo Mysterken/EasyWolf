@@ -302,7 +302,7 @@ fn strip_range(start: usize, end: usize, origin: i32) -> std::ops::Range<u32> {
     index(start)..index(end)
 }
 
-/// `(a + b) / 2`, halved toward zero as Game.exe's `cdq; sub; sar`.
+/// `(a + b) / 2`, halved toward zero, as in Game.exe.
 pub(super) fn halfway(a: i32, b: i32) -> i32 {
     i32::try_from((i64::from(a) + i64::from(b)) / 2).unwrap_or(a)
 }
@@ -365,7 +365,7 @@ pub(super) fn draw_line(
     #[allow(clippy::cast_precision_loss)]
     let half = width as f32 * 0.5 / length;
     let (ox, oy) = (-dy * half, dx * half);
-    // Truncated toward zero, as Game.exe's `(int)` casts.
+    // Truncated toward zero, as in Game.exe.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     let moved = |(px, py): (i32, i32), sign: f32| {
         (

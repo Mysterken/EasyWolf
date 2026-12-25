@@ -13,9 +13,8 @@ use wolf_parsers::{
 /// Map settings field holding the loop setting (`Loop: 1 Horz/2 Vert/3 Both`).
 const MAP_LOOP_FIELD: i32 = 3;
 
-/// Whether map `map_id` wraps on its x / y axis: its "Map Settings" row's
-/// loop field, 1 for x, 2 for y, 3 for both, anything else for neither
-/// (Game.exe's map loader, spec 20.1).
+/// Whether map `map_id` wraps on its x / y axis: its "Map Settings" row's loop field, 1 for x, 2
+/// for y, 3 for both, anything else for neither (spec 20.1).
 pub fn map_loop(databases: &Databases, map_id: u32) -> (bool, bool) {
     let Ok(row) = i32::try_from(map_id) else {
         return (false, false);
@@ -201,10 +200,9 @@ const DYNAMIC_MAX_FIELDS: usize = 4_096;
 /// row and the field it names (new cells are 0); a data of `-2` drops the
 /// type, a field of `-2` empties the row.
 ///
-/// Inferred from the fake-desktop fixture, which keeps its window and page
-/// state in types such as "temporary variables" and "content pictures" that
-/// none of the three databases has; Game.exe's code for this kind was not
-/// confirmed. Not saved.
+/// Inferred from the fake-desktop fixture, which keeps its window and page state in types such as
+/// "temporary variables" and "content pictures" that none of the three databases has; Game.exe's
+/// behaviour for this kind is not known. Not saved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DynamicTypes {
     types: std::collections::BTreeMap<String, Vec<Vec<DbCell>>>,
@@ -765,15 +763,13 @@ impl Databases {
         ))
     }
 
-    /// The name row `row` of type `type_index` in `kind` has, by the type's
-    /// name source (Game.exe's row-name getter): 0 the stored name; 1 the
-    /// row's first string value, as it is now (the memo list items of a game
-    /// keep their titles there); 2 the name of the same row of the nearest
-    /// type above whose source is not 2; `10000 + t`, `20000 + t`,
-    /// `30000 + t` the name of that row of type `t` of the system, user,
-    /// changeable database. Anything else, a missing type or row, a borrow
-    /// from a type with the same source and a chain of ten borrows give an
-    /// empty name.
+    /// The name row `row` of type `type_index` in `kind` has, by the type's name source (as
+    /// Game.exe names rows): 0 the stored name; 1 the row's first string value, as it is now (the
+    /// memo list items of a game keep their titles there); 2 the name of the same row of the
+    /// nearest type above whose source is not 2; `10000 + t`, `20000 + t`, `30000 + t` the name of
+    /// that row of type `t` of the system, user, changeable database. Anything else, a missing type
+    /// or row, a borrow from a type with the same source and a chain of ten borrows give an empty
+    /// name.
     fn resolved_row_name(&self, kind: DbKind, type_index: usize, row: usize, depth: u32) -> &str {
         let Some(db_type) = self
             .database(kind)
@@ -935,10 +931,9 @@ impl Databases {
         })
     }
 
-    /// The first row of type `type_index` whose resolved name (see
-    /// [`Self::resolved_row_name`]) is `name`. Game.exe builds its name-to-row
-    /// map from the same getter after a database load; this reads the names as
-    /// they are now.
+    /// The first row of type `type_index` whose resolved name (see [`Self::resolved_row_name`]) is
+    /// `name`. Game.exe builds its name-to-row map the same way after a database load; this reads
+    /// the names as they are now.
     ///
     /// A long type's names are kept by name ([`crate::database_index`]), the first row of each
     /// name answering, until a database changes.
@@ -1080,13 +1075,11 @@ impl Databases {
         true
     }
 
-    /// Sorts up to `count` rows from row `start_row` of type `type_index` in
-    /// `kind` by field `column` (command 252 action 3, as confirmed in Game.exe):
-    /// numbers by value, strings by their UTF-8 bytes, ascending or
-    /// `descending`. Whole rows move, names included; equal keys keep their
-    /// order. A `count` past the last row sorts what is there; fewer than two
-    /// rows, or a start past the last row, is a valid no-op. False when the
-    /// type or the column does not exist.
+    /// Sorts up to `count` rows from row `start_row` of type `type_index` in `kind` by field
+    /// `column` (command 252 action 3, as in Game.exe): numbers by value, strings by their UTF-8
+    /// bytes, ascending or `descending`. Whole rows move, names included; equal keys keep their
+    /// order. A `count` past the last row sorts what is there; fewer than two rows, or a start past
+    /// the last row, is a valid no-op. False when the type or the column does not exist.
     pub fn sort_rows(
         &mut self,
         kind: DbKind,

@@ -1,21 +1,19 @@
 //! The read-only system variables: values Game.exe answers from its own
 //! state, which events read but cannot write.
 //!
-//! Confirmed in Game.exe: the system variable getter
-//! answers 111..=119 from engine globals, and the setter has no
-//! case for them, so a write is dropped without an error. The editor labels
-//! the same entries `[RO]` (`Editor.Lang.SystemValue.txt`).
+//! As in Game.exe, events read 111..=119 and a write to one is dropped without an error. The editor
+//! labels the same entries `[RO]` (`Editor.Lang.SystemValue.txt`).
 //!
-//! | Variable | Name | Game.exe source |
+//! | Variable | Name | Source |
 //! |---|---|---|
 //! | 111 | Window Active? (1: Yes) | window state |
-//! | 112 | Test Play? (1: Yes) | global |
+//! | 112 | Test Play? (1: Yes) | engine state |
 //! | 114 | Adjusted Version (x100) | `Game.dat` word 15, as `i16`; reads 0 for data an editor before 3.50 saved |
 //! | 115 | Game.exe Version (x100) | `VS_FIXEDFILEINFO`: major * 100 + minor / 10 |
 //! | 116 | Screen Width | `Game.dat` word 16 (drawn width / multiplier) |
 //! | 117 | Screen Height | `Game.dat` word 17 (drawn height / multiplier) |
 //! | 118 | Tile Size | `Game.dat` settings byte 0, as `i8` |
-//! | 119 | Screen Resolution Multiplier | global, 1 or 2 |
+//! | 119 | Screen Resolution Multiplier | engine state, 1 or 2 |
 //! | 156 | Character Movement Unit (0: 0.5 / 1: 1) | `Game.dat` settings byte 8, as `i8` |
 //! | 157 | Letter Spacing (px) | `Game.dat` settings byte 10, as `i8` |
 //! | 159 | Choice Separation (px) | `Game.dat` settings byte 12, as `i8` |
@@ -95,12 +93,10 @@ pub const SYSTEM_FACE_GRAPHIC_INDEX: u32 = 0;
 /// [`crate::EventRunner`].
 pub const SYSTEM_MESSAGE_SHOWING: u32 = 12;
 
-/// System variable 66 "Background (Panorama) Number": the panorama shown,
-/// `-1` none, `n >= 0` the row of `SysDatabase` type 13
-/// ([`crate::PANORAMA_IMAGE_TYPE`]), `-3` the map's own file. A map
-/// transfer writes it and a script's write switches the panorama
-///. Reads `-1` before anything sets it
-/// ([`crate::PANORAMA_NONE`]; assumed, the constructor's value is not confirmed).
+/// System variable 66 "Background (Panorama) Number": the panorama shown, `-1` none, `n >= 0` the
+/// row of `SysDatabase` type 13 ([`crate::PANORAMA_IMAGE_TYPE`]), `-3` the map's own file. A map
+/// transfer writes it and a script's write switches the panorama. Reads `-1` before anything sets
+/// it ([`crate::PANORAMA_NONE`]; assumed, the starting value is not confirmed).
 pub const SYSTEM_PANORAMA_NUMBER: u32 = 66;
 
 /// System variable 77: the year of the date (`tm_year + 1900`), read-only; the host keeps
@@ -119,13 +115,11 @@ pub const SYSTEM_SECOND: u32 = 82;
 /// The date and time variables, year first ([`SYSTEM_YEAR`] to [`SYSTEM_SECOND`]).
 pub const SYSTEM_DATE_TIME: std::ops::RangeInclusive<u32> = SYSTEM_YEAR..=SYSTEM_SECOND;
 
-/// System variables events cannot write: the editor's `[RO]` entries that
-/// Game.exe's setter has no case for (variable 20 "Choice Cursor
-/// Position" maps to a case that only returns). Its switch covers
-/// `0..=150` and drops everything above, so 155..=160 are read-only too.
-/// Variable 84 ([`SYSTEM_TILE_SIZE_MODE`]) is a getter of the screen
-/// resolution, so a save load must not bring back another mode. The date and time (77 to 82)
-/// are the clock's, so a save load keeps the running ones.
+/// System variables events cannot write: the editor's `[RO]` entries that Game.exe ignores a write
+/// to (variable 20 "Choice Cursor Position" among them). It takes writes to `0..=150` only and
+/// drops everything above, so 155..=160 are read-only too. Variable 84 ([`SYSTEM_TILE_SIZE_MODE`])
+/// is read from the screen resolution, so a save load must not bring back another mode. The date
+/// and time (77 to 82) are the clock's, so a save load keeps the running ones.
 pub const READ_ONLY_SYSTEM: [u32; 34] = [
     20, 24, 30, 31, 32, 39, 43, 44, 45, 46, 47, 77, 78, 79, 80, 81, 82, 84, 108, 111, 112, 114,
     115, 116, 117, 118, 119, 143, 155, 156, 157, 158, 159, 160,
@@ -201,8 +195,8 @@ const SETTING_MOVEMENT_UNIT: usize = 8;
 /// Hitbox": 0 "1x0.5 Tile", 1 "1x1 Tile"); the hero's is
 /// `byte == 1`.
 const SETTING_DEFAULT_HITBOX: usize = 9;
-/// `Game.dat` settings byte holding "Character Sprite Direction" (8:
-/// "8-Directional", read by the character constructor).
+/// `Game.dat` settings byte holding "Character Sprite Direction" (8: "8-Directional", taken when a
+/// character is set up).
 const SETTING_SPRITE_DIRECTIONS: usize = 1;
 /// `Game.dat` settings byte holding the patterns per facing of the character
 /// sheets (5: 5-pattern sheets, any other value: the standard 3).
@@ -240,7 +234,7 @@ const LINE_SPACING_VERSION: i32 = 300;
 /// v2.24's (0x16) lack it.
 const WINDOW_BRANCH_SETTINGS_LEN: usize = 36;
 /// `Game.dat` settings byte 35: 1 lays the windows out from the screen size. A
-/// stored 0 selects the tile branch ([`SystemInfo::legacy_windows`]): the tile
+/// stored 0 selects the tile rule ([`SystemInfo::legacy_windows`]): the tile
 /// relative windows, line spacing and picture order.
 const SETTING_SCREEN_RELATIVE_WINDOWS: usize = 35;
 /// `Game.dat` settings byte 14: the font mode (read by the font
@@ -408,7 +402,7 @@ pub fn spacing_pixels(units: i32, e0: i32) -> i32 {
 }
 
 /// `trunc(units * min(tile, 32) / 32)`: a spacing scaled by the tile size, as
-/// the legacy branch of the line break does.
+/// the legacy rule of the line break does.
 fn tile_scaled(units: i32, tile: i32) -> i32 {
     units.saturating_mul(tile.min(LEGACY_TILE_CAP)) / LEGACY_TILE_CAP
 }
@@ -423,7 +417,7 @@ const ENLARGED_SCREEN_WIDTH: i32 = 320;
 const ENLARGED_SCREEN_HEIGHT: i32 = 240;
 /// The scale such a game's world is drawn at (tiles of 16 px at 2x).
 const ENLARGED_DRAW_MULTIPLIER: i64 = 2;
-/// The legacy window branch's margin and choice center height before the
+/// The legacy window rule's margin and choice center height before the
 /// division by the draw multiplier.
 const LEGACY_WINDOW_MARGIN: i64 = 14;
 const LEGACY_CHOICE_CENTER_Y: i64 = 170;
@@ -435,21 +429,21 @@ pub enum LineSpacing {
     /// vector too short to hold the line spacing byte.
     #[default]
     Fixed,
-    /// Read from the variables as the confirmed `Game.exe` does: in one of two
-    /// branches, which the target's `legacy_windows` flag picks.
+    /// Read from the variables as `Game.exe` does: in one of two ways, which the target's
+    /// `legacy_windows` flag picks.
     GameDat {
-        /// Settings byte 0, the tile size, which the legacy branch scales
+        /// Settings byte 0, the tile size, which the legacy rule scales
         /// the spacing by (capped at 32).
         tile: i32,
-        /// The legacy branch (the UTF-8 3.x game): the spacing scaled by the tile
-        /// size. Else the screen branch (Sample, v3): the spacing as is.
+        /// The legacy rule (the UTF-8 3.x game): the spacing scaled by the tile
+        /// size. Else the screen rule (Sample, v3): the spacing as is.
         legacy: bool,
     },
 }
 
 impl LineSpacing {
     /// The rule `settings` (a `Game.dat` settings vector) gives, in the
-    /// screen branch ([`Self::with_legacy`] switches): any vector that has
+    /// screen rule ([`Self::with_legacy`] switches): any vector that has
     /// the line spacing byte is read, the v2.x ones included; one without
     /// it keeps [`Self::Fixed`].
     pub fn from_settings(settings: &[u8]) -> Self {
@@ -471,7 +465,7 @@ impl LineSpacing {
         }
     }
 
-    /// The rule in the legacy branch when `legacy`, else the screen branch.
+    /// The rule in the legacy rule when `legacy`, else the screen rule.
     /// [`Self::Fixed`] stays as it is.
     #[must_use]
     pub fn with_legacy(self, legacy: bool) -> Self {
@@ -505,11 +499,10 @@ impl LineSpacing {
         }
     }
 
-    /// The pixels a choice window's row separation of `units` (system
-    /// variable 159) adds at `scale`. A window sized from the tile size
-    /// (`legacy_tile`) scales the separation by it before anything else even
-    /// under [`Self::Fixed`] (confirmed in a v2.01 executable: 9 at tile 16 is
-    /// 4); the other rules are [`Self::pixels`].
+    /// The pixels a choice window's row separation of `units` (system variable 159) adds at
+    /// `scale`. A window sized from the tile size (`legacy_tile`) scales the separation by it
+    /// before anything else even under [`Self::Fixed`] (in v2.01, 9 at tile 16 is 4); the other
+    /// rules are [`Self::pixels`].
     pub fn choice_pixels(self, units: i32, scale: i32, legacy_tile: Option<i32>) -> i32 {
         match (self, legacy_tile) {
             (Self::Fixed, Some(tile)) => tile_scaled(units, tile).saturating_mul(scale),
@@ -635,10 +628,9 @@ pub const SYSTEM_HERO_SHADOW: u32 = 36;
 pub const SYSTEM_FOLLOWER_SPACING: u32 = 37;
 /// System variable 37's value at boot (Game.exe 2.x and 3.x alike).
 pub const DEFAULT_FOLLOWER_SPACING: i32 = 2;
-/// System variable 23 "Ruby Font Size" (setter,
-/// negatives stored as 0): the rubies' size before any `\fR`, taken as a
-/// message window or text opens. Game.exe writes it only through the setter, so
-/// it is 0 until an event sets it.
+/// System variable 23 "Ruby Font Size" (negatives stored as 0): the rubies' size before any `\fR`,
+/// taken as a message window or text opens. Only an event writes it, so it is 0 until an event sets
+/// it.
 pub const SYSTEM_RUBY_FONT_SIZE: u32 = 23;
 /// System variables 26 / 27 "Choice Window X / Y Margin" (setters from
 /// version 2.30). The
@@ -667,17 +659,17 @@ pub const PRE_V230_ADJUSTED_VERSION: i32 = 229;
 
 /// The adjusted version the engine gives UTF-8 "Latest" data whose footer is below
 /// [`V230_GAME_DAT_FOOTER`] (`0xC2`/`0xC3`: saved by an editor before 3.30). The `Game.exe` builds
-/// of that time (3.06, 3.17, 3.19 and one more, read statically) only normalize non-UTF-8 data, so
-/// the word stays "Latest" there and every gate the build knows is open, none of the 3.30 and later
-/// ones. 329 is the largest value below every gate of [`crate::CompatProfile`] above 3.29. The
-/// footer standing for the shipped executable's era is an assumption, not a confirmed fact. Such data whose
-/// saving editor (`words[18]`) is 3.30 or later (only 3.30 to 3.303 write footer 0xC3 then) reads
-/// that editor's version instead.
+/// of that time (3.06, 3.17, 3.19 and one more) only normalize non-UTF-8 data, so the word stays
+/// "Latest" there and every gate the build knows is open, none of the 3.30 and later ones. 329 is
+/// the largest value below every gate of [`crate::CompatProfile`] above 3.29. The footer standing
+/// for the shipped executable's era is an assumption, not a confirmed fact. Such data whose saving
+/// editor (`words[18]`) is 3.30 or later (only 3.30 to 3.303 write footer 0xC3 then) reads that
+/// editor's version instead.
 pub const PRE_V330_LATEST_VERSION: i32 = 329;
 
-/// The editor version (x100) from which system variable 114 exists: `Game.exe` builds before
-/// Ver 3.50 return 0 for it, whatever `Game.dat` holds. Confirmed statically on 3.05, 3.06, 3.113,
-/// 3.17 to 3.20 and 3.303 to 3.396; the first build that returns the word is by 3.599.
+/// The editor version (x100) from which system variable 114 exists: `Game.exe` builds before Ver
+/// 3.50 return 0 for it, whatever `Game.dat` holds. Holds on 3.05, 3.06, 3.113, 3.17 to 3.20 and
+/// 3.303 to 3.396; the first build that returns the word is by 3.599.
 pub const SYSTEM_114_FIRST_VERSION: i32 = 350;
 
 /// The lowest adjusted version Game.exe gives UTF-8 "Latest" data: a file saved by an editor
@@ -748,21 +740,17 @@ pub struct SystemInfo {
     /// ([`CompatProfile`]). Set by [`Self::from_game_dat`]; the subsystems read it, not the
     /// number.
     pub compat: CompatProfile,
-    /// The target runs the confirmed executable's legacy window branch (what
-    /// its runtime settings cell 35 selects, read by the
-    /// window defaults and the choice window's placement):
-    /// the defaults from the tile size, not the screen
-    /// size, and the line spacing scaled by the tile. True if `Game.dat`'s
-    /// settings byte 35 is stored as 0 ([`Self::from_game_dat`]); the host adds
-    /// the targets measured on the tile branch although their file does not say
-    /// so (the UTF-8 3.x game's byte 35 is 1 and its runtime cell 0) through
-    /// [`Self::with_legacy_windows`]. The executable's own initial value is the
-    /// screen branch. Not a system variable.
+    /// The target lays windows out the legacy way (what settings byte 35 selects, for the window
+    /// defaults and the choice window's placement): the defaults from the tile size, not the screen
+    /// size, and the line spacing scaled by the tile. True if `Game.dat`'s settings byte 35 is
+    /// stored as 0 ([`Self::from_game_dat`]); the host adds the targets measured on the tile rule
+    /// although their file does not say so (the UTF-8 3.x game's byte 35 is 1 and its runtime cell
+    /// 0) through [`Self::with_legacy_windows`]. The executable's own initial value is the screen
+    /// rule. Not a system variable.
     pub legacy_windows: bool,
-    /// `Game.dat`'s settings vector is shorter than
-    /// `WINDOW_BRANCH_SETTINGS_LEN`: the v2 game's and v2.24's, whose
-    /// executables are unconfirmed (see [`Self::windows_use_tile_branch`]). False
-    /// without a `Game.dat`. Not a system variable.
+    /// `Game.dat`'s settings vector is shorter than `WINDOW_BRANCH_SETTINGS_LEN`: the v2 game's and
+    /// v2.24's, whose builds are unconfirmed (see [`Self::windows_use_tile_branch`]). False without
+    /// a `Game.dat`. Not a system variable.
     pub short_settings: bool,
     /// Where the gap between text lines comes from (not a system variable).
     pub line_spacing: LineSpacing,
@@ -848,7 +836,7 @@ impl Default for SystemInfo {
             footer_byte: 0,
             // The settings initialiser's value.
             font_mode: FontMode::Smooth,
-            // Game.exe's frame step as its image's `.data` holds it.
+            // Game.exe's frame step before anything is read.
             frame_step: 1,
         }
     }
@@ -898,35 +886,32 @@ impl SystemInfo {
         self
     }
 
-    /// True if the window defaults and the choice center take the tile
-    /// branch ([`Self::window_defaults`], [`Self::choice_center`]): the
-    /// game or its target selects the legacy branch ([`Self::legacy_windows`]),
-    /// or `Game.dat`'s settings vector has no byte 35 ([`Self::short_settings`]).
+    /// True if the window defaults and the choice center take the tile rule
+    /// ([`Self::window_defaults`], [`Self::choice_center`]): the game or its target selects the
+    /// legacy rule ([`Self::legacy_windows`]), or `Game.dat`'s settings vector has no byte 35
+    /// ([`Self::short_settings`]).
     ///
-    /// The second case is the behaviour kept from before the branch followed
-    /// the target: those games' executables (the v2 game, v2.24) are mostly
-    /// unconfirmed, and with the file byte absent (not 1) their windows were
-    /// always laid out from the tile size. A v2.01 executable of a 320 x 240
-    /// game (confirmed) lays its choice window out from the tile size too. A game
-    /// without a `Game.dat` keeps the screen branch, the executable's own
-    /// initial cell.
-    /// The line spacing follows the same condition ([`Self::line_spacing`]);
-    /// only the picture order follows [`Self::legacy_windows`] alone.
+    /// The second case is the behaviour kept from before the branch followed the target: those
+    /// games' executables (the v2 game, v2.24) are mostly unconfirmed, and with the file byte
+    /// absent (not 1) their windows were always laid out from the tile size. A v2.01 build of a 320
+    /// x 240 game lays its choice window out from the tile size too. A game without a `Game.dat`
+    /// keeps the screen rule, the executable's own initial value. The line spacing follows the same
+    /// condition ([`Self::line_spacing`]); only the picture order follows [`Self::legacy_windows`]
+    /// alone.
     pub fn windows_use_tile_branch(&self) -> bool {
         self.legacy_windows || self.short_settings
     }
 
-    /// What the tile branch divides its margin and choice center height by:
-    /// [`Self::draw_multiplier`], for the confirmed legacy target and for a
-    /// short settings vector alike. The v2.01 executable of a 320 x 240 game
-    /// reads its draw scale (2) there, where variable 119 stays 1; a game
-    /// larger than that draws at variable 119, which is what the v2 game's
-    /// 640 x 480 screen divided by before.
+    /// What the tile rule divides its margin and choice center height by:
+    /// [`Self::draw_multiplier`], for the confirmed legacy target and for a short settings vector
+    /// alike. The v2.01 build of a 320 x 240 game reads its draw scale (2) there, where variable
+    /// 119 stays 1; a game larger than that draws at variable 119, which is what the v2 game's 640
+    /// x 480 screen divided by before.
     fn tile_branch_divisor(&self) -> i64 {
         self.draw_multiplier()
     }
 
-    /// The scale the legacy window branch divides by at draw time: the one the
+    /// The scale the legacy window rule divides by at draw time: the one the
     /// engine draws the game's world at, 2 for a game of up to 320 x 240,
     /// else [`Self::resolution_multiplier`]. What sets the draw scale is not confirmed.
     pub fn draw_multiplier(&self) -> i64 {
@@ -947,8 +932,7 @@ impl SystemInfo {
 
     /// The values `game` gives, defaults where it is too short.
     ///
-    /// The multiplier stays 1: Game.exe sets 2 behind opaque predicates
-    /// whose condition is not confirmed.
+    /// The multiplier stays 1: when Game.exe uses 2 instead is not known.
     pub fn from_game_dat(game: &WolfGameDat) -> Self {
         let defaults = Self::default();
         let word = |index: usize, default: i32| {
@@ -960,13 +944,13 @@ impl SystemInfo {
         // Without the resolution words (v2.0x) the parser's tile-size
         // derivation stands in.
         let resolution = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX);
-        // A game built for one editor version (300..10_000) expects that
-        // version in Sys[115]; "Latest" (10_000) expects Game.exe's own.
-        // Game.exe 3.691 resolves a "Latest" word from the header's text-mode byte, never the
-        // footer: a file that is not UTF-8 reads 229; a UTF-8 file reads the version of the
-        // editor that saved it (at least 3.30). A word below "Latest" stands. Confirmed and probed
-        // on 3.691 only. That is what a newer exe does with old data: executables before 3.30 leave
-        // a UTF-8 "Latest" word alone, so data with a footer below 0xC4 gets the pre-3.30 value.
+        // A game built for one editor version (300..10_000) expects that version in Sys[115];
+        // "Latest" (10_000) expects Game.exe's own. Game.exe 3.691 resolves a "Latest" word from
+        // the header's text-mode byte, never the footer: a file that is not UTF-8 reads 229; a
+        // UTF-8 file reads the version of the editor that saved it (at least 3.30). A word below
+        // "Latest" stands. Holds on 3.691; other builds unverified. That is what a newer exe does
+        // with old data: executables before 3.30 leave a UTF-8 "Latest" word alone, so data with a
+        // footer below 0xC4 gets the pre-3.30 value.
         let raw_adjusted_version = word(WORD_ADJUSTED_VERSION, defaults.adjusted_version);
         let adjusted_version = if raw_adjusted_version < LATEST_ADJUSTED_VERSION {
             pinned_version(raw_adjusted_version, word(WORD_SAVED_EDITOR_VERSION, 0))
@@ -984,8 +968,8 @@ impl SystemInfo {
         } else {
             PRE_V230_ADJUSTED_VERSION
         };
-        // Sys[115] keeps following the raw word: the probe read word 15, not variable 115, so a
-        // "Latest" file still reports Game.exe's own version there.
+        // Sys[115] keeps following the raw word, so a "Latest" file still reports Game.exe's own
+        // version there.
         let game_exe_version = if (300..defaults.adjusted_version).contains(&raw_adjusted_version) {
             raw_adjusted_version
         } else {
@@ -1111,8 +1095,8 @@ impl SystemInfo {
 
     /// What system variable 119 reads: 2 for a game of up to 320 x 240 and
     /// [`Self::resolution_multiplier`] for a larger one. Layout keeps dividing by
-    /// [`Self::draw_multiplier`] and `resolution_multiplier`, not by this. Confirmed natively on
-    /// v3.396, v3.599, v3.691 and v3.739 at 320 x 240; other eras unverified.
+    /// [`Self::draw_multiplier`] and `resolution_multiplier`, not by this. Holds on v3.396, v3.599,
+    /// v3.691 and v3.739 at 320 x 240; other eras unverified.
     fn sys_119(&self) -> i32 {
         if self.screen_width <= ENLARGED_SCREEN_WIDTH
             && self.screen_height <= ENLARGED_SCREEN_HEIGHT
@@ -1186,14 +1170,11 @@ impl SystemInfo {
         vars.font_slot_strings = self.compat.font_slot_strings;
     }
 
-    /// The values Game.exe starts the window system variables with: its
-    /// system variable object's constructor (9; 14), then the window defaults
-    /// once `Game.dat` is read. The constructor leaves 1..=4 at -1, but the
-    /// boot then writes -1 to each of them, which resolves to
-    /// [`Self::window_position_defaults`] (confirmed on v2.02a to v3.736). The
-    /// rest comes from the screen (physical size, then divided by the
-    /// multiplier) or the tile size (see
-    /// [`Self::tile_size`]):
+    /// The values Game.exe starts the window system variables with: fixed values (9 and 14), then
+    /// the window defaults once `Game.dat` is read. 1..=4 start at -1, but the boot then writes -1
+    /// to each of them, which resolves to [`Self::window_position_defaults`] (holds on v2.02a to
+    /// v3.736). The rest comes from the screen (physical size, then divided by the multiplier) or
+    /// the tile size (see [`Self::tile_size`]):
     ///
     /// | Variable | Screen branch | Tile branch ([`Self::windows_use_tile_branch`]) |
     /// |---|---|---|
@@ -1211,7 +1192,7 @@ impl SystemInfo {
     ///
     /// Variables 40 and 41 are the 16-bit words the key input draw reads (v3.691); a
     /// game that never writes them (a name entry) has its typed text drawn at
-    /// (75, 200) in a 320 x 240 game. The screen branch is divided by the multiplier like 5 and 6.
+    /// (75, 200) in a 320 x 240 game. The screen rule is divided by the multiplier like 5 and 6.
     ///
     /// The divisor is [`Self::draw_multiplier`]. Below version 2.30 the
     /// margins are -999. The Sample Game starts with 160, 68, a base font size of 12 and margins of 8.
@@ -1324,24 +1305,22 @@ impl SystemInfo {
         self.compat.choice_reads_key_input
     }
 
-    /// True if the game's confirm, cancel and sub keys follow command 126's
-    /// "Key Input" table at the source: its data is below version 2.30
-    /// ([`Self::legacy_choice_window`]). Confirmed in the Ver2.00 `Game.exe`,
-    /// whose key update zeroes the keys while the table disables them, for
-    /// every reader (the message window and command 123 included); from 3.63
-    /// only the choice window reads the table
-    /// ([`CHOICE_KEY_INPUT_VERSION`]). Versions in between are unconfirmed and
-    /// keep the later behaviour.
+    /// True if the game's confirm, cancel and sub keys follow command 126's "Key Input" table at
+    /// the source: its data is below version 2.30 ([`Self::legacy_choice_window`]). As in the
+    /// Ver2.00 `Game.exe`, which zeroes the keys while the table disables them, for every reader
+    /// (the message window and command 123 included); from 3.63 only the choice window reads the
+    /// table ([`CHOICE_KEY_INPUT_VERSION`]). Versions in between are unconfirmed and keep the later
+    /// behaviour.
     pub fn basic_keys_follow_key_input(&self) -> bool {
         self.compat.basic_keys_follow_key_input
     }
 
     /// True if the message window writes system variable 12 from its open flag as sampled at the
-    /// start of its update: its data is below version 2.30 ([`Self::legacy_choice_window`]).
-    /// Confirmed in the Ver2.01 `Game.exe` (sysvar 12 reads the sample, taken before the same update
-    /// opens the message a command 101 queued or closes the open one), after the Ver2.00 trace
-    /// of the same sampling. Later versions are unconfirmed and keep the open flag as it is
-    /// after the main event's step.
+    /// start of its update: its data is below version 2.30 ([`Self::legacy_choice_window`]). As in
+    /// the Ver2.01 `Game.exe` (sysvar 12 reads the sample, taken before the same update opens the
+    /// message a command 101 queued or closes the open one), after the Ver2.00 trace of the same
+    /// sampling. Later versions are unconfirmed and keep the open flag as it is after the main
+    /// event's step.
     pub fn message_showing_is_sampled(&self) -> bool {
         self.compat.message_showing_is_sampled
     }

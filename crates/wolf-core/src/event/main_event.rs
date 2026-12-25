@@ -135,10 +135,10 @@ impl EventRunner {
         signal
     }
 
-    /// [`EventInterpreter::resume`] for the main event, with each command 201 starting its
-    /// route before the next command runs (Game.exe's setter runs the route's first pass before
-    /// it returns): the interpreter ends its call after the command, the routes start
-    /// ([`Self::start_routes_now`]) and the call goes on.
+    /// [`EventInterpreter::resume`] for the main event, with each command 201 starting its route
+    /// before the next command runs (Game.exe runs the route's first pass within the command): the
+    /// interpreter ends its call after the command, the routes start ([`Self::start_routes_now`])
+    /// and the call goes on.
     fn resume_main_routes(
         &mut self,
         control: &ControlInput,

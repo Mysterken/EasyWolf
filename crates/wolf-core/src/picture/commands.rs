@@ -275,8 +275,8 @@ impl Pictures {
     ) {
         self.request_screenshot_for(&source);
         let restarts = self.restarts_transition(id);
-        // The link conversion of the setter, against
-        // the linked state of the picture shown under this ID, if any.
+        // The link conversion of a show or move, against the linked state of the picture shown
+        // under this ID, if any.
         self.erased_slots.remove(&id);
         let was_linked = self.shown.get(&id).is_some_and(|p| p.link_to_scroll);
         let shifted = change.linked_for(was_linked, self.camera);
@@ -561,8 +561,8 @@ fn shifted_corners(current: Corners, change: &PictureChange) -> Corners {
     offset_corners(current, shift)
 }
 
-/// The middle of `corners`: each coordinate's sum over 4, truncated toward
-/// zero (Game.exe's `(sum + (sum >> 31 & 3)) >> 2`).
+/// The middle of `corners`: each coordinate's sum over 4, truncated toward zero (as Game.exe rounds
+/// it).
 pub(super) fn corner_middle(corners: Corners) -> (i32, i32) {
     let middle = |pick: fn(&(i32, i32)) -> i32| {
         let sum: i64 = corners.iter().map(|c| i64::from(pick(c))).sum();
@@ -571,8 +571,7 @@ pub(super) fn corner_middle(corners: Corners) -> (i32, i32) {
     (middle(|c| c.0), middle(|c| c.1))
 }
 
-/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0),
-/// as Game.exe's `cvttsd2si` casts.
+/// `value` truncated toward zero, saturating at `i32`'s bounds (NaN is 0), as in Game.exe.
 pub(super) fn trunc_to_i32(value: f64) -> i32 {
     // `as` from a float truncates and saturates, which is the intent.
     #[allow(

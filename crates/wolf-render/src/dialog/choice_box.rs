@@ -135,7 +135,7 @@ impl ChoicePlacement {
 /// scale, which Game.exe stores for a -1), the text at `(X + 4 T / 10 + 2,
 /// Y + 4 T / 10 + 2)`; the margins play no part. The rows are
 /// [`FontEngine::choice_spacing_px`] apart.
-/// Its cursor bar is [`Self::cursor_box`]'s legacy branch.
+/// Its cursor bar is [`Self::cursor_box`]'s legacy rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceLayout {
     /// The window: left, top, width, height.

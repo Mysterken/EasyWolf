@@ -1,10 +1,9 @@
 //! Command 122's special commands and files.
 //!
-//! The operation `0x40200` hands its text to Game.exe's special command
-//! handler: a text starting `<<NAME>>` is replaced by the
-//! command's answer ([`run_special_command`]). Load File (`0x500`) and Save
-//! to File (`0x600`) read and write text files through the host
-//! ([`StringHost`]); so does a speech command.
+//! The operation `0x40200` hands its text to the special commands, as in Game.exe: a text starting
+//! `<<NAME>>` is replaced by the command's answer ([`run_special_command`]). Load File (`0x500`)
+//! and Save to File (`0x600`) read and write text files through the host ([`StringHost`]); so does
+//! a speech command.
 
 use std::fmt;
 use std::rc::Rc;
@@ -152,9 +151,8 @@ impl Eq for StringServices {}
 /// it ends (checked each frame before the event's commands).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextInputRequest {
-    /// The command's third number (a variable's value when it refers to
-    /// one). Game.exe sizes its buffer from it, at least 4 and
-    /// at most 5000 bytes (× 1.5 for Shift-JIS games,
+    /// The command's third number (a variable's value when it refers to one). It sets the input
+    /// buffer's size, as in Game.exe: at least 4 and at most 5000 bytes (× 1.5 for Shift-JIS games,
     /// not modelled).
     pub max_chars: i32,
     /// Flag `0x2000`: the destination's text, shown in the box at first.
@@ -267,7 +265,7 @@ pub struct SpeechRequest<'a> {
     pub absolute: bool,
 }
 
-/// What the special command handler reads besides its text.
+/// What the special commands read besides its text.
 pub struct SpecialSources<'a> {
     /// The common events, for the name lookups.
     pub common_events: &'a CommonEvents,
@@ -296,11 +294,9 @@ const NOT_FOUND_ID: &str = "-1";
 /// The answer of an ID that is not there.
 const NOT_FOUND: &str = "<<NotFound>>";
 
-/// Game.exe's special command handler on `text`: its answer,
-/// which replaces the text, or `None` for `FIND_PATH_XY`, which is not
-/// implemented. Without `>>` anywhere the answer is `<<Error>> Missing ">>"`.
-/// Each command is matched as a prefix and reads the rest of
-/// the text after its name:
+/// Game.exe's special commands on `text`: its answer, which replaces the text, or `None` for
+/// `FIND_PATH_XY`, which is not implemented. Without `>>` anywhere the answer is `<<Error>> Missing
+/// ">>"`. Each command is matched as a prefix and reads the rest of the text after its name:
 ///
 /// - `<<GET_STRING_BYTE_COUNT>>text`: the UTF-8 byte length of `text`
 ///   (Game.exe turns the expander's markers back into codes,

@@ -70,7 +70,7 @@ pub struct QuadInstance {
     /// Where the texture lies on its atlas page: `(x, y)` of its top-left and its
     /// `(width, height)`. Texels outside it read as transparent, as the CPU's out-of-texture reads.
     pub texture: [u32; 4],
-    /// The paint: red, green and blue brightness (`0..=510`, `255` unchanged; `SetDrawBright`
+    /// The paint: red, green and blue brightness (`0..=510`, `255` unchanged; the draw brightness
     /// with the effect tint folded in) and the opacity (`0..=255`).
     pub paint: [u32; 4],
     /// [`flag`] bits, the atlas page (informational: the draw call binds it), the mask color

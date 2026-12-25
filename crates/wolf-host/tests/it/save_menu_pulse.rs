@@ -1,8 +1,8 @@
 //! A slot menu built from pictures and a key wait: the selected slot's picture blinks (command 290,
 //! Blink A) as a triangle of twice its interval, a cursor move restarts the blink at its top on the
-//! new slot, and a held `down` moves the cursor on the schedule of the key repeat (system
-//! variables 15 and 16), which a native load restores: a game that leaves them alone reads the
-//! constructor's 16 and 5.
+//! new slot, and a held `down` moves the cursor on the schedule of the key repeat (system variables
+//! 15 and 16), which a native load restores: a game that leaves them alone reads the starting 16
+//! and 5.
 //!
 //! The menu is a parallel event that waits for `down` (command 123), moves the cursor and moves
 //! the blink with it; the bands' brightness is read off the rendered frame at one pixel each.

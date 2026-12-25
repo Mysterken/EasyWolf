@@ -99,8 +99,7 @@ fn key_input(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> 
         basic_key_reads.record(cx.parallel, read);
     }
     match decoded {
-        // Game.exe sets the wait and returns 1; the next
-        // check reads the keys at once and
+        // Game.exe sets the wait and the event goes on; the next check reads the keys at once and
         // ends the turn, answered or not.
         Some(key) if key.wait => {
             let code = key.wait_code_except(cx.input, true, event.consumed_key);

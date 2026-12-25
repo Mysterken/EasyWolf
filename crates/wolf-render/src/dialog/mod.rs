@@ -77,9 +77,9 @@ fn line_height_scaled(fonts: &FontEngine, scale: u32) -> i32 {
     base_text_size(fonts, scale).saturating_add(message_spacing_px(fonts, scale))
 }
 
-/// What a line break of message text adds to the line height in a window
-/// drawn `scale` times larger: settings byte 11 through the draw multiplier,
-/// or the engine's constant where the executable is not confirmed.
+/// What a line break of message text adds to the line height in a window drawn `scale` times
+/// larger: settings byte 11 through the draw multiplier, or the engine's constant where the build
+/// is not confirmed.
 fn message_spacing_px(fonts: &FontEngine, scale: u32) -> i32 {
     fonts.line_spacing_px(
         fonts.message_line_spacing(DEFAULT_LINE_SPACING),

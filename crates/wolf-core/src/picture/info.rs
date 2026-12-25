@@ -133,9 +133,8 @@ pub mod picture_field {
     pub const MAX_DELAY: i32 = 35;
 }
 
-/// What field `field` of command 124 reads from `picture` (`None`: no
-/// picture under the ID), confirmed in Game.exe (the handler looks the picture
-/// up, the picture object reads the field):
+/// What field `field` of command 124 reads from `picture` (`None`: no picture under the ID), as in
+/// Game.exe:
 ///
 /// - no picture: `0` for "Picture in Use?", `-1` for every other field;
 /// - X, Y, opacity, angle, scales: the current (interpolated) values; X
@@ -533,12 +532,12 @@ impl Picture {
         )
     }
 
-    /// Whether the screen point `mouse` is on the picture, in the screen coordinates it is
-    /// drawn at (Game.exe's `IsMouseOver` runs the draw without painting): the effective look
+    /// Whether the screen point `mouse` is on the picture, in the screen coordinates it is drawn at
+    /// (as Game.exe tests the mouse against what it draws): the effective look
     /// ([`Self::effect_look`]) placed by [`Self::to_screen`] with `view.camera`. Rotation is
-    /// ignored. A free-transformed picture is the quad of its corners (edges included); any
-    /// other is its anchored box, the cell scaled by the zoom, normalized when a zoom is
-    /// negative, with the left and top edges in and the right and bottom edges in or out as
+    /// ignored. A free-transformed picture is the quad of its corners (edges included); any other
+    /// is its anchored box, the cell scaled by the zoom, normalized when a zoom is negative, with
+    /// the left and top edges in and the right and bottom edges in or out as
     /// `view.inclusive_far_edges` says. A picture the host cannot measure has no box.
     pub fn is_under(
         &self,
@@ -648,10 +647,9 @@ impl Picture {
         high_x < 0 || high_y < 0 || low_x >= i64::from(screen.0) || low_y >= i64::from(screen.1)
     }
 
-    /// The size Game.exe keeps for a file or text picture: one cell of the
-    /// image (the image cut into `divisions`; Game.exe reads it from the
-    /// loaded cell's handle), or the laid-out text. A window's is its own
-    /// width and height. `None` when the image cannot be measured.
+    /// The size Game.exe keeps for a file or text picture: one cell of the image (the image cut
+    /// into `divisions`; Game.exe takes the loaded cell's size), or the laid-out text. A window's
+    /// is its own width and height. `None` when the image cannot be measured.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "the divisors are `across.max(1)` and `down.max(1)`, at least 1"

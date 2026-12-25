@@ -1778,8 +1778,7 @@ fn move_routes_walk_the_hero_and_events_and_can_be_waited_for() {
     // Tick 2 starts the event, whose 201 hands the hero its route; the
     // hero follows it in its movement half, from tick 3 on.
     assert_eq!(talk(&mut runner, &mut player, &events, &world), None);
-    // The 201's setter runs the first pass at once: the step
-    // is under way when the tick ends.
+    // Command 201 runs the first pass at once: the step is under way when the tick ends.
     assert!(player.is_moving);
     assert_eq!(runner.world.routes_running, [RouteTarget::Hero]);
     // Held right meanwhile does not move the hero.
@@ -2829,7 +2828,7 @@ fn the_frame_step_scales_the_screen_countdowns_the_runner_ticks() {
 
 #[test]
 fn events_cannot_write_system_variable_20() {
-    // The setter's case 18 for variable 20 only returns.
+    // A write to variable 20 does nothing.
     let mut variables = crate::variables::VariableStore::default();
     let scope = EventScope {
         map_id: 1,
@@ -4414,9 +4413,9 @@ fn map_info_gives_command_124_the_screen_shadow_and_tag() {
 
 #[test]
 fn a_system_variable_36_write_is_drawn_from_the_next_tick() {
-    // Game.exe's system variable 36 setter only stores the word; the hero's update copies
-    // it (and the follower values) to the drawn shadow once a frame. Command 124 field 8
-    // in the tick of the write reads the old shadow, after a one-tick wait the new one.
+    // A write to system variable 36 in Game.exe only stores the word; the hero's update copies it
+    // (and the follower values) to the drawn shadow once a frame. Command 124 field 8 in the tick
+    // of the write reads the old shadow, after a one-tick wait the new one.
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let command = crate::test_support::command;
@@ -4457,8 +4456,8 @@ fn a_system_variable_36_write_is_drawn_from_the_next_tick() {
 
 #[test]
 fn a_character_shadow_variable_write_is_drawn_at_once_as_its_low_byte() {
-    // Game.exe's character variable setter stores the low byte in the drawn shadow itself;
-    // the next frame's copy then resolves a follower's -1 (the hero's) and lower (none).
+    // A character variable write in Game.exe stores the low byte in the drawn shadow itself; the
+    // next frame's copy then resolves a follower's -1 (the hero's) and lower (none).
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let command = crate::test_support::command;
@@ -6123,9 +6122,9 @@ fn out_of_range_or_unknown_map_event_transfers_are_ignored() {
 
 #[test]
 fn a_follower_is_transferred_and_read_back_on_the_current_map() {
-    // Command 130 on `-4` (party slot 2, follower index 1) with a map ID of another map warps
-    // the follower on the current map and leaves the hero; command 124 then reads her tile
-    // and facing, as `Game.exe`'s five follower structs exist with or without a sprite.
+    // Command 130 on `-4` (party slot 2, follower index 1) with a map ID of another map warps the
+    // follower on the current map and leaves the hero; command 124 then reads her tile and facing,
+    // as `Game.exe`'s five followers exist with or without a sprite.
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let read = |dest: i32, field: i32| command(124, &[2_000_000 + dest, 0x1000, -4, field]);
@@ -6695,9 +6694,9 @@ fn set_v0(value: i32) -> EventCommand {
 
 #[test]
 fn command_201_runs_its_route_settings_before_the_next_command_changes_a_variable() {
-    // Event 0 sets V[0] = 1, gives event 1 a route whose first command takes its sheet from
-    // V[0] (row 1), clears V[0] and gives itself the same route: Game.exe's setter runs the
-    // route's first pass before it returns, so event 1 keeps row 1 and event 0 gets row 0.
+    // Event 0 sets V[0] = 1, gives event 1 a route whose first command takes its sheet from V[0]
+    // (row 1), clears V[0] and gives itself the same route: Game.exe runs the route's first pass
+    // within the command, so event 1 keeps row 1 and event 0 gets row 0.
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let commands = vec![
@@ -7016,8 +7015,8 @@ fn a_rearmed_option_off_route_keeps_the_keyboard_walk_cycle_going() {
     // A parallel event re-arms `Set Sprite, Idle Animation Off, Animation Frequency` on the hero
     // every frame while a key is held. Game.exe's neutral reset for a character without Idle
     // Animation is the standing update's, so the walk's accumulator keeps counting across the
-    // arrivals (every 8 ticks here) and the cycle advances once it passes the threshold.
-    // Confirmed on v3.691 (`IdleOptionReset`); universal.
+    // arrivals (every 8 ticks here) and the cycle advances once it passes the threshold. Confirmed
+    // on v3.691; universal.
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
     let route = move_route(-2, ROUTE_SKIP, &[(44, &[1]), (33, &[]), (31, &[2])]);

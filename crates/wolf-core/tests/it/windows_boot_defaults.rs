@@ -13,10 +13,10 @@ fn game_dat(role: &str) -> Option<WolfGameDat> {
 }
 
 /// The boot `Sys[1]` and `Sys[10]` of `game` as a game of `width` x `height` pixels, with the
-/// screen branch of the window defaults when `screen_branch` (settings byte 35 = 1).
+/// screen rule of the window defaults when `screen_branch` (settings byte 35 = 1).
 fn boot(game: &WolfGameDat, size: (u16, u16), screen_branch: bool) -> (i32, i32) {
     let mut game = game.clone();
-    // A 3.396 `Game.dat` has no byte 35: it always takes the tile branch.
+    // A 3.396 `Game.dat` has no byte 35: it always takes the tile rule.
     if let Some(byte) = game.settings_bytes.get_mut(35) {
         *byte = u8::from(screen_branch);
     }
@@ -30,7 +30,7 @@ fn boot(game: &WolfGameDat, size: (u16, u16), screen_branch: bool) -> (i32, i32)
 #[test]
 fn the_message_window_x_and_wait_boot_as_on_windows_in_the_3_599_to_3_739_builds() {
     // en3691 (the English sample), ja3599 and ja3739: Sys[1] boots at 8 / 16 / 20 at
-    // 320x240 / 640x480 / 800x600 in the screen branch (width / 40) and 8 in the tile branch
+    // 320x240 / 640x480 / 800x600 in the screen rule (width / 40) and 8 in the tile rule
     // (tile / 2, 16-pixel tiles); Sys[10] boots at 1 everywhere.
     for (folder, name) in [
         ("sample_en", "en3691"),
@@ -49,8 +49,8 @@ fn the_message_window_x_and_wait_boot_as_on_windows_in_the_3_599_to_3_739_builds
 
 #[test]
 fn the_3_396_build_boots_the_message_window_x_at_8_at_every_size() {
-    // ja3396 (control): Sys[1] stays 8 at 320x240, 640x480 and 800x600 and in the tile
-    // branch; Sys[10] boots at 1 like the later builds.
+    // ja3396 (control): Sys[1] stays 8 at 320x240, 640x480 and 800x600 and in the tile rule;
+    // Sys[10] boots at 1 like the later builds.
     let Some(game) = game_dat("era_3396_ja") else {
         return;
     };

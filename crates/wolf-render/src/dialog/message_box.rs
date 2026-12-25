@@ -62,13 +62,12 @@ impl DialogLayout {
         )
     }
 
-    /// [`Self::scaled`] with the text started where `origin` says: system variable 1 times
-    /// `scale` plus the picture's inset from the left, centered while it is
-    /// -1; system variable 2 times `scale` plus the inset from the top, or
-    /// [`MESSAGE_TEXT_FROM_BOTTOM`] above the screen's bottom while it is
-    /// -1. It never wraps (Game.exe's message window has its wrap flag at 0): lines break
-    /// only on explicit newlines, and the box is [`MESSAGE_TEXT_WIDTH`] wide (scaled) or as wide as
-    /// its widest line, whichever is more.
+    /// [`Self::scaled`] with the text started where `origin` says: system variable 1 times `scale`
+    /// plus the picture's inset from the left, centered while it is -1; system variable 2 times
+    /// `scale` plus the inset from the top, or [`MESSAGE_TEXT_FROM_BOTTOM`] above the screen's
+    /// bottom while it is -1. It never wraps (as in Game.exe's message window): lines break only on
+    /// explicit newlines, and the box is [`MESSAGE_TEXT_WIDTH`] wide (scaled) or as wide as its
+    /// widest line, whichever is more.
     pub fn anchored(
         fonts: &FontEngine,
         screen: (u32, u32),

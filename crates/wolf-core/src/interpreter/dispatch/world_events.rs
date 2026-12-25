@@ -15,8 +15,7 @@ pub(super) fn step_world_and_events(
         OPCODE_TRANSFER => transfer(cx, event, world),
         OPCODE_MOVE_ROUTE => Step::Ran(move_route(cx, event, world)),
         OPCODE_WAIT_ROUTES => {
-            // Game.exe sets the flag and returns 1; the next
-            // command's check holds the event while a
+            // Game.exe sets the flag and goes on; the next command's check holds the event while a
             // route runs.
             event.all_routes_wait = true;
             Step::Ran(true)
@@ -50,10 +49,8 @@ fn transfer(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> S
             }
             Step::Yield(None)
         }
-        // The handler returns 1, and a hero transfer sets the
-        // one-frame wait, which the
-        // next check spends: the turn ends here, and the event
-        // goes on next frame on the new map.
+        // The command goes on, and a hero transfer sets the one-frame wait, which the next check
+        // spends: the turn ends here, and the event goes on next frame on the new map.
         Some(Transfer::Move(signal)) => {
             if let InterpreterSignal::MapTransfer {
                 target,

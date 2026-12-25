@@ -232,16 +232,13 @@ impl EventRunner {
     /// autorun trigger: the one the main event starts when it is free,
     /// before any autorun common event.
     ///
-    /// Confirmed in Game.exe: each frame an event whose page has trigger 1 (and
-    /// a command list, which always holds at least the end marker Game.exe
-    /// appends on a page switch) is marked to start
-    /// (also at the page switch); when the
-    /// main event is free, Game.exe starts the first marked event by map
-    /// index with its active page, and only if none is marked
-    /// the first autorun common event whose condition holds. An autorun
-    /// event's mark is not cleared when it starts, so it starts again each
-    /// time it ends while its page is shown. Events command 173 reached are skipped. The hero's
-    /// action-key and touch marks compete with these by map order, see
+    /// As in Game.exe: each frame an event whose page has trigger 1 (and a command list, which
+    /// always holds at least the end marker Game.exe appends on a page switch) is marked to start
+    /// (also at the page switch); when the main event is free, Game.exe starts the first marked
+    /// event by map index with its active page, and only if none is marked the first autorun common
+    /// event whose condition holds. An autorun event's mark is not cleared when it starts, so it
+    /// starts again each time it ends while its page is shown. Events command 173 reached are
+    /// skipped. The hero's action-key and touch marks compete with these by map order, see
     /// [`Self::find_marked_event`].
     pub fn find_autorun_event(&self, events: &[WolfMapEvent]) -> Option<usize> {
         events.iter().enumerate().position(|(index, event)| {

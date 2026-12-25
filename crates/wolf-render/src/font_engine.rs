@@ -808,9 +808,8 @@ impl FontEngine {
         }
     }
 
-    /// The default spacing of message text in units, for
-    /// [`Self::line_spacing_px`]: system variable 158, or `fixed` where the
-    /// game's executable is not confirmed.
+    /// The default spacing of message text in units, for [`Self::line_spacing_px`]: system variable
+    /// 158, or `fixed` where the game's build is not confirmed.
     pub fn message_line_spacing(&self, fixed: i32) -> i32 {
         self.line_spacing.message_units(fixed, self.message_spacing)
     }

@@ -96,8 +96,7 @@ impl PathTiles for UnitTiles<'_> {
     }
 }
 
-/// A character that can block the search (Game.exe's entity table
-/// spec 7.5).
+/// A character that can block the search (spec 7.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entity {
     /// The map event's ID; `HERO` for the hero.

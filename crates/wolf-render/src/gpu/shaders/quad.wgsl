@@ -7,7 +7,7 @@
 // Every texel is read with textureLoad and every channel computed in integers on the 0..=255
 // scale, as the CPU rasterizer does, so a quad draws the bytes the CPU draws: nearest and
 // bilinear stretches pick their taps with the CPU's exact integer formulas, brightness is
-// `min(value * bright / 255, 255)` (SetDrawBright, its second additive pass above 255 included),
+// `min(value * bright / 255, 255)` (the draw brightness, its second additive pass above 255 included),
 // opacity rounds as `with_opacity`, and the blend states finish Command 150's modes. The target is
 // Rgba8Unorm (not sRGB) holding premultiplied alpha; over an opaque target, which a scene frame
 // is, that equals the CPU's straight-alpha compositing.
