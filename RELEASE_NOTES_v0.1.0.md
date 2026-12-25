@@ -97,4 +97,4 @@ EasyWolf is free software under the MIT or Apache 2.0 licence, at your choice.
 The licences of the parts it is built from are in `THIRD-PARTY-NOTICES.txt`.
 See [LEGAL.md](https://github.com/Mysterken/EasyWolf/blob/master/LEGAL.md).
 
-[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+<a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="140"></a>
