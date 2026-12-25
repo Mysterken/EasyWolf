@@ -47,6 +47,16 @@ class TestBenchmarkWindows(unittest.TestCase):
         self.assertEqual(dist.mean, 0.0)
         self.assertEqual(dist.samples, [])
 
+    def test_pacing_keeps_only_the_gameplay_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "pacing.csv"
+            rows = ["t_us,interval_us,render_us,tick_us,tick_late_us,input_latency_us"]
+            rows += ["500000,90000,1,1,0,", "2000000,16000,1,1,0,", "3000000,17000,1,1,0,", "9000000,90000,1,1,0,"]
+            log.write_text("\n".join(rows), encoding="utf-8")
+            pacing = parse_pacing_csvs([log], [(1000.0, 4000.0)])
+            self.assertEqual(pacing.frames, 2)
+            self.assertEqual(pacing.interval_ms.max, 17.0)
+
     def test_run_benchmarks_dry_run(self):
         res = run_benchmarks(
             v2_game=Path("SampleV2"),

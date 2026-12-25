@@ -14,7 +14,10 @@ param(
     [string]$PacingLogPrefix = "",
     [string]$ActiveScriptJson = "",
     [string]$VerifyScreenshotDir = "",
-    [string]$VerifyTag = ""
+    [string]$VerifyTag = "",
+    [string]$GameDir = "",
+    [string]$AlignmentDir = "",
+    [int]$AlignmentIntervalMs = 500
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +29,8 @@ using System.Text;
 using System.Runtime.InteropServices;
 
 public static class WinBenchApi {
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -39,7 +44,6 @@ public static class WinBenchApi {
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
     public delegate bool EnumProc(IntPtr h, IntPtr l);
 
@@ -168,6 +172,9 @@ public static class WinBenchApi {
 }
 "@
 
+# Window rectangles and screen pictures must be in the same units on a scaled display.
+[WinBenchApi]::SetProcessDPIAware() | Out-Null
+
 function Get-ProcessGpuSample {
     param([int]$ProcessId)
     $vramMiB = $null
@@ -210,11 +217,10 @@ function Save-WindowScreenshot {
     $h = [math]::Max(1, $rect.Bottom - $rect.Top)
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $hdc = $g.GetHdc()
+    # What is on screen, not PrintWindow: that call crops windows drawn through GDI.
     try {
-        [WinBenchApi]::PrintWindow($Hwnd, $hdc, 2) | Out-Null
+        $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
     } finally {
-        $g.ReleaseHdc($hdc)
         $g.Dispose()
     }
     $dir = Split-Path -Parent $OutPath
@@ -228,6 +234,15 @@ function Save-WindowScreenshot {
 # Up=(0x26,0x48), Left=(0x25,0x4B), Right=(0x27,0x4D), Down=(0x28,0x50)
 $results = @()
 
+# Every run starts from the same save files: a game may rewrite them while it plays.
+$saveDir = ""
+$savePristine = ""
+if ($GameDir -ne "" -and (Test-Path (Join-Path $GameDir "Save"))) {
+    $saveDir = Join-Path $GameDir "Save"
+    $savePristine = Join-Path ([System.IO.Path]::GetTempPath()) "easywolf-bench-save-$PID"
+    Copy-Item -Recurse -Force $saveDir $savePristine
+}
+
 for ($i = 0; $i -lt $Iterations; $i++) {
     # Reset WOLF RPG crash-sentinel (Start=1 -> Start=0) before each Game.exe iteration
     $gameIni = Join-Path $WorkingDir "Game.ini"
@@ -236,6 +251,10 @@ for ($i = 0; $i -lt $Iterations; $i++) {
         $enc = [System.Text.Encoding]::GetEncoding(932)
         $iniText = $enc.GetString($iniBytes) -replace "(?im)^Start\s*=.*$", "Start=0"
         [System.IO.File]::WriteAllBytes($gameIni, $enc.GetBytes($iniText))
+    }
+    if ($savePristine -ne "") {
+        Remove-Item -Recurse -Force $saveDir
+        Copy-Item -Recurse -Force $savePristine $saveDir
     }
     $iterArgs = $Arguments
     $pacingPath = $null
@@ -283,6 +302,10 @@ for ($i = 0; $i -lt $Iterations; $i++) {
         $extraWait += 250
     }
     $winTitle = [WinBenchApi]::GetTitle($hwnd)
+    # Every engine draws at the same place, wholly on screen (same size, same z-order).
+    if ($hwnd -ne [IntPtr]::Zero) {
+        [WinBenchApi]::SetWindowPos($hwnd, [IntPtr]::Zero, 100, 100, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010) | Out-Null
+    }
 
     $idleCpuPct = $null
     $idleWs = $null
@@ -301,6 +324,9 @@ for ($i = 0; $i -lt $Iterations; $i++) {
     $activeVram = $null
     $activeGpuPct = $null
     $focused = $false
+    $focusedAtEnd = $false
+    $activeStartMs = $null
+    $activeEndMs = $null
 
     if (-not $proc.HasExited) {
         # Phase 1: Idle title-screen window
@@ -354,13 +380,9 @@ for ($i = 0; $i -lt $Iterations; $i++) {
                 }
             }
 
-            if ($VerifyScreenshotDir -ne "" -and $i -eq 0 -and $hwnd -ne [IntPtr]::Zero -and -not $proc.HasExited) {
-                $tag = if ($VerifyTag -ne "") { $VerifyTag } else { "bench" }
-                Save-WindowScreenshot -Hwnd $hwnd -OutPath (Join-Path $VerifyScreenshotDir "${tag}_active_start.png")
-            }
-
             $proc.Refresh()
             $acpu0 = $proc.TotalProcessorTime.TotalMilliseconds
+            $activeStartMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 0)
             $at0 = [System.Diagnostics.Stopwatch]::StartNew()
             $activeDeadlineMs = [int]($ActiveSeconds * 1000)
 
@@ -375,6 +397,7 @@ for ($i = 0; $i -lt $Iterations; $i++) {
                 $cycle = 0
                 $evIdx = 0
                 $lastSampleMs = 0
+                $nextShotMs = 0
                 while ($at0.ElapsedMilliseconds -lt $activeDeadlineMs -and -not $proc.HasExited) {
                     $ev = $evList[$evIdx]
                     $targetMs = ($cycle * $spanMs) + [int]$ev.ms
@@ -398,6 +421,10 @@ for ($i = 0; $i -lt $Iterations; $i++) {
                         }
                     } else {
                         Start-Sleep -Milliseconds 10
+                    }
+                    if ($AlignmentDir -ne "" -and $at0.ElapsedMilliseconds -ge $nextShotMs) {
+                        Save-WindowScreenshot -Hwnd $hwnd -OutPath (Join-Path $AlignmentDir ("run{0}_t{1:D6}.png" -f $i, $nextShotMs))
+                        $nextShotMs += $AlignmentIntervalMs
                     }
                     if (($at0.ElapsedMilliseconds - $lastSampleMs) -ge 250 -and -not $proc.HasExited) {
                         $proc.Refresh()
@@ -439,10 +466,7 @@ for ($i = 0; $i -lt $Iterations; $i++) {
             }
 
             $at0.Stop()
-            if ($VerifyScreenshotDir -ne "" -and $i -eq 0 -and $hwnd -ne [IntPtr]::Zero -and -not $proc.HasExited) {
-                $tag = if ($VerifyTag -ne "") { $VerifyTag } else { "bench" }
-                Save-WindowScreenshot -Hwnd $hwnd -OutPath (Join-Path $VerifyScreenshotDir "${tag}_active_end.png")
-            }
+            $activeEndMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 0)
             if (-not $proc.HasExited) {
                 $proc.Refresh()
                 $acpu1 = $proc.TotalProcessorTime.TotalMilliseconds
@@ -469,6 +493,15 @@ for ($i = 0; $i -lt $Iterations; $i++) {
             }
         }
 
+        # The window picture comes after every sample, so it costs nothing that is measured.
+        if (-not $proc.HasExited -and $hwnd -ne [IntPtr]::Zero) {
+            $focusedAtEnd = [WinBenchApi]::GetForegroundWindow() -eq $hwnd
+            if ($VerifyScreenshotDir -ne "") {
+                $tag = if ($VerifyTag -ne "") { $VerifyTag } else { "bench" }
+                Save-WindowScreenshot -Hwnd $hwnd -OutPath (Join-Path $VerifyScreenshotDir "${tag}_run${i}_end.png")
+            }
+        }
+
         # Graceful close first so wolf-desktop flushes its --pacing-log CSV & summary
         if (-not $proc.HasExited) {
             $null = $proc.CloseMainWindow()
@@ -484,6 +517,7 @@ for ($i = 0; $i -lt $Iterations; $i++) {
         TTI = [math]::Round($tti, 1)
         WindowTitle = $winTitle
         Focused = $focused
+        FocusedAtEnd = $focusedAtEnd
         IdleCpuPct = $idleCpuPct
         IdleWS = $idleWs
         IdlePM = $idlePm
@@ -500,10 +534,13 @@ for ($i = 0; $i -lt $Iterations; $i++) {
         ActiveVramMiB = $activeVram
         ActiveGpuPct = $activeGpuPct
         PacingCsv = $pacingPath
+        ActiveStartMs = $activeStartMs
+        ActiveEndMs = $activeEndMs
     }
     Start-Sleep -Milliseconds 400
 }
 
+if ($savePristine -ne "") { Remove-Item -Recurse -Force $savePristine }
 Write-Output "###JSON_START###"
 $results | ConvertTo-Json -Depth 4
 Write-Output "###JSON_END###"

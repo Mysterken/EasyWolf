@@ -1,0 +1,25 @@
+{
+ "prelude": [
+  {"wait_ms": 1000},
+  {"vk": 13, "scan": 28, "ext": false, "hold_ms": 80, "wait_ms": 2500},
+  {"vk": 13, "scan": 28, "ext": false, "hold_ms": 80, "wait_ms": 1500},
+  {"vk": 13, "scan": 28, "ext": false, "hold_ms": 80, "wait_ms": 4500}
+ ],
+ "span_ms": 600000,
+ "events": [
+  {"ms": 1500, "down": [{"vk": 38, "scan": 72, "ext": true}], "up": []},
+  {"ms": 1600, "down": [], "up": [{"vk": 38, "scan": 72, "ext": true}]},
+  {"ms": 4900, "down": [{"vk": 13, "scan": 28, "ext": false}], "up": []},
+  {"ms": 5000, "down": [], "up": [{"vk": 13, "scan": 28, "ext": false}]},
+  {"ms": 7500, "down": [{"vk": 13, "scan": 28, "ext": false}], "up": []},
+  {"ms": 7600, "down": [], "up": [{"vk": 13, "scan": 28, "ext": false}]},
+  {"ms": 10100, "down": [{"vk": 13, "scan": 28, "ext": false}], "up": []},
+  {"ms": 10200, "down": [], "up": [{"vk": 13, "scan": 28, "ext": false}]},
+  {"ms": 12700, "down": [{"vk": 13, "scan": 28, "ext": false}], "up": []},
+  {"ms": 12800, "down": [], "up": [{"vk": 13, "scan": 28, "ext": false}]},
+  {"ms": 15300, "down": [{"vk": 13, "scan": 28, "ext": false}], "up": []},
+  {"ms": 15400, "down": [], "up": [{"vk": 13, "scan": 28, "ext": false}]},
+  {"ms": 17900, "down": [{"vk": 13, "scan": 28, "ext": false}], "up": []},
+  {"ms": 18000, "down": [], "up": [{"vk": 13, "scan": 28, "ext": false}]}
+ ]
+}

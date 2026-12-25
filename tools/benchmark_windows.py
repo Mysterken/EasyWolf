@@ -231,6 +231,11 @@ def is_wsl_powershell() -> bool:
     return shutil.which("powershell.exe") is not None
 
 
+def is_windows_host() -> bool:
+    """True when Windows programs can be launched: native Windows, or WSL with interop."""
+    return sys.platform == "win32" or is_wsl_powershell()
+
+
 def to_win_path(path: Path) -> str:
     """Converts a POSIX/WSL path to a Windows path."""
     resolved = path.resolve()
@@ -253,7 +258,9 @@ def to_posix_path(win_path: str) -> Path:
 
 
 def get_windows_temp_posix() -> Optional[Path]:
-    """Returns a native Windows NTFS temp directory accessible from WSL (/mnt/c/...)."""
+    """Returns a native Windows NTFS temp directory (as /mnt/c/... under WSL)."""
+    if sys.platform == "win32":
+        return Path(tempfile.gettempdir())
     if not is_wsl_powershell():
         return None
     try:
@@ -326,7 +333,6 @@ def stage_for_native_ntfs(
             continue
         dst = stage_root / f"game_{idx}"
         dst.mkdir(parents=True, exist_ok=True)
-        has_root_wolf = any(game_path.glob("*.wolf"))
         for item in game_path.iterdir():
             name_low = item.name.lower()
             if item.is_file():
@@ -335,9 +341,8 @@ def stage_for_native_ntfs(
                 ):
                     shutil.copy2(item, dst / item.name)
             elif item.is_dir():
-                if name_low == "save":
-                    shutil.copytree(item, dst / item.name)
-                elif name_low == "data" and not has_root_wolf:
+                # "Data" is needed next to a root Data.wolf too: games keep fonts there.
+                if name_low in ("save", "data"):
                     shutil.copytree(item, dst / item.name)
         _ensure_clean_game_ini(dst)
         staged_targets.append((label, dst))
@@ -363,7 +368,7 @@ def query_host_metadata(wolf_desktop_bin: Optional[Path] = None) -> Dict[str, An
         pass
     if wolf_desktop_bin and wolf_desktop_bin.exists():
         meta["wolf_desktop_sha256"] = hashlib.sha256(wolf_desktop_bin.read_bytes()).hexdigest()[:16]
-    if is_wsl_powershell():
+    if is_windows_host():
         ps = (
             "$cs=Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfLogicalProcessors; "
             "$gpu=Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,CurrentRefreshRate; "
@@ -386,8 +391,15 @@ def query_host_metadata(wolf_desktop_bin: Optional[Path] = None) -> Dict[str, An
     return meta
 
 
-def parse_pacing_csvs(csv_paths: List[Path]) -> Optional[PacingMetrics]:
-    """Parses one or more wolf-desktop --pacing-log CSV files into real latency distributions."""
+def parse_pacing_csvs(
+    csv_paths: List[Path],
+    windows_ms: Optional[List[Optional[Tuple[float, float]]]] = None,
+) -> Optional[PacingMetrics]:
+    """Parses one or more wolf-desktop --pacing-log CSV files into real latency distributions.
+
+    ``windows_ms`` gives, per file, the scripted gameplay window in milliseconds since launch;
+    only frames presented inside it are kept. A file without one skips its first 60 frames.
+    """
     intervals: List[float] = []
     renders: List[float] = []
     ticks: List[float] = []
@@ -395,15 +407,19 @@ def parse_pacing_csvs(csv_paths: List[Path]) -> Optional[PacingMetrics]:
     input_lats: List[float] = []
     late_over_4ms = 0
 
-    for path in csv_paths:
+    for index, path in enumerate(csv_paths):
+        window = windows_ms[index] if windows_ms else None
         if not path.exists():
             continue
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 reader = csv.DictReader(f)
                 rows = list(reader)
+            if window:
+                low, high = window[0] * 1000.0, window[1] * 1000.0
+                rows = [r for r in rows if r.get("t_us") and low <= int(r["t_us"]) <= high]
             # Skip the first 60 warmup frames (boot / swapchain init) when enough frames exist.
-            if len(rows) > 120:
+            elif len(rows) > 120:
                 rows = rows[60:]
             for row in rows:
                 if row.get("interval_us"):
@@ -456,6 +472,8 @@ def measure_live_powershell(
     active_script_json: Optional[Path] = None,
     verify_screenshot_dir: Optional[Path] = None,
     verify_tag: str = "",
+    alignment_dir: Optional[Path] = None,
+    restore_saves: bool = False,
 ) -> Dict[str, Any]:
     """Executes live Windows benchmark iterations via PowerShell using tools/benchmark_runner.ps1."""
     repo_root = Path(__file__).resolve().parent.parent
@@ -496,6 +514,12 @@ def measure_live_powershell(
         "-ActiveSeconds",
         str(active_seconds),
     ]
+    # The runner puts the saves back between runs: only ever in a staged copy of a game.
+    if restore_saves:
+        cmd.extend(["-GameDir", dir_win])
+    if alignment_dir is not None:
+        alignment_dir.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["-AlignmentDir", to_win_path(alignment_dir)])
     if skip_active:
         cmd.append("-SkipActive")
     if pacing_prefix_win:
@@ -508,7 +532,11 @@ def measure_live_powershell(
         if verify_tag:
             cmd.extend(["-VerifyTag", verify_tag])
 
-    per_iter_timeout = int(idle_seconds + (0 if skip_active else active_seconds) + 25)
+    prelude_ms = 0
+    if active_script_json and active_script_json.exists():
+        prelude = json.loads(active_script_json.read_text(encoding="utf-8")).get("prelude") or []
+        prelude_ms = sum(int(s.get("hold_ms", 0)) + int(s.get("wait_ms", 0)) for s in prelude)
+    per_iter_timeout = int(idle_seconds + (0 if skip_active else active_seconds) + prelude_ms / 1000 + 45)
     try:
         res = subprocess.run(
             cmd,
@@ -547,14 +575,23 @@ def measure_live_powershell(
             return vals
 
         pacing_csvs = [to_posix_path(item["PacingCsv"]) for item in data if item.get("PacingCsv")]
-        pacing = parse_pacing_csvs(pacing_csvs) if pacing_csvs else None
+        windows_ms = [
+            (item["ActiveStartMs"], item["ActiveEndMs"])
+            if item.get("ActiveStartMs") is not None and item.get("ActiveEndMs") is not None
+            else None
+            for item in data
+            if item.get("PacingCsv")
+        ]
+        pacing = parse_pacing_csvs(pacing_csvs, windows_ms) if pacing_csvs else None
         focused_cnt = sum(1 for item in data if item.get("Focused"))
         titles = sorted({str(item.get("WindowTitle") or "") for item in data})
-        sys.stderr.write(f"  -> titles={titles} focused={focused_cnt}/{len(data)}\n")
+        at_end = sum(1 for item in data if item.get("FocusedAtEnd"))
+        sys.stderr.write(f"  -> titles={titles} focused={focused_cnt}/{len(data)} at_end={at_end}/{len(data)}\n")
 
         return {
             "tti": collect("TTI", min_val=0.1),
             "focused_count": sum(1 for item in data if item.get("Focused")),
+            "focused_at_end_count": at_end,
             "window_titles": [str(item.get("WindowTitle") or "") for item in data],
             "idle_cpu": collect("IdleCpuPct", min_val=0.0),
             "idle_ws": collect("IdleWS", min_val=0.1),
@@ -799,6 +836,7 @@ def run_benchmarks(
     no_stage: bool = False,
     active_scripts: Optional[Dict[str, str]] = None,
     verify_screenshots: Optional[Path] = None,
+    alignment: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Executes the empirical benchmark suite comparing Game.exe and wolf-desktop."""
     repo_root = Path(__file__).resolve().parent.parent
@@ -819,7 +857,7 @@ def run_benchmarks(
 
     can_run_live = (
         not dry_run
-        and is_wsl_powershell()
+        and is_windows_host()
         and wolf_desktop_bin.exists()
         and any(p is not None and p.exists() for _, p in resolved_targets)
     )
@@ -834,7 +872,7 @@ def run_benchmarks(
         stage_root: Optional[Path] = None
         live_ew_bin = wolf_desktop_bin
         live_targets = resolved_targets
-        if not no_stage and is_wsl_powershell():
+        if not no_stage and is_windows_host():
             sys.stderr.write("[Staging] Copying binaries and game assets to local Windows NTFS temp...\n")
             stage_root, live_ew_bin, live_targets = stage_for_native_ntfs(wolf_desktop_bin, resolved_targets)
         try:
@@ -872,10 +910,12 @@ def run_benchmarks(
                         iterations=iterations,
                         idle_seconds=idle_seconds,
                         active_seconds=active_seconds,
+                        restore_saves=stage_root is not None,
                         skip_active=skip_active,
                         active_script_json=native_script_file,
                         verify_screenshot_dir=verify_screenshots,
                         verify_tag=f"{label_slug}__game",
+                        alignment_dir=alignment / f"{label_slug}__game" if alignment else None,
                     )
                     results.append(_build_engine_result("Official Game.exe (Win32)", label, raw_game))
 
@@ -887,10 +927,12 @@ def run_benchmarks(
                     iterations=iterations,
                     idle_seconds=idle_seconds,
                     active_seconds=active_seconds,
+                    restore_saves=stage_root is not None,
                     skip_active=skip_active,
                     active_script_json=desktop_script_file,
                     verify_screenshot_dir=verify_screenshots,
                     verify_tag=f"{label_slug}__hw",
+                    alignment_dir=alignment / f"{label_slug}__hw" if alignment else None,
                 )
 
                 sys.stderr.write(f"[Windows Live] EasyWolf Software on {label} ({iterations} iters)...\n")
@@ -902,10 +944,12 @@ def run_benchmarks(
                     iterations=iterations,
                     idle_seconds=idle_seconds,
                     active_seconds=active_seconds,
+                    restore_saves=stage_root is not None,
                     skip_active=skip_active,
                     active_script_json=desktop_script_file,
                     verify_screenshot_dir=verify_screenshots,
                     verify_tag=f"{label_slug}__sw",
+                    alignment_dir=alignment / f"{label_slug}__sw" if alignment else None,
                 )
 
                 # Real EasyWolf save parse measurement if a SaveData*.sav exists
@@ -1124,7 +1168,13 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
         "--verify-screenshots",
         type=Path,
         default=None,
-        help="Optional directory to save iteration-0 active_start/active_end PrintWindow screenshots per engine",
+        help="Optional directory for one window picture per run and engine, taken after sampling has ended",
+    )
+    parser.add_argument(
+        "--alignment",
+        type=Path,
+        default=None,
+        help="Not a measurement: replay each script and save a window picture every 500 ms into this directory",
     )
     parser.add_argument("--output", type=Path, default=None, help="Path to save output JSON benchmark results")
     parser.add_argument("--format", choices=["json", "markdown"], default="markdown", help="Output display format")
@@ -1154,6 +1204,7 @@ def main() -> None:
         no_stage=args.no_stage,
         active_scripts=active_scripts,
         verify_screenshots=args.verify_screenshots,
+        alignment=args.alignment,
     )
 
     if args.output:
