@@ -7274,6 +7274,34 @@ fn there_is_visual_motion_only_while_something_moves() {
     assert!(!host.has_visual_motion());
 }
 
+/// What changes on game ticks alone asks for no frame between them: it would be the last one.
+#[test]
+fn a_still_screen_asks_for_no_frame_between_ticks() {
+    let mut video = host_with_videos(&["Picture/Noise.ogv"]);
+    show_picture(&mut video, 1, "Picture/Noise.ogv");
+    let mut ring = EngineHost::new(AssetLoader::load_from(None));
+    ring.tap_ring = Some(TapRing::at_tile((1, 1), 16));
+    let mut fade = EngineHost::new(AssetLoader::load_from(None));
+    let transition = &mut fade.events.world.screen_transition;
+    transition.start_map_transfer(&wolf_core::transition::Transition::default(), false);
+    let choosing = choices_open(&["Yes", "No"]);
+    for (name, mut host) in [
+        ("video", video),
+        ("tap ring", ring),
+        ("transition", fade),
+        ("choices", choosing),
+    ] {
+        for _ in 0..4 {
+            host.step();
+            assert!(!host.has_visual_motion(), "{name}");
+            host.render_frame_at(0.0, Duration::ZERO, None);
+            let early = host.framebuffer.pixels.clone();
+            host.render_frame_at(0.9, Duration::from_millis(4), None);
+            assert_eq!(host.framebuffer.pixels, early, "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_warp_is_drawn_at_once() {
     let mut host = walking_host();

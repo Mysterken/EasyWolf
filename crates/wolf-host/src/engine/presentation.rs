@@ -771,18 +771,11 @@ impl EngineHost {
         self.motion.output_size
     }
 
-    fn shows_video(&self) -> bool {
-        self.events.world.pictures.iter().any(|(_, picture)| {
-            picture
-                .source
-                .file()
-                .is_some_and(videos::is_playable_video_file)
-        })
-    }
-
     /// Whether frames drawn before the next tick would differ from the last one, so a front end
-    /// on a display faster than the game should go on drawing. Always `false` with
-    /// [`EngineHost::frame_interpolation`] off.
+    /// on a display faster than the game should go on drawing: something is part of the way from
+    /// one place to another, or the camera is still easing. A video, a choice list, the tap ring
+    /// and a screen transition only change on a tick, so they ask for nothing by themselves.
+    /// Always `false` with [`EngineHost::frame_interpolation`] off.
     pub fn has_visual_motion(&self) -> bool {
         if !self.frame_interpolation {
             return false;
@@ -792,12 +785,7 @@ impl EngineHost {
             && self.is_current(&motion.current)
             && motion.previous.differs_in_view(&motion.current);
         let easing = self.camera_smoothing != CameraSmoothing::Off && !motion.smoother.is_settled();
-        moving
-            || easing
-            || self.events.world.screen_transition.is_running()
-            || self.shows_video()
-            || self.events.shown_choices().is_some()
-            || self.tap_ring.is_some()
+        moving || easing
     }
 }
 
