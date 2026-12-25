@@ -1,6 +1,6 @@
 # Save State Pipeline
 
-How EasyWolf decodes native WOLF RPG `.sav` files in a single linear pass, measured CLI deserialization timings on real v2.x and v3.x saves, and atomic rename disk writes.
+How EasyWolf decodes native WOLF RPG `.sav` files in a single linear pass, load and write timings on real v2.x and v3.x saves, and how a save is written so that a crash does not lose the old one.
 
 ---
 
@@ -26,17 +26,27 @@ flowchart TD
 
 - **Separate Savestate Format (`.ewstate`):** Mid-tick interpreter call stacks are stored separately in EasyWolf's `.ewstate` quick-savestate format rather than inside native `.sav` files.
 
-## Measured Save Deserialization Timings
+## Load and Write Timings
 
-Measured across `N = 30` warm-cache invocations of `target/release/examples/show_save` on the reference Ryzen 7 4800H host (WSL2 Linux, commit `a1f0f9584a1a`, `rustc 1.100.0`). Values reflect full end-to-end CLI wall-clock time—including WSL2 OS process spawn, file read, `NativeSaveCipher` decryption/decompression, and `NativeSave::parse` stream decoding—rather than isolated in-memory parsing (raw samples are stored in [`benchmark_results.json`](../data/benchmark_results.json)):
+Taken on 2026-12-25 on Windows 11 Pro (AMD Ryzen 7 5700X, NTFS), at commit `0e481fd97f88`, on copies of saves from the three games: `N = 30` runs inside one process. Load is reading the file and decoding it. Write is what the engine does with a finished save: write a temporary file, flush it to the disk and rename it over the old one. It does not include building the save in memory.
+
+| Title & Save File | File Size | Load Median | Load P95 | Write Median | Write P95 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Official Sample** (`SaveData01.sav`) | 14,898 B | **3.54 ms** | 4.23 ms | **3.81 ms** | 4.04 ms |
+| **Rewot.16** (`SaveData02.sav`) | 15,556 B | **3.48 ms** | 4.13 ms | **3.82 ms** | 4.14 ms |
+| **Mad Father Freeware** (`AutoSave.sav`) | 58,229 B | **3.65 ms** | 4.25 ms | **5.83 ms** | 7.01 ms |
+
+Writing takes longer than loading, by a few tenths of a millisecond on the two small saves and about 2 ms on the larger one. These times depend on the drive.
+
+## Older Load Timings (WSL2, not measured again)
+
+Taken on 2026-12-14 on another computer (AMD Ryzen 7 4800H laptop, WSL2 Linux, commit `520153bd1052`, `rustc 1.100.0`) across `N = 30` warm-cache runs of `target/release/examples/show_save`. Do not compare them with the Windows figures above, which time something different. Values reflect full end-to-end CLI wall-clock time—including WSL2 OS process spawn, file read, `NativeSaveCipher` decryption/decompression, and `NativeSave::parse` stream decoding—rather than isolated in-memory parsing (raw samples are stored in [`benchmark_results.json`](../data/benchmark_results.json)):
 
 | Title & Save File | Format Era | File Size | Median | Mean ± σ | P95 | P99 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Rewot.16** (`SaveData02.sav`) | WOLF v3.634 (3-pass UTF-8) | 240,224 B | **11.09 ms** | 11.77 ± 1.74 ms | 15.79 ms | 16.87 ms |
 | **Mad Father Freeware** (`SaveData01.sav`) | WOLF v2.x (LCG) | 58,622 B | **4.40 ms** | 4.45 ± 0.85 ms | 5.18 ms | 8.07 ms |
 | **Official Sample** (`SaveData01.sav`) | WOLF v3.691 (MT19937 + LZ4) | 15,204 B | **8.68 ms** | 9.01 ± 1.71 ms | 9.55 ms | 17.76 ms |
-
-The v3.691 sample save is smaller on disk because it is LZ4-compressed, while decoding runs MT19937 unmasking, LZ4 decompression, and an expanded v3 database stream. Rewot.16's three-pass `SaveData02.sav` stores its large UTF-8 changeable database uncompressed (`240,224` B) and decodes in roughly `11 ms` end-to-end.
 
 > [!NOTE]
 > **Measurement Scope:** Official `Game.exe` does not expose an external CLI hook for isolated save-parse timing, so `Game.exe` save deserialization is omitted rather than estimated.
@@ -51,20 +61,22 @@ cargo run --release -p wolf-core --example show_save -- path/to/SaveData01.sav
 
 ## Atomic Rename Serialization
 
-Writing game progress to disk must not leave a half-written `.sav` file if the process exits mid-write (crash or mobile OS background kill). EasyWolf stages writes through a sibling temporary file before replacing the target:
+A process that stops in the middle of a write (a crash, or a phone closing the app) must not leave half a `.sav` file. EasyWolf writes a temporary file next to the save and renames it over the old one:
 
 ```mermaid
 flowchart LR
     VM["1. Event VM State"] --> RAM["2. In-Memory Buffer"]
-    RAM --> Temp["3. Temp File (SaveData01.sav.tmp + flush)"]
-    Temp --> Disk["4. Atomic Rename (SaveData01.sav)"]
+    RAM --> Temp["3. Temporary File, flushed to disk"]
+    Temp --> Disk["4. Rename over SaveData01.sav"]
 ```
 
-1. **In-Memory Staging:** The active game state is serialized into a contiguous byte buffer in RAM.
+1. **In memory:** The game state is serialized into one byte buffer.
 
-2. **Temporary File Flush:** The buffer is written to a sibling temporary file (`SaveData*.sav.tmp`) and flushed to the OS buffer.
+2. **Temporary file:** The buffer is written to `.SaveData01.sav.ew-tmp` and flushed to the disk (`sync_all`).
 
-3. **Atomic Replace:** `std::fs::rename` swaps the completed file into place atomically, keeping the previous `.sav` intact if writing fails before completion (with `.bak` backup retention managed by `SaveStore`).
+3. **Rename:** `std::fs::rename` puts the finished file in place. If a step fails before that, the old save is untouched.
+
+Where the rename cannot do what writing over the file would, for example when another program holds the save open or the file is read-only, EasyWolf writes over the file instead.
 
 ---
 
