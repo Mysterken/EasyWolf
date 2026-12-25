@@ -1,6 +1,6 @@
 # Contributor and Developer Workflows
 
-Set up your development workflow, run the workspace quality gates, maintain crate boundaries, and navigate specialized contributor tracks ([Implementing VM Opcodes](guides/contrib_opcodes.md), [Multi-Version Compatibility](guides/contrib_versions.md), [Regression Audits](guides/contrib_regression.md), [Fuzzing & Diagnostics](guides/contrib_fuzzing.md), [Local Container Plugins](guides/contrib_plugins.md)).
+Set up your development workflow, run the workspace quality gates, maintain crate boundaries, and navigate specialized contributor tracks ([Implementing VM Opcodes](guides/contrib_opcodes.md), [Multi-Version Compatibility](guides/contrib_versions.md), [Regression Audits](guides/contrib_regression.md), [Fuzzing & Diagnostics](guides/contrib_fuzzing.md)).
 
 Related pages:
 - [Building from Source](tutorials/building_from_source.md): Compiler, system libraries, and platform setup.
@@ -181,10 +181,6 @@ If you are hardening format parsers against corrupt inputs, diagnosing performan
   - Fuzzing game data and common event boundaries (`just fuzz`, `just fuzz-ce`).
   - Configuring execution trace filters with `EASYWOLF_LOG=vm,var,xfer`.
   - Using the in-game diagnostics HUD (<kbd>F1</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd>, <kbd>F9</kbd>).
-
-### Track D: Local Container Plugins
-If you maintain a fork or downstream build that adds its own container providers or key resolvers:
-- See **[Local Container Plugins](guides/contrib_plugins.md)** for the `wolf-plugin` swap point, `just plug` / `just plugged` / `just unplug`, and the commit guard that keeps plug leftovers out of commits.
 
 ## Pull Requests and Commit Conventions
 

@@ -31,7 +31,7 @@
 
 | Feature | Default | Description |
 | :--- | :--- | :--- |
-| `default-framing` | **Yes** | Compiles in the editor's standard runtime archive framing parameters. `cargo build -p wolf-parsers --no-default-features` ships empty defaults; archives then open only with candidates added through an optional, additive `ArchiveKeyConfig` (`keys.toml`). |
+| `default-framing` | **Yes** | Compiles in the editor's standard archive parameters. Without it, archives open only with what a user's `keys.toml` adds. |
 
 ## Core Design Invariants
 

@@ -1,7 +1,7 @@
 # Rust
 /target/
 /.cargo/
-# Local plugins (just plug); see docs/public/guides/contrib_plugins.md.
+# Local plugins (just plug).
 /plugins/
 **/*.rs.bk
 *.gpr

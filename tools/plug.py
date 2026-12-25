@@ -18,7 +18,6 @@
 # `just plug` rewrites it). Cargo.lock gains the plugin's dependencies while plugged, so plug
 # marks it skip-worktree in git and unplug clears that. The pre-commit hook refuses plug leftovers
 # while a block is present.
-# See docs/public/guides/contrib_plugins.md.
 #
 #   python3 tools/plug.py plug [NAME]    plug plugins/NAME (the only folder there by default)
 #   python3 tools/plug.py unplug         remove the block

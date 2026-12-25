@@ -25,12 +25,9 @@ EasyWolf reads standard game packages bundled by the editor strictly in memory w
 
 ## Archive Framing Candidates (`ArchiveKeyConfig`)
 
-`WolfArchive` reads an archive with the framing parameters (passwords, seeds, salts, blocks) held by an `ArchiveKeyConfig`:
+`WolfArchive` reads an archive with the parameters an `ArchiveKeyConfig` holds. `ArchiveKeyConfig::platform_default()` starts from the built-in ones (the `default-framing` Cargo feature of `wolf-parsers`, on by default), `empty()` holds nothing, and `merge()` adds a user's own without taking any away (`merge_archive_keys()` on the host registry). A user's own come from an optional `keys.toml` (see [Package Passphrases & Protected Games](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension)), and a parse error never repeats what was written there.
 
-- **Built-in defaults:** The editor's standard runtime parameters are compiled in with the `default-framing` Cargo feature, which is on by default. `ArchiveKeyConfig::platform_default()` starts from them; `ArchiveKeyConfig::empty()` holds nothing. `cargo build -p wolf-parsers --no-default-features` ships empty defaults, so the reader opens only archives whose framing a user adds.
-- **Additive merge:** `ArchiveKeyConfig::merge()` adds a user's own candidates to the defaults and never takes one away. The host registry exposes this as `merge_archive_keys()`.
-- **Optional `keys.toml`:** `ArchiveKeyConfig::from_str` parses a small TOML subset (see [Package Passphrases & Protected Games](../guides/packaging_assets.md#2-optional-local-keystoml-additive-extension)). A parse error names the line and the field and never repeats the bytes written there. The file is optional; EasyWolf ships none.
-- **Wrapped-font helper:** `is_wolfx_font_name` tells a wrapped font name (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`, in any letter case) from any other `.wolfx` name.
+`is_wolfx_font_name` tells a wrapped font name (`.ttf.wolfx`, `.otf.wolfx`, `.ttc.wolfx`, in any letter case) from any other `.wolfx` name.
 
 ## Declarative Derives & Hand-Crafted Parsers
 

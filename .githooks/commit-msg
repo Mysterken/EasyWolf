@@ -5,8 +5,7 @@ COMMIT_MSG_FILE="$1"
 FIRST_LINE=$(head -n 1 "$COMMIT_MSG_FILE")
 
 # 0. Plug guard: while a local plugin is plugged (`just plug`), the message must not name the
-#    plugged folder (`-` and `_` alike, any case). See pre-commit and
-#    docs/public/guides/contrib_plugins.md.
+#    plugged folder (`-` and `_` alike, any case). See pre-commit.
 TOP=$(git rev-parse --show-toplevel 2>/dev/null)
 if [ -n "$TOP" ] && [ -f "$TOP/.cargo/config.toml" ]; then
     PLUGGED=$(sed -n 's/^# >>> plugin \(.*\)$/\1/p' "$TOP/.cargo/config.toml" | head -n 1 | tr -d '\r')

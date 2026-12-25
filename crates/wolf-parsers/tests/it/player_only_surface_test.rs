@@ -851,14 +851,13 @@ fn the_placeholder_check_tells_dummy_bytes_from_keys() {
     assert_eq!(blocks[1].0, "bash");
 }
 
-/// Every quoted hexadecimal string in a `toml` fence of the public docs (the
-/// `keys.toml` examples) is placeholder bytes: at most 8 bytes, ascending from
+/// Every quoted hexadecimal string in a `toml` fence of the public docs (where a
+/// `keys.toml` example would be) is placeholder bytes: at most 8 bytes, ascending from
 /// `00` or all the same. The check is deliberately strict; an example that needs
 /// a longer value describes its length in prose instead.
 #[test]
 fn the_keys_file_examples_hold_placeholder_bytes_only() {
     let mut offenders = Vec::new();
-    let mut examples = 0;
     for (path, text) in public_markdown(&workspace_root()) {
         for (language, first_line, lines) in fenced_blocks(&text) {
             if language != "toml" {
@@ -872,7 +871,6 @@ fn the_keys_file_examples_hold_placeholder_bytes_only() {
                     .map(move |bytes| (offset, bytes))
             });
             for (offset, bytes) in byte_strings {
-                examples += 1;
                 if !is_placeholder(&bytes) {
                     offenders.push(format!("{}:{}", path.display(), first_line + offset));
                 }
@@ -883,5 +881,4 @@ fn the_keys_file_examples_hold_placeholder_bytes_only() {
         offenders.is_empty(),
         "a keys.toml example holds more than placeholder bytes: {offenders:?}"
     );
-    assert!(examples > 0, "the docs no longer show a keys.toml example");
 }

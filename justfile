@@ -676,7 +676,7 @@ setup-hooks:
 
 # A plugin is a crate named `wolf-plugin` in the git-ignored plugins/<name>/ that replaces
 # crates/wolf-plugin, the container readers of every player front end, in every build of this
-# checkout (desktop, web, Android). See docs/public/guides/contrib_plugins.md.
+# checkout (desktop, web, Android). tools/plug.py says what plugging writes.
 [group('maintenance')]
 [doc('Build every front end with the plugin in plugins/NAME (default: the plugged or only one)')]
 plug name="":

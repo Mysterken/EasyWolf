@@ -155,7 +155,7 @@ When a custom-passphrased game is loaded in the web player, the browser prompts 
 
 ### 2. Optional Local `keys.toml` (Additive Extension)
 
-Out of the box EasyWolf opens standard, uncustomized packages with the editor's default runtime framing parameters, which `wolf-parsers` compiles in through the **`default-framing`** Cargo feature (on by default). A `keys.toml` is an *optional extension* for future or custom framing profiles: it lists extra candidates the archive reader may try, **in addition to** the built-in ones. It never replaces or removes a built-in candidate, EasyWolf ships no `keys.toml`, and a game that opens without one needs none.
+A player can also supply their own `keys.toml`. It is optional: it adds to what EasyWolf already tries and never replaces it, EasyWolf ships no such file, and a game that opens without one needs none.
 
 | Platform | How to supply it |
 | :--- | :--- |
@@ -163,28 +163,7 @@ Out of the box EasyWolf opens standard, uncustomized packages with the editor's 
 | **Android** | Place `keys.toml` beside `game-passphrase.txt` in the app's files directory. An invalid file produces a warning and startup continues. |
 | **Web** | Drop `keys.toml` on the drop zone, or paste it into the "Archive keys (optional)" panel and press Import. It is kept in your browser's `localStorage` only and is never uploaded. |
 
-The file is a small subset of TOML: `#` comments, `name = ["hex", ...]` lists, and one `[v8_legacy_seeds]` section. A hexadecimal value is a quoted string of byte pairs; spaces, colons, and a `0x` prefix are ignored. This example uses placeholder bytes only:
-
-```toml
-# keys.toml (placeholder bytes for illustration)
-v3_v6_candidates = ["00 01 02 03"]
-v8_350_salts = ["00 01 02"]
-
-[v8_legacy_seeds]
-v300 = ["00 01 02 03 04 05 06 07"]
-```
-
-| Name | Value | Used for |
-| :--- | :--- | :--- |
-| `v3_v6_candidates` | hex, any length | classic v3 and v6 archives |
-| `v8_331_keys` | hex, 53 bytes | v8 archives of crypt version `0x14B` |
-| `v8_350_salts` | hex, 3 bytes | v8 archives of crypt version `0x15E` |
-| `v8_legacy_seeds.v2`, `.v300`, `.v314` | hex, any length | older v8 archives (crypt versions `0x000`, `0x12C`, `0x13A`) |
-| `v8_legacy_seeds.chacha` | `{ key = "32 bytes", nonce = "12 bytes" }` | v8 archives of crypt version `0x064` |
-
-A parse error names the line and the field, and never repeats the bytes written there. The contents stay in memory on your device.
-
-To build `wolf-parsers` without the compiled-in standard framing parameters (an empty candidate list that only a `keys.toml` fills), see [Building EasyWolf from Source](../tutorials/building_from_source.md#parser-feature-default-framing).
+The contents stay in memory on your device, and an error message never repeats them.
 
 ### 3. Pro Protection and `.wolfx` Files
 
