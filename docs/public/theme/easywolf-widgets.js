@@ -2,6 +2,16 @@
 (function() {
   'use strict';
 
+  // For text that comes from a dropped file and is put into markup.
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   // 4. Quickstart "Choose Your Adventure" Wizard
   function initAdventurePicker() {
     const cards = document.querySelectorAll('.adventure-card');
@@ -1654,28 +1664,30 @@
     function renderSaveData(info) {
       if (!resultBox) return;
       resultBox.style.display = 'block';
+      const text = {};
+      Object.keys(info).forEach(key => { text[key] = escapeHtml(info[key]); });
       resultBox.innerHTML = `
         <div class="save-parsed-grid">
           <div class="save-info-card">
             <h4>📦 Container Envelope</h4>
-            <div class="hud-metric-row"><span>Generation:</span><span class="hud-val-highlight">${info.gen}</span></div>
-            <div class="hud-metric-row"><span>Compression:</span><span>${info.mode}</span></div>
-            <div class="hud-metric-row"><span>Checksum:</span><span class="hud-val-highlight">${info.checksum}</span></div>
-            <div class="hud-metric-row"><span>Swaps:</span><span>${info.swaps}</span></div>
+            <div class="hud-metric-row"><span>Generation:</span><span class="hud-val-highlight">${text.gen}</span></div>
+            <div class="hud-metric-row"><span>Compression:</span><span>${text.mode}</span></div>
+            <div class="hud-metric-row"><span>Checksum:</span><span class="hud-val-highlight">${text.checksum}</span></div>
+            <div class="hud-metric-row"><span>Swaps:</span><span>${text.swaps}</span></div>
           </div>
           <div class="save-info-card">
             <h4>🎮 Game State Metadata</h4>
-            <div class="hud-metric-row"><span>Save Title:</span><span class="hud-val-info">${info.title}</span></div>
-            <div class="hud-metric-row"><span>Version Magic:</span><span>${info.magic}</span></div>
-            <div class="hud-metric-row"><span>Play Time:</span><span class="hud-val-highlight">${info.playTime}</span></div>
-            <div class="hud-metric-row"><span>Active BGM:</span><span>${info.bgm}</span></div>
+            <div class="hud-metric-row"><span>Save Title:</span><span class="hud-val-info">${text.title}</span></div>
+            <div class="hud-metric-row"><span>Version Magic:</span><span>${text.magic}</span></div>
+            <div class="hud-metric-row"><span>Play Time:</span><span class="hud-val-highlight">${text.playTime}</span></div>
+            <div class="hud-metric-row"><span>Active BGM:</span><span>${text.bgm}</span></div>
           </div>
           <div class="save-info-card">
             <h4>🗺️ World & Location</h4>
-            <div class="hud-metric-row"><span>Current Map:</span><span class="hud-val-info">${info.map}</span></div>
-            <div class="hud-metric-row"><span>Hero Position:</span><span>${info.hero}</span></div>
-            <div class="hud-metric-row"><span>Party Leader:</span><span>${info.party}</span></div>
-            <div class="hud-metric-row"><span>Party Wealth:</span><span class="hud-val-highlight">${info.gold}</span></div>
+            <div class="hud-metric-row"><span>Current Map:</span><span class="hud-val-info">${text.map}</span></div>
+            <div class="hud-metric-row"><span>Hero Position:</span><span>${text.hero}</span></div>
+            <div class="hud-metric-row"><span>Party Leader:</span><span>${text.party}</span></div>
+            <div class="hud-metric-row"><span>Party Wealth:</span><span class="hud-val-highlight">${text.gold}</span></div>
           </div>
         </div>
       `;
@@ -2273,7 +2285,7 @@
       // Update hover label
       if (hoverInfo) {
         if (hitEv) {
-          hoverInfo.innerHTML = '<span style="color:#ef4444; font-weight:700;">● Event #' + hitEv.id + '</span>: <strong style="color:#fff;">' + hitEv.name + '</strong> at <span style="color:#38bdf8;">Tile (' + hitEv.x + ', ' + hitEv.y + ')</span>';
+          hoverInfo.innerHTML = '<span style="color:#ef4444; font-weight:700;">● Event #' + escapeHtml(hitEv.id) + '</span>: <strong style="color:#fff;">' + escapeHtml(hitEv.name) + '</strong> at <span style="color:#38bdf8;">Tile (' + hitEv.x + ', ' + hitEv.y + ')</span>';
         } else {
           hoverInfo.textContent = 'Hover over an event dot on the radar';
         }
