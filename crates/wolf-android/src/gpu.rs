@@ -1565,6 +1565,30 @@ mod tests {
         assert_eq!(redraw(Some(&near), &far), [true, false]);
     }
 
+    /// Only the joystick shows where the finger is: a finger drifting inside one sector of a
+    /// cross or an octagon changes nothing on screen, so nothing is drawn again.
+    #[test]
+    fn a_finger_drifting_on_a_cross_or_octagon_draws_no_mask_again() {
+        use crate::input::{PadOptions, TouchTracker};
+        use wolf_host::DpadStyle;
+        for style in [DpadStyle::Cross4Way, DpadStyle::Octagon8Way] {
+            let mut tracker = TouchTracker::new(2344, 2156);
+            tracker.set_options(PadOptions {
+                style,
+                ..PadOptions::default()
+            });
+            let d = tracker.layout().dpad;
+            tracker.press(1, d.x + d.radius * 0.5, d.y);
+            let near = HudState::of(&tracker).unwrap();
+            tracker.moved(1, d.x + d.radius * 0.7, d.y);
+            let far = HudState::of(&tracker).unwrap();
+            assert_eq!(near.dpad, far.dpad, "{style:?}: the same sector");
+            assert_eq!(redraw(Some(&near), &far), [false, false], "{style:?}");
+            let region = near.regions((2344, 2156))[0].unwrap();
+            assert_eq!(near.mask(region), far.mask(region), "{style:?}");
+        }
+    }
+
     #[test]
     fn dynamic_joystick_has_no_directional_patch() {
         use crate::input::PadOptions;

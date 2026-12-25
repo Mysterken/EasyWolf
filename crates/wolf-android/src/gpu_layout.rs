@@ -333,11 +333,12 @@ pub struct HudState {
 impl HudState {
     /// The gamepad as it is drawn now; `None` while it is hidden.
     pub fn of(tracker: &TouchTracker) -> Option<Self> {
+        let DpadView { directions, knob } = DpadView::of(tracker);
         tracker.shows_controls().then(|| Self {
             layout: *tracker.layout(),
             alpha: tracker.options().alpha_factor(),
-            dpad: tracker.dpad_directions(),
-            knob: tracker.knob_offset(),
+            dpad: directions,
+            knob,
             held: TouchControl::BUTTONS.map(|control| tracker.is_held(control)),
             custom: tracker.custom_items(),
         })

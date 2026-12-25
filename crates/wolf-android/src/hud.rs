@@ -404,16 +404,23 @@ pub fn draw_hud(pixels: &mut [u32], width: u32, height: u32, tracker: &TouchTrac
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct DpadView {
     pub directions: DpadDirections,
-    /// The knob's offset from the middle, in pixels; `None` while nobody touches the pad.
+    /// The knob's offset from the middle, in pixels; `None` while nobody touches the pad, and
+    /// for a cross or an octagon, which have no knob to show.
     pub knob: Option<(f64, f64)>,
 }
 
 impl DpadView {
     /// The directional control as `tracker`'s fingers hold it.
     pub(crate) fn of(tracker: &TouchTracker) -> Self {
+        let joystick = matches!(
+            tracker.layout().style,
+            DpadStyle::Joystick | DpadStyle::DynamicJoystick
+        );
         Self {
             directions: tracker.dpad_directions(),
-            knob: tracker.knob_offset(),
+            // A knob kept for the other styles would count as a change at every move of the
+            // finger, and the pad would be drawn again for the same picture.
+            knob: tracker.knob_offset().filter(|_| joystick),
         }
     }
 }
