@@ -4947,6 +4947,44 @@ fn importing_asks_first_then_replaces_keeps_a_backup_and_undo_brings_it_back() {
 }
 
 #[test]
+fn the_cards_count_the_saves_after_an_import_an_undo_and_a_game() {
+    let mut rig = PatchRig::new();
+    let archive = wolf_host::sideload::test_support::zip(&[
+        (b"Data/BasicData/Game.dat", &game_dat(), false),
+        (b"Data/MapData/a.mps", b"base map", false),
+    ]);
+    std::fs::write(rig.root.0.join("Games/Zip Game.zip"), archive).unwrap();
+    rig.app.refresh_games();
+    assert!(rig.scene().games()[1].is_archive);
+    assert_eq!(rig.scene().save_counts(), [0, 0]);
+
+    tap_spot(&mut rig.app, LauncherSpot::CardMenu(1));
+    tap_spot(&mut rig.app, LauncherSpot::SavesRow);
+    rig.pick_saves(
+        "Backup",
+        &[
+            ("Game/Save/SaveData01.sav", b"one"),
+            ("Game/Save/SaveData02.sav", b"two"),
+        ],
+    );
+    tick_until(&mut rig.app, |app| {
+        app.scene()
+            .is_some_and(|s| s.dialog_text_for_test().starts_with("Replace"))
+    });
+    tap_spot(&mut rig.app, LauncherSpot::ReplaceSaves);
+    rig.finish_task(None);
+    assert_eq!(rig.scene().save_counts(), [0, 2]);
+
+    tap_spot(&mut rig.app, LauncherSpot::UndoSaves);
+    assert_eq!(rig.scene().save_counts(), [0, 0]);
+
+    // A save the game writes shows when the library is listed again.
+    rig.write_save("SaveData01.sav", b"played");
+    rig.app.refresh_games();
+    assert_eq!(rig.scene().save_counts(), [1, 0]);
+}
+
+#[test]
 fn declining_the_question_leaves_the_saves_and_makes_no_backup() {
     let mut rig = PatchRig::new();
     rig.write_save("SaveData01.sav", b"mine");

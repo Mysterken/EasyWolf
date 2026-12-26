@@ -556,6 +556,12 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// How many saves each card says its game has, in the order of the list.
+    #[cfg(test)]
+    pub(crate) fn save_counts(&self) -> &[u32] {
+        &self.save_counts
+    }
+
     /// Shows the saves sheet of game `game` of the list.
     pub fn show_saves(&mut self, game: usize, view: SavesView) {
         self.finger = None;

@@ -349,15 +349,24 @@ impl MobileApp {
 
     // ----- saves -----
 
-    /// Tells the screen whether the library keeps saves it can export and import.
+    /// Tells the screen whether the library keeps saves it can export and import, and how many
+    /// each game has.
     pub(super) fn sync_saves(&mut self) {
-        let kept = self
-            .library
-            .as_ref()
-            .is_some_and(|library| library.saves().is_some());
-        if let Mode::Launcher(scene) = &mut self.mode {
-            scene.set_saves_available(kept);
-        }
+        let store = self.library.as_ref().and_then(|library| library.saves());
+        let Mode::Launcher(scene) = &mut self.mode else {
+            return;
+        };
+        scene.set_saves_available(store.is_some());
+        let counts = scene
+            .games()
+            .iter()
+            .map(|game| {
+                store.as_ref().map_or(0, |store| {
+                    u32::try_from(store.summary(&game.slug).files).unwrap_or(u32::MAX)
+                })
+            })
+            .collect();
+        scene.set_save_counts(counts);
     }
 
     /// The store of saves and the game whose saves the screen shows; `None` when the library
@@ -404,8 +413,9 @@ impl MobileApp {
         }
     }
 
-    /// Shows the summary and the Undo row again, as the saves changed.
+    /// Shows the counts, the summary and the Undo row again, as the saves changed.
     pub(super) fn refresh_saves(&mut self) {
+        self.sync_saves();
         if let Some((store, game)) = self.saves_target() {
             let view = self.saves_view(&store, &game.slug);
             if let Mode::Launcher(scene) = &mut self.mode {
