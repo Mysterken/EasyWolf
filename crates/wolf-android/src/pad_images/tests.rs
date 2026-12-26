@@ -16,6 +16,8 @@ use crate::input::{PadOptions, TouchTracker};
 struct Image {
     rect: PixelRect,
     texels: RefCell<Vec<u8>>,
+    /// The screen the image was made to be placed on.
+    screen: (u32, u32),
     _alive: Rc<()>,
 }
 
@@ -25,6 +27,8 @@ struct Store {
     /// Texels written into an image already made.
     written: usize,
     alive: Rc<()>,
+    /// The screen of the update under way, as the GPU's store is given it.
+    screen: (u32, u32),
 }
 
 impl Store {
@@ -42,6 +46,7 @@ impl MaskStore for Store {
         Image {
             rect,
             texels: RefCell::new(mask.to_vec()),
+            screen: self.screen,
             _alive: self.alive.clone(),
         }
     }
@@ -435,6 +440,50 @@ fn the_images_of_a_layout_that_goes_are_freed() {
     assert_eq!((store.alive(), images.drawn().count()), (5, 0));
     images.clear();
     assert_eq!(store.alive(), 0);
+}
+
+/// An image is placed on the screen it was made for: after a change of the screen's width or
+/// height alone, many patches keep their place and size, and none may keep its image.
+#[test]
+fn every_image_shown_after_a_screen_change_was_made_for_that_screen() {
+    let changes = [
+        // A navigation bar or a split screen in landscape, and the same upright.
+        ((2400, 1080), (2300, 1080)),
+        ((1080, 2400), (1080, 2300)),
+    ];
+    for (before, after) in changes {
+        for (left_handed, custom) in [(false, false), (true, false), (false, true)] {
+            for hidden_meanwhile in [false, true] {
+                let state = |screen: (u32, u32)| {
+                    let mut tracker = TouchTracker::new(screen.0, screen.1);
+                    tracker.set_options(PadOptions {
+                        left_handed,
+                        ..PadOptions::default()
+                    });
+                    tracker.set_custom_layout(custom.then(custom_layout));
+                    HudState::of(&tracker).expect("the gamepad is shown")
+                };
+                let (mut images, mut store) = (Images::default(), Store::default());
+                store.screen = before;
+                warm_up(&mut images, &mut store, &state(before), before);
+                store.screen = after;
+                if hidden_meanwhile {
+                    images.update(&mut store, None, after);
+                }
+                let what = format!("{before:?} to {after:?}, {left_handed} {custom}");
+                // The frame of the change, then one with another look.
+                let idle = state(after);
+                let held = states(&idle).pop().expect("a held state");
+                for shown in [idle, held] {
+                    images.update(&mut store, Some(shown), after);
+                    for (rect, image) in images.drawn() {
+                        assert_eq!(image.screen, after, "{what}: {rect:?}");
+                    }
+                    assert!(images.drawn().count() > 0, "{what}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

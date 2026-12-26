@@ -749,6 +749,11 @@ impl<T> PadImages<T> {
             }
             return;
         }
+        // An image is placed on the screen it was made for, so none outlives that screen: a patch
+        // may keep its place and size through a change of it.
+        if self.shown.as_ref().is_some_and(|(_, on)| *on != screen) {
+            self.patches.clear();
+        }
         let plan = plan(&state, screen);
         self.patches.truncate(plan.len());
         self.patches.resize_with(plan.len(), || None);
