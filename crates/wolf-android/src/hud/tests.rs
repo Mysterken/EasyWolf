@@ -823,3 +823,97 @@ fn strokes_that_cross_are_painted_once() {
     assert_eq!(arm, crossing);
     assert_eq!(arm, 0x80);
 }
+
+/// One control of the player's own layout, drawn alone.
+fn custom_control(item: &crate::input::PadItem, held: bool) -> Vec<u32> {
+    let mut pixels = canvas_pixels();
+    let view = custom::ItemView {
+        item: item.clone(),
+        active: held,
+        alpha: 1.0,
+        dpad: DpadView::default(),
+    };
+    let mut canvas = Canvas::new(&mut pixels, W, H).unwrap();
+    custom::draw_item(&mut canvas, &view, DpadStyle::Automatic);
+    pixels
+}
+
+/// The button of `spec`, placed on the screen.
+fn placed(
+    target: wolf_host::custom_controls::ControlTarget,
+    label: &str,
+    shape: wolf_host::custom_controls::ButtonShape,
+) -> crate::input::PadItem {
+    use wolf_host::custom_controls::{
+        AnchorCorner, ButtonBehavior, TouchControlKind, TouchControlSpec,
+    };
+    let kind = TouchControlKind::Button {
+        target,
+        behavior: ButtonBehavior::Momentary,
+        label: label.to_owned(),
+        shape,
+    };
+    let spec = TouchControlSpec::new(1, kind, AnchorCorner::Center, 0.0, 0.0);
+    crate::input::place(&spec, (W, H), &crate::input::PadOptions::default())
+}
+
+/// The pixels that are not the same in `a` and `b`.
+fn differing(a: &[u32], b: &[u32]) -> usize {
+    a.iter().zip(b).filter(|(a, b)| a != b).count()
+}
+
+/// What `controls.toml` held in 0.1.0: the default labels are words.
+#[test]
+fn a_layout_saved_with_the_old_default_labels_shows_the_pad_glyphs() {
+    let mut text = String::from("version = 1\n[touch]\n");
+    let saved = [
+        ("confirm", "OK", Glyph::Z),
+        ("cancel", "Back", Glyph::X),
+        ("sub", "Sub", Glyph::C),
+        ("dash", "Dash", Glyph::Shift),
+        ("p4", "P4", Glyph::Y),
+    ];
+    for (id, (target, label, _)) in saved.iter().enumerate() {
+        text.push_str(&format!(
+            "[[touch.landscape]]\nid = {id}\nkind = \"button\"\ntarget = \"{target}\"\n\
+             behavior = \"momentary\"\nlabel = \"{label}\"\nshape = \"circle\"\n\
+             anchor = \"center\"\nnx = 0.0\nny = 0.0\nscale = 1.3\n"
+        ));
+    }
+    let layout = wolf_host::custom_controls::CustomControlsProfile::from_toml(&text)
+        .touch
+        .expect("a layout");
+    assert_eq!(layout.landscape.len(), saved.len());
+    for (spec, (target, _, glyph)) in layout.landscape.iter().zip(saved) {
+        let item = crate::input::place(spec, (W, H), &crate::input::PadOptions::default());
+        // The idle button is the standard one with its glyph, at the custom size.
+        let mut standard = canvas_pixels();
+        let mut canvas = Canvas::new(&mut standard, W, H).unwrap();
+        draw_button(&mut canvas, item.circle, Some(glyph), false);
+        assert_eq!(
+            differing(&custom_control(&item, false), &standard),
+            0,
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn a_typed_label_is_drawn_as_typed_and_a_pill_takes_the_glyph_too() {
+    use wolf_host::custom_controls::{ButtonShape, ControlTarget};
+    for shape in [ButtonShape::Circle, ButtonShape::Pill] {
+        for held in [false, true] {
+            let default = custom_control(&placed(ControlTarget::Confirm, "OK", shape), held);
+            // A glyph, not the two letters, which a button of another target still spells out.
+            let spelled = custom_control(&placed(ControlTarget::Cancel, "OK", shape), held);
+            assert!(differing(&default, &spelled) > 0, "{shape:?} {held}");
+            // The same glyph whatever the word it replaces.
+            let other = custom_control(&placed(ControlTarget::Pad(1), "P1", shape), held);
+            assert!(differing(&default, &other) > 0, "P1 keeps its text");
+            let typed = custom_control(&placed(ControlTarget::Confirm, "Jump", shape), held);
+            let typed_elsewhere =
+                custom_control(&placed(ControlTarget::Cancel, "Jump", shape), held);
+            assert_eq!(differing(&typed, &typed_elsewhere), 0, "{shape:?} {held}");
+        }
+    }
+}

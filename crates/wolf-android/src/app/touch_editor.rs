@@ -869,11 +869,17 @@ fn baseline_controls(
         layout.dpad.x,
         layout.dpad.y,
     )];
+    // Pad button 4 takes the place of Dash when the game reads it.
+    let fourth = if mode == PadMode::Four {
+        ControlTarget::Pad(4)
+    } else {
+        ControlTarget::Dash
+    };
     let buttons = [
         (TouchControl::Confirm, ControlTarget::Confirm),
         (TouchControl::Cancel, ControlTarget::Cancel),
         (TouchControl::Sub, ControlTarget::Sub),
-        (TouchControl::Dash, ControlTarget::Dash),
+        (TouchControl::Dash, fourth),
     ];
     for (control, target) in buttons {
         if let Some(circle) = layout.button(control) {

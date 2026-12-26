@@ -632,3 +632,35 @@ fn time_the_pad_images() {
         }
     }
 }
+
+#[test]
+fn a_new_label_or_target_redraws_the_button() {
+    let screen = (1200, 540);
+    let mut tracker = TouchTracker::new(screen.0, screen.1);
+    tracker.set_custom_layout(Some(custom_layout()));
+    let idle = HudState::of(&tracker).unwrap();
+    let (mut images, mut store) = (Images::default(), Store::default());
+    warm_up(&mut images, &mut store, &idle, screen);
+    let changes: [(ControlTarget, &str); 4] = [
+        (ControlTarget::Confirm, "Qk"),
+        (ControlTarget::Confirm, "OK"),
+        (ControlTarget::Cancel, "OK"),
+        (ControlTarget::Cancel, "Back"),
+    ];
+    for (target, label) in changes {
+        let mut state = idle.clone();
+        for view in state.custom.as_mut().unwrap() {
+            if let crate::input::PadItemKind::Button {
+                target: bound,
+                label: text,
+                ..
+            } = &mut view.item.kind
+            {
+                *bound = target;
+                label.clone_into(text);
+            }
+        }
+        warm_up(&mut images, &mut store, &state, screen);
+        assert_same_pixels(&images, &state, screen, &format!("{target:?} {label}"));
+    }
+}

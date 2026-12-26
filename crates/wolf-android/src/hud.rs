@@ -7,6 +7,7 @@ use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use wolf_core::Direction;
 use wolf_host::DpadStyle;
+use wolf_host::custom_controls::ControlTarget;
 
 use crate::input::{Circle, DpadDirections, HudLayout, PadMode, TouchControl, TouchTracker};
 
@@ -68,6 +69,21 @@ pub(crate) fn label(mode: PadMode, control: TouchControl) -> Option<Glyph> {
         TouchControl::Dash => Some(Glyph::Shift),
         TouchControl::Dpad | TouchControl::Custom(_) | TouchControl::GameArea => None,
     }
+}
+
+/// The glyph a button of the player's own layout prints instead of `text`: the standard pad's,
+/// while `text` is the default label of `target`. A label somebody wrote is printed as written.
+pub(crate) fn custom_glyph(target: ControlTarget, text: &str) -> Option<Glyph> {
+    let glyph = match target {
+        ControlTarget::Confirm => Glyph::Z,
+        ControlTarget::Cancel => Glyph::X,
+        ControlTarget::Sub => Glyph::C,
+        ControlTarget::Dash => Glyph::Shift,
+        // The standard pad's fourth button.
+        ControlTarget::Pad(4) => Glyph::Y,
+        _ => return None,
+    };
+    (text == target.short_label()).then_some(glyph)
 }
 
 /// `v` rounded to a whole pixel; screen coordinates fit an `i32` many times over.
@@ -784,9 +800,14 @@ pub(crate) fn draw_button(canvas: &mut Canvas, circle: Circle, glyph: Option<Gly
         (circle.radius, IDLE_LABEL)
     };
     if let Some(glyph) = glyph {
-        let width = (radius * 0.12).max(1.5);
-        canvas.glyph((circle.x, circle.y), glyph, radius * 0.9, width, ink);
+        draw_glyph(canvas, (circle.x, circle.y), radius, glyph, ink);
     }
+}
+
+/// Prints `glyph` on a button of `radius` around `middle`.
+fn draw_glyph(canvas: &mut Canvas, middle: (f64, f64), radius: f64, glyph: Glyph, ink: [u8; 4]) {
+    let width = (radius * 0.12).max(1.5);
+    canvas.glyph(middle, glyph, radius * 0.9, width, ink);
 }
 
 /// The distance from `point` to the segment from `from` to `to`.

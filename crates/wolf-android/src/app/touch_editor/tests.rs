@@ -811,3 +811,64 @@ fn the_snap_toggle_shows_in_the_chrome() {
     editor.event(EditorEvent::Snap);
     assert!(!editor.chrome().snap && editor.chrome().grid_px.is_none());
 }
+
+/// What the pad draws for `options` and `mode`, the standard one or with `layout`.
+fn pad_picture(screen: (u32, u32), mode: PadMode, layout: Option<OrientationLayout>) -> Vec<u32> {
+    let mut tracker = crate::input::TouchTracker::new(screen.0, screen.1);
+    tracker.set_mode(mode);
+    tracker.set_custom_layout(layout);
+    let mut pixels = vec![0x0020_4060; (screen.0 * screen.1) as usize];
+    crate::hud::draw_hud(&mut pixels, screen.0, screen.1, &tracker);
+    pixels
+}
+
+/// How far the farthest channel of any pixel of `a` is from `b`'s.
+fn farthest(a: &[u32], b: &[u32]) -> u8 {
+    a.iter()
+        .zip(b)
+        .flat_map(|(a, b)| std::iter::zip(a.to_le_bytes(), b.to_le_bytes()))
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn the_starting_layout_looks_like_the_standard_pad() {
+    for mode in [
+        PadMode::Classic,
+        PadMode::Two,
+        PadMode::Three,
+        PadMode::Four,
+    ] {
+        for screen in [LANDSCAPE, PORTRAIT] {
+            let layout = baseline_layout(&PadOptions::default(), mode, screen);
+            let standard = pad_picture(screen, mode, None);
+            let custom = pad_picture(screen, mode, Some(layout));
+            // The layout keeps its offsets as `f32`, which rounds an edge pixel by one level.
+            assert!(farthest(&standard, &custom) <= 1, "{mode:?} {screen:?}");
+        }
+    }
+}
+
+#[test]
+fn the_fourth_button_of_the_starting_layout_is_pad_button_four() {
+    let editor = TouchEditor::new(EditorSetup {
+        mode: PadMode::Four,
+        ..setup(None)
+    });
+    let button = editor.pad();
+    let targets: Vec<_> = button
+        .items()
+        .iter()
+        .filter_map(|item| item.button().map(|(target, _)| target))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            ControlTarget::Confirm,
+            ControlTarget::Cancel,
+            ControlTarget::Sub,
+            ControlTarget::Pad(4)
+        ]
+    );
+}

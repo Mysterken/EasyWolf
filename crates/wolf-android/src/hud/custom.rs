@@ -1,13 +1,14 @@
 //! The player's own touch layout drawn in the glass of the standard pad: the D-pad in the
-//! player's style, and buttons as circles or pills with their own label, lit while held or
-//! latched. Everything is a shade of gray with an alpha, as the GPU's mask needs, so a lit control
+//! player's style, and buttons as circles or pills with the standard pad's glyph or their own
+//! label ([`super::custom_glyph`]), lit while held or latched. Everything is a shade of gray with an alpha, as the GPU's mask needs, so a lit control
 //! is told by its fill, its halo and a ring around it, not by a hue.
 
 use wolf_host::DpadStyle;
 
 use super::{
-    Canvas, DpadView, HALO, HELD_FILL, HELD_GLOW, HELD_LABEL, HELD_RIM, IDLE_FILL, IDLE_INNER_FILL,
-    IDLE_LABEL, IDLE_RIM, IDLE_SPECULAR, PRESS_DEPTH, draw_button, draw_dpad_at, px,
+    Canvas, DpadView, Glyph, HALO, HELD_FILL, HELD_GLOW, HELD_LABEL, HELD_RIM, IDLE_FILL,
+    IDLE_INNER_FILL, IDLE_LABEL, IDLE_RIM, IDLE_SPECULAR, PRESS_DEPTH, custom_glyph, draw_button,
+    draw_dpad_at, draw_glyph, px,
 };
 use crate::input::{Circle, PadItem, PadItemKind};
 
@@ -47,38 +48,48 @@ pub(crate) fn draw_item(canvas: &mut Canvas, view: &ItemView, style: DpadStyle) 
     let item = &view.item;
     match &item.kind {
         PadItemKind::Dpad => draw_dpad_at(canvas, &item.circle, style, &view.dpad),
-        PadItemKind::Button { label, .. } if item.half_width > item.circle.radius => {
-            draw_pill(canvas, item, label, view.active);
-        }
-        PadItemKind::Button { label, .. } => {
-            draw_round(canvas, item.circle, label, view.active);
+        PadItemKind::Button { target, label, .. } => {
+            let glyph = custom_glyph(*target, label);
+            if item.half_width > item.circle.radius {
+                draw_pill(canvas, item, glyph, label, view.active);
+            } else {
+                draw_round(canvas, item.circle, glyph, label, view.active);
+            }
         }
     }
 }
 
-/// A round button: the standard button with a label for its glyph.
-fn draw_round(canvas: &mut Canvas, circle: Circle, label: &str, active: bool) {
-    draw_button(canvas, circle, None, active);
+/// A round button: the standard button with its glyph, or a label in its place.
+fn draw_round(
+    canvas: &mut Canvas,
+    circle: Circle,
+    glyph: Option<Glyph>,
+    label: &str,
+    active: bool,
+) {
+    draw_button(canvas, circle, glyph, active);
     let ink = if active { HELD_LABEL } else { IDLE_LABEL };
     let radius = if active {
         circle.radius * PRESS_DEPTH
     } else {
         circle.radius
     };
-    canvas.label(
-        label,
-        (circle.x, circle.y),
-        (radius * 2.0, radius * 2.0),
-        ink,
-    );
+    if glyph.is_none() {
+        canvas.label(
+            label,
+            (circle.x, circle.y),
+            (radius * 2.0, radius * 2.0),
+            ink,
+        );
+    }
     if active {
         let width = (circle.radius * 0.05).max(2.0);
         canvas.ring(circle.x, circle.y, circle.radius * RING_AT, width, HELD_RIM);
     }
 }
 
-/// A pill: a wide capsule with a label, lit like a round button.
-fn draw_pill(canvas: &mut Canvas, item: &PadItem, label: &str, active: bool) {
+/// A pill: a wide capsule with a glyph or a label, lit like a round button.
+fn draw_pill(canvas: &mut Canvas, item: &PadItem, glyph: Option<Glyph>, label: &str, active: bool) {
     let Circle { x, y, radius } = item.circle;
     let half = item.half_width;
     let rect = |grow: f64| {
@@ -111,7 +122,12 @@ fn draw_pill(canvas: &mut Canvas, item: &PadItem, label: &str, active: bool) {
         canvas.capsule(rect(-thin), [0, 0, 0, 0], Some(IDLE_SPECULAR));
         IDLE_LABEL
     };
-    canvas.label(label, (x, y), (half * 2.0, radius * 2.0), ink);
+    if let Some(glyph) = glyph {
+        let radius = if active { radius * PRESS_DEPTH } else { radius };
+        draw_glyph(canvas, (x, y), radius, glyph, ink);
+    } else {
+        canvas.label(label, (x, y), (half * 2.0, radius * 2.0), ink);
+    }
 }
 
 impl Canvas<'_> {
