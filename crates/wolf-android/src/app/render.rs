@@ -125,9 +125,11 @@ impl MobileApp {
         let (width, height) = self.screen;
         let detailed = settings.hud_mode == HudMode::Detailed;
         let ui_scale = settings.ui_scale;
-        self.host.set_pacing(Some(self.pacing.hud()));
-        self.host.set_audio_telemetry(self.audio.telemetry());
-        let stats = self.host.overlay_stats(detailed);
+        let stats = self.figures.frame(settings.hud_mode, || {
+            self.host.set_pacing(Some(self.pacing.hud()));
+            self.host.set_audio_telemetry(self.audio.telemetry());
+            self.host.overlay_stats(detailed)
+        });
         let composing = Instant::now();
         let layer = match &mut self.editor {
             Some(editor) => editor.compose(self.screen, ui_scale),

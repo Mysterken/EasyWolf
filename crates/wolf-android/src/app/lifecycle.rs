@@ -290,6 +290,7 @@ impl MobileApp {
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
         self.pacing = PacingStats::new(PACING_FRAMES);
+        self.figures = Default::default();
         self.has_stepped = false;
         self.last_render = None;
         self.mode = Mode::Game;
@@ -500,6 +501,7 @@ impl MobileApp {
         // The gap while the app was away is not a frame interval.
         self.last_render = None;
         self.pacing = PacingStats::new(PACING_FRAMES);
+        self.figures = Default::default();
         Ok(())
     }
 }

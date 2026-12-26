@@ -67,6 +67,7 @@ use wolf_render::HudKey;
 
 mod controls;
 mod editor_run;
+mod figures;
 mod jobs;
 mod launcher;
 mod lifecycle;
@@ -285,6 +286,8 @@ pub struct MobileApp {
     /// The frames the game ran and presented lately: the pacing line of the developer HUD
     /// (the present interval's p95, the late ticks and the wake-ups that caught up).
     pacing: PacingStats,
+    /// The figures of the performance display, held between their measurements.
+    figures: figures::Figures,
     /// The scheduler's performance hint session for this thread (Android 13 and later): every
     /// game frame reports its work against the 60 Hz frame.
     adpf: crate::adpf::Adpf,
@@ -419,6 +422,7 @@ impl MobileApp {
             panel_fingers: HashMap::new(),
             epoch,
             pacing: PacingStats::new(PACING_FRAMES),
+            figures: figures::Figures::default(),
             adpf: crate::adpf::Adpf::open(wolf_host::perf_hint::frame_target(GAME_FRAME_RATE)),
             ui_font: None,
             touch_positions: HashMap::new(),
