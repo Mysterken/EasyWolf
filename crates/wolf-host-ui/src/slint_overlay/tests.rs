@@ -259,13 +259,19 @@ fn frame(overlay: &mut SlintOverlay) -> Vec<u32> {
     frame
 }
 
-/// Lets the animations that run finish: the clock moves by wall time off the web.
+/// Lets the animations that run finish, and the whole redraw that follows them
+/// ([`SlintOverlay::settles_at`]): the clock moves by wall time off the web, so how many steps
+/// that takes depends on the machine.
 fn settle(overlay: &mut SlintOverlay) {
-    for _ in 0..6 {
+    for step in 0..100 {
+        if step >= 6 && !overlay.is_animating() && overlay.settles_at().is_none() {
+            return;
+        }
         std::thread::sleep(Duration::from_millis(60));
         overlay.advance(Duration::from_millis(60));
         overlay.refresh();
     }
+    panic!("the modal never came to rest");
 }
 
 #[test]
@@ -287,10 +293,12 @@ fn a_tab_and_a_choice_change_in_the_frame_they_are_drawn_in() {
     // The bar's highlight is placed by the tab once it has changed: one more frame, in which it
     // jumps (no glide), and then nothing.
     overlay.refresh();
-    assert!(!overlay.is_animating());
-    std::thread::sleep(Duration::from_millis(150));
-    overlay.advance(Duration::from_millis(150));
-    assert!(!overlay.refresh(), "a further frame would still be moving");
+    assert!(
+        !overlay.is_animating(),
+        "a further frame would still be moving"
+    );
+    settle(&mut overlay);
+    assert!(!overlay.refresh(), "with nothing left to draw");
 }
 
 #[test]

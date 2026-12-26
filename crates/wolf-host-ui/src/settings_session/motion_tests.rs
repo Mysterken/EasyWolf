@@ -127,6 +127,9 @@ fn a_scrolled_page_is_drawn_where_it_moved_and_nowhere_else() {
         #[allow(clippy::cast_possible_wrap)]
         let (x, y) = ((PHONE.0 - 150) as i32, (PHONE.1 / 2) as i32);
         for step in 0..8 {
+            // The whole redraw that follows a still moment would count as this step's on a slow
+            // machine.
+            slide_to_rest(&mut session);
             session.scroll(x, y, 0.0, -23.0, PHONE.0, PHONE.1);
             let before = session.layer().revision();
             frame(&mut session);
