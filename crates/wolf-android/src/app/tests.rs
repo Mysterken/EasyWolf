@@ -4795,7 +4795,7 @@ fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     rig.write_save("System.sav", b"sys");
     rig.open_saves();
     let summary = rig.scene().saves_view().summary.clone();
-    assert!(summary.starts_with("2 saves, newest 20"), "{summary}");
+    assert!(summary.starts_with("1 save, newest 20"), "{summary}");
 }
 
 #[test]

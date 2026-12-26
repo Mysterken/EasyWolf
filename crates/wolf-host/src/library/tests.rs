@@ -864,7 +864,7 @@ fn exported_saves_wiped_and_imported_back_are_read_by_the_started_game() {
     assert!(strings.write_file("Save/SaveData01.sav", b"slot one"));
     assert!(strings.write_file("Save/System.sav", b"system"));
     drop(session);
-    assert_eq!(store.summary(&game.slug).files, 2);
+    assert_eq!(store.summary(&game.slug).files, 1);
 
     // Export through the save-to dialog.
     let exported = temp.0.join("exported.zip");

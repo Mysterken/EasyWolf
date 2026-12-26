@@ -198,7 +198,7 @@ impl SavesExportJob {
     ) -> Self {
         Self(Task::spawn(name, move |shared| {
             // Nothing to write is told before the document is touched.
-            if store.summary(&details.slug).files == 0 {
+            if !store.has_save_files(&details.slug) {
                 return Err(SaveError::NothingToExport);
             }
             let file = picker
@@ -550,6 +550,21 @@ mod tests {
         );
         assert_eq!(wait!(job), Err(SaveError::NothingToExport));
         assert!(!out.exists());
+
+        // The system file is no save of the player's, yet it is exported.
+        empty.write("Saves/game/Save/System.sav", b"system");
+        let picker = FakePicker {
+            output: std::sync::Mutex::new(Some(out.clone())),
+            ..FakePicker::default()
+        };
+        let mut job = SavesExportJob::start(
+            Arc::new(picker),
+            Picked::parse("file\tmade\tx.zip").unwrap(),
+            empty.store(),
+            details(),
+            "x.zip".into(),
+        );
+        assert_eq!(wait!(job).unwrap().files, 1);
     }
 
     #[cfg(target_os = "linux")]

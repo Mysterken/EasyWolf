@@ -434,7 +434,7 @@ impl MobileApp {
             self.say("Exporting saves is not possible here.");
             return;
         };
-        if store.summary(&game.slug).files == 0 {
+        if !store.has_save_files(&game.slug) {
             self.say(SaveError::NothingToExport.to_string());
             return;
         }

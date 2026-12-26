@@ -871,6 +871,19 @@ fn the_summary_counts_sav_files_and_names_the_newest() {
     );
 }
 
+#[test]
+fn the_system_file_is_not_counted_as_a_save_but_is_exported() {
+    let temp = TempDir::new();
+    let store = temp.store();
+    temp.write("Saves/game/Save/SYSTEM.Sav", b"system");
+    assert_eq!(store.summary("game"), SaveSummary::default());
+    temp.write("Saves/game/Save/SaveData01.sav", b"1");
+    assert_eq!(store.summary("game").files, 1);
+    fs::remove_file(temp.0.join("Saves/game/Save/SaveData01.sav")).unwrap();
+    assert!(store.has_save_files("game"));
+    assert!(!store.has_save_files("other"));
+}
+
 // ----- a Windows save folder -----
 
 #[test]

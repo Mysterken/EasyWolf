@@ -61,6 +61,9 @@ const SAVE_FOLDER: &str = "Save";
 /// The extension of a save file.
 const SAVE_EXTENSION: &str = "sav";
 
+/// The file of what the game keeps across saves, in any letter case.
+const SYSTEM_FILE: &str = "System.sav";
+
 /// How much of the marker is read.
 const MARKER_READ_LIMIT: u64 = 8 * 1024;
 
@@ -246,7 +249,7 @@ impl SaveMarker {
 /// What a game's save folder holds, for the Saves screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SaveSummary {
-    /// How many `.sav` files.
+    /// How many saves ([`folder_summary`]).
     pub files: usize,
     /// The modification time of the newest, in Unix seconds.
     pub newest: Option<i64>,
@@ -268,6 +271,21 @@ impl SaveSummary {
             None => count,
         }
     }
+}
+
+/// The saves below `dir` and when the newest was made; a folder that is missing has none, and
+/// none is made. A save is a `.sav` file, except `System.sav`, which the game writes without
+/// the player saving.
+pub fn folder_summary(dir: &Path) -> SaveSummary {
+    let mut summary = SaveSummary::default();
+    for file in walk(dir).unwrap_or_default() {
+        let name = file.relative.rsplit('/').next().unwrap_or_default();
+        if is_save_file(name) && !name.eq_ignore_ascii_case(SYSTEM_FILE) {
+            summary.files += 1;
+            summary.newest = summary.newest.max(Some(file.modified));
+        }
+    }
+    summary
 }
 
 // ----- walking folders -----
@@ -807,18 +825,20 @@ impl SaveStore {
         is_plain_file_name(slug).then(|| self.backup_root.join(slug))
     }
 
-    /// How many saves game `slug` has and when the newest was made.
+    /// How many saves game `slug` has and when the newest was made ([`folder_summary`]).
     pub fn summary(&self, slug: &str) -> SaveSummary {
-        let Some(dir) = self.save_dir(slug) else {
-            return SaveSummary::default();
-        };
-        let found = walk(&dir).unwrap_or_default();
-        let mut summary = SaveSummary::default();
-        for file in found.iter().filter(|file| is_save_file(&file.relative)) {
-            summary.files += 1;
-            summary.newest = summary.newest.max(Some(file.modified));
-        }
-        summary
+        self.save_dir(slug)
+            .map_or_else(SaveSummary::default, |dir| folder_summary(&dir))
+    }
+
+    /// Whether game `slug` has a `.sav` file to export, `System.sav` included.
+    pub fn has_save_files(&self, slug: &str) -> bool {
+        self.save_dir(slug).is_some_and(|dir| {
+            walk(&dir)
+                .unwrap_or_default()
+                .iter()
+                .any(|file| is_save_file(&file.relative))
+        })
     }
 
     /// Whether an import of game `slug` can be undone.
