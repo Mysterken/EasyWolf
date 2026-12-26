@@ -2097,6 +2097,66 @@ fn the_smoothness_settings_reach_the_host_at_the_start_and_after_an_edit() {
     assert_eq!(host.camera_smoothing, CameraSmoothing::Subtle);
 }
 
+/// A copy of the layer kept from the rectangles it reports, as the GPU texture is.
+fn follow(layer: &wolf_host::overlay_layer::OverlayLayer, copy: &mut Vec<Color>, seen: &mut u64) {
+    use wolf_host::overlay_layer::LayerUpload;
+    match layer.upload_since((*seen != 0).then_some(*seen)) {
+        LayerUpload::Current => {}
+        LayerUpload::Changed(rects) => {
+            let stride = layer.size().0 as usize;
+            for rect in rects {
+                for (row, pixels) in (rect.y..).zip(layer.rows(*rect)) {
+                    let start = row as usize * stride + rect.x as usize;
+                    copy[start..start + pixels.len()].copy_from_slice(pixels);
+                }
+            }
+        }
+        LayerUpload::Whole => layer.pixels().clone_into(copy),
+    }
+    *seen = layer.revision();
+}
+
+#[test]
+fn a_pill_brought_up_to_date_in_place_is_the_pill_drawn_anew() {
+    let modes = [HudMode::Minimal, HudMode::Standard, HudMode::Detailed];
+    let corners = [
+        HudCorner::TopLeft,
+        HudCorner::TopRight,
+        HudCorner::BottomLeft,
+        HudCorner::BottomRight,
+    ];
+    for (w, h) in [(960, 540), (1080, 2400)] {
+        let mut session = SettingsSession::new(PlayerSettings::default());
+        let (mut copy, mut seen, mut in_place) = (Vec::new(), 0, 0);
+        let mut round = 0_u16;
+        for mode in modes {
+            for corner in corners {
+                session.settings.hud_mode = mode;
+                session.settings.hud_corner = corner;
+                for _ in 0..3 {
+                    round += 1;
+                    let stats = HudStats {
+                        fps: f32::from(61 - round % 40),
+                        frame_time_ms: f32::from(round % 23),
+                        tick_time_us: u64::from(round) * 37,
+                        heap_bytes: (round % 4 != 0).then(|| usize::from(round) << 20),
+                        ..HudStats::default()
+                    };
+                    let layer = session.compose(w, h, &stats);
+                    in_place += usize::from(layer.dirty() != layer.drawn());
+                    follow(layer, &mut copy, &mut seen);
+                    let mut fresh = SettingsSession::new(session.settings.clone());
+                    let whole = fresh.compose(w, h, &stats).pixels();
+                    let case = format!("{w}x{h} {mode:?} {corner:?} round {round}");
+                    assert!(session.layer.pixels() == whole, "{case}");
+                    assert!(copy == whole, "{case}: the copy missed a change");
+                }
+            }
+        }
+        assert!(in_place > 0, "nothing was brought up to date in place");
+    }
+}
+
 #[test]
 fn a_pill_wider_than_the_window_does_not_spill_into_the_next_row() {
     // A narrow portrait screen: the detailed pill is as wide as the window and starts past its

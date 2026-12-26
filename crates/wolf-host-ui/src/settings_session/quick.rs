@@ -4,7 +4,7 @@
 use wolf_core::{InputSnapshot, QuickKey};
 use wolf_host::engine::EngineHost;
 
-use super::SettingsSession;
+use super::{HudBounds, SettingsSession};
 use crate::quick_bar::{QuickBar, QuickBarLayout, QuickBarStamp, QuickButton, QuickHit};
 use crate::slint_overlay::scale_for;
 
@@ -159,4 +159,18 @@ impl SettingsSession {
             });
         self.quick_bar_drawn = alone.filter(|_| self.layer.size() == (width, height));
     }
+}
+
+/// Whether the quick bar, when there is one, has no pixel in common with `rect`.
+pub(super) fn misses(bar: Option<&(QuickBarLayout, QuickBarStamp)>, rect: HudBounds) -> bool {
+    let apart = |from: i32, extent: u32, other: i32| {
+        i64::from(from) + i64::from(extent) <= i64::from(other)
+    };
+    bar.is_none_or(|(layout, _)| {
+        let bar = layout.bounds;
+        apart(rect.x, rect.width, bar.x)
+            || apart(bar.x, bar.width, rect.x)
+            || apart(rect.y, rect.height, bar.y)
+            || apart(bar.y, bar.height, rect.y)
+    })
 }

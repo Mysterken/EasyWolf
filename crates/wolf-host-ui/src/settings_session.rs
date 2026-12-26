@@ -1429,11 +1429,18 @@ impl SettingsSession {
         hud.refresh();
         let bounds = hud.bounds();
         let bar_now = bar.map(|&(_, stamp)| (stamp, false));
-        if hud.has_fresh_frame()
-            || self.hud_drawn != Some(bounds)
-            || self.layer.size() != (width, height)
-            || self.quick_bar_drawn != bar_now
-        {
+        let held = self.hud_drawn == Some(bounds)
+            && self.layer.size() == (width, height)
+            && self.quick_bar_drawn == bar_now;
+        // In place rectangle by rectangle, unless the quick bar is blended over the pill.
+        let in_place = held && !hud.is_panel() && quick::misses(bar, bounds);
+        if in_place && hud.has_fresh_frame() {
+            let damage = hud.damage_in_window();
+            self.layer
+                .update_regions_within(width, height, &damage, |pixels| {
+                    hud.copy_damage_to_layer(pixels, width);
+                });
+        } else if !in_place && (hud.has_fresh_frame() || !held) {
             let regions: Vec<HudBounds> = std::iter::once(bounds)
                 .chain(bar.map(|(layout, _)| layout.bounds))
                 .collect();

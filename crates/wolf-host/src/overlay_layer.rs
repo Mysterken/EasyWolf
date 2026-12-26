@@ -187,17 +187,38 @@ impl OverlayLayer {
         region: HudBounds,
         draw: impl FnOnce(&mut [Color]),
     ) {
-        let rect = LayerRect::clip(region, width, height);
-        let held = (width, height) == (self.width, self.height)
-            && self.pixels.len() == (width as usize).saturating_mul(height as usize)
-            && rect.is_some_and(|rect| self.drawn.iter().any(|drawn| drawn.contains(rect)));
-        let Some(rect) = rect.filter(|_| held) else {
-            self.update_slice(width, height, &[region], draw);
+        self.update_regions_within(width, height, &[region], draw);
+    }
+
+    /// Like [`Self::update_slice_within`], for several rectangles at once (the figures of the
+    /// performance display). With none, nothing changes and nothing is reported.
+    pub fn update_regions_within(
+        &mut self,
+        width: u32,
+        height: u32,
+        regions: &[HudBounds],
+        draw: impl FnOnce(&mut [Color]),
+    ) {
+        if regions.is_empty() {
             return;
-        };
-        self.clear(rect);
+        }
+        let sized = (width, height) == (self.width, self.height)
+            && self.pixels.len() == (width as usize).saturating_mul(height as usize);
+        let mut rects = Vec::with_capacity(regions.len());
+        for region in regions {
+            let Some(rect) = LayerRect::clip(*region, width, height)
+                .filter(|rect| sized && self.drawn.iter().any(|drawn| drawn.contains(*rect)))
+            else {
+                self.update_slice(width, height, regions, draw);
+                return;
+            };
+            push_uncovered(&mut rects, rect);
+        }
+        for rect in &rects {
+            self.clear(*rect);
+        }
         draw(&mut self.pixels);
-        self.dirty = vec![rect];
+        self.dirty = rects;
         self.stamp();
     }
 

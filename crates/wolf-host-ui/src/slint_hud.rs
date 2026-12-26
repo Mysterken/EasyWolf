@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
+use slint::platform::software_renderer::{
+    LineBufferProvider, MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
 use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
 use slint::{
     ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize, Rgba8Pixel,
@@ -118,6 +120,9 @@ pub struct SlintHud {
     scale: f32,
     /// A frame is out there that the layer has not taken yet.
     fresh: bool,
+    /// The rectangles of the buffer redrawn since the layer last took it, in the HUD's own
+    /// pixels. Only the pill reports them: the panel is always copied whole.
+    damage: Vec<HudBounds>,
     /// The panel is the window (otherwise the pill is).
     panel: bool,
     /// The card has little room across.
@@ -227,6 +232,7 @@ impl SlintHud {
             origin: (0, 0),
             scale: 1.0,
             fresh: false,
+            damage: Vec::new(),
             panel: false,
             narrow: false,
             headline: String::new(),
@@ -344,6 +350,10 @@ impl SlintHud {
             HudCorner::BottomRight => (far(window.0, size.0), far(window.1, size.1)),
         };
         self.origin = (origin.0.unwrap_or(0), origin.1.unwrap_or(0));
+        if self.panel {
+            // The pill is redrawn part by part over what the buffer holds: start it empty.
+            self.buffer.clear();
+        }
         self.panel = false;
         self.resize(size, scale);
         let fps = if stats.fps.is_finite() {
@@ -380,11 +390,13 @@ impl SlintHud {
             self.detail = detail;
             self.fresh = true;
         }
-        if (self.ui.get_fps() - fps).abs() > f32::EPSILON {
+        let target_fps = effective_target_fps(stats.target_fps);
+        // The rate only tints the headline, so it is passed on when the tint changes: a property
+        // that moves by a fraction would draw the same pixels again.
+        if fps_tint(self.ui.get_fps(), target_fps) != fps_tint(fps, target_fps) {
             self.ui.set_fps(fps);
             self.fresh = true;
         }
-        let target_fps = effective_target_fps(stats.target_fps);
         if (self.ui.get_target_fps() - target_fps).abs() > f32::EPSILON {
             self.ui.set_target_fps(target_fps);
             self.fresh = true;
@@ -520,6 +532,7 @@ impl SlintHud {
             self.rows_changed();
         }
         let count = (size.0 as usize).saturating_mul(size.1 as usize);
+        self.damage.clear();
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
         // The scale first: the size is turned into logical pixels with the scale the window has.
@@ -554,18 +567,34 @@ impl SlintHud {
         std::mem::take(&mut *self.events.borrow_mut())
     }
 
-    /// Draws the HUD if anything changed and returns whether it did.
+    /// Draws the HUD if anything changed and returns whether it did. The pill keeps its buffer
+    /// and redraws only the rectangles that changed; the panel is drawn again in full.
     pub fn refresh(&mut self) -> bool {
         if self.buffer.is_empty() {
             return false;
         }
         update_timers_and_animations();
         let stride = self.size.0 as usize;
+        let panel = self.panel;
         let buffer = &mut self.buffer;
+        let damage = &mut self.damage;
         let drew = self.window.draw_if_needed(|renderer| {
-            // A new buffer is drawn over what it holds, and the HUD is translucent.
-            buffer.fill(PremultipliedRgbaColor::default());
-            renderer.render(buffer, stride);
+            if panel {
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+                // A new buffer is drawn over what it holds, and the HUD is translucent.
+                buffer.fill(PremultipliedRgbaColor::default());
+                renderer.render(buffer, stride);
+            } else {
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+                // Line by line, each span is emptied before it is drawn.
+                let region = renderer.render_by_line(Lines { buffer, stride });
+                damage.extend(region.iter().map(|(at, size)| HudBounds {
+                    x: at.x,
+                    y: at.y,
+                    width: size.width,
+                    height: size.height,
+                }));
+            }
         });
         self.fresh |= drew;
         drew
@@ -602,26 +631,103 @@ impl SlintHud {
     /// [`wolf_host::overlay_layer`]), so each pixel is copied as it is.
     pub fn copy_to_layer(&mut self, pixels: &mut [Color], layer_width: u32) {
         self.fresh = false;
-        let (width, height) = (self.size.0 as usize, self.size.1 as usize);
+        self.damage.clear();
+        let whole = HudBounds {
+            x: 0,
+            y: 0,
+            width: self.size.0,
+            height: self.size.1,
+        };
+        self.copy_rect(pixels, layer_width, whole);
+    }
+
+    /// The window rectangles of the pill that were redrawn since the layer last took a frame.
+    pub(crate) fn damage_in_window(&self) -> Vec<HudBounds> {
+        self.damage
+            .iter()
+            .map(|rect| HudBounds {
+                x: self.origin.0 + rect.x,
+                y: self.origin.1 + rect.y,
+                ..*rect
+            })
+            .collect()
+    }
+
+    /// Like [`Self::copy_to_layer`], for the redrawn rectangles alone, over a layer that holds
+    /// the rest of the frame already.
+    pub(crate) fn copy_damage_to_layer(&mut self, pixels: &mut [Color], layer_width: u32) {
+        self.fresh = false;
+        let mut damage = std::mem::take(&mut self.damage);
+        for rect in damage.drain(..) {
+            self.copy_rect(pixels, layer_width, rect);
+        }
+        self.damage = damage;
+    }
+
+    /// Copies `rect` of the frame (in the HUD's own pixels) into the layer, leaving out what
+    /// falls past the right or bottom edge of the layer.
+    fn copy_rect(&self, pixels: &mut [Color], layer_width: u32, rect: HudBounds) {
+        let (stride, layer_width) = (self.size.0 as usize, layer_width as usize);
         let (x, y) = (
             usize::try_from(self.origin.0).unwrap_or(0),
             usize::try_from(self.origin.1).unwrap_or(0),
         );
-        if width == 0 {
+        let left = usize::try_from(rect.x).unwrap_or(0);
+        let top = usize::try_from(rect.y).unwrap_or(0);
+        let right = (left + rect.width as usize)
+            .min(stride)
+            .min(layer_width.saturating_sub(x));
+        let bottom = (top + rect.height as usize).min(self.size.1 as usize);
+        if left >= right {
             return;
         }
-        // A pill as wide as a narrow window starts past its left edge by the margin: what would
-        // fall past the right edge is left out, not written into the next row.
-        let shown = width.min((layer_width as usize).saturating_sub(x));
-        for (row, source) in self.buffer.chunks_exact(width).take(height).enumerate() {
-            let start = (y + row) * layer_width as usize + x;
-            let Some(target) = pixels.get_mut(start..start + shown) else {
+        for row in top..bottom {
+            let start = (y + row) * layer_width + x;
+            let (Some(source), Some(target)) = (
+                self.buffer.get(row * stride + left..row * stride + right),
+                pixels.get_mut(start + left..start + right),
+            ) else {
                 break;
             };
             for (target, pixel) in target.iter_mut().zip(source) {
                 *target = Color::rgba(pixel.red, pixel.green, pixel.blue, pixel.alpha);
             }
         }
+    }
+}
+
+/// The pill's buffer as Slint's line renderer asks for it.
+struct Lines<'a> {
+    buffer: &'a mut [PremultipliedRgbaColor],
+    stride: usize,
+}
+
+impl LineBufferProvider for Lines<'_> {
+    type TargetPixel = PremultipliedRgbaColor;
+
+    fn process_line(
+        &mut self,
+        line: usize,
+        range: std::ops::Range<usize>,
+        render: impl FnOnce(&mut [PremultipliedRgbaColor]),
+    ) {
+        let start = line * self.stride;
+        if let Some(span) = self.buffer.get_mut(start + range.start..start + range.end) {
+            render(span);
+        }
+    }
+}
+
+/// Which of its three colours `HudColors.fps-color` (`ui/hud/perf_pill.slint`) gives `fps`
+/// against the rate the game runs at.
+fn fps_tint(fps: f32, target_fps: f32) -> u8 {
+    let target = if target_fps > 0.0 { target_fps } else { 60.0 };
+    if fps >= target * 0.96 {
+        0
+    } else if fps >= target * 0.5 {
+        1
+    } else {
+        2
     }
 }
 
@@ -1871,5 +1977,85 @@ mod tests {
         assert!(hud.narrow(), "a phone held upright has none");
         assert!(SlintHud::is_narrow(1080, 2400, 1.0));
         assert!(!SlintHud::is_narrow(1920, 1080, 1.0));
+    }
+
+    /// The figures of one round: they change in length and in tint, and columns come and go.
+    fn changing(round: usize) -> HudStats {
+        let fps = [60.0, 59.9, 57.55, 57.65, 41.0, 9.5, 120.4, 30.0, 60.0, 60.0];
+        HudStats {
+            fps: fps[round % fps.len()],
+            frame_time_ms: [16.6, 8.3, 104.25, 33.4][round % 4],
+            tick_time_us: [120, 9_900, 15_430, 1][round % 4],
+            draw_time_us: [340, 340, 12_050, 7][(round / 2) % 4],
+            heap_bytes: (round % 5 != 3).then_some([48, 1_900, 7][round % 3] << 20),
+            audio_latency_ms: (round % 7 > 1).then_some([12.3, 123.4, 9.0][round % 3]),
+            low_1_pct_fps: (round % 6 > 2).then_some([48.0, 112.9, 1.0][round % 3]),
+            target_fps: if round % 9 == 8 { 30.0 } else { 60.0 },
+        }
+    }
+
+    /// The pill's buffer as a whole redraw of a HUD that has drawn nothing before makes it: every
+    /// pixel cleared, then the window drawn in one piece.
+    fn drawn_whole(
+        window: (u32, u32),
+        ui_scale: f32,
+        mode: HudMode,
+        stats: &HudStats,
+    ) -> Vec<PremultipliedRgbaColor> {
+        let mut hud = SlintHud::new();
+        assert!(hud.show_pill(window, ui_scale, mode, HudCorner::TopLeft, stats));
+        update_timers_and_animations();
+        let stride = hud.size.0 as usize;
+        let mut pixels = vec![PremultipliedRgbaColor::default(); hud.buffer.len()];
+        assert!(hud.window.draw_if_needed(|renderer| {
+            renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            renderer.render(&mut pixels, stride);
+        }));
+        pixels
+    }
+
+    fn differences(a: &[PremultipliedRgbaColor], b: &[PremultipliedRgbaColor]) -> usize {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .filter(|(a, b)| (a.red, a.green, a.blue, a.alpha) != (b.red, b.green, b.blue, b.alpha))
+            .count()
+    }
+
+    #[test]
+    fn redrawing_the_changed_figures_gives_the_pixels_of_a_whole_redraw() {
+        let modes = [HudMode::Minimal, HudMode::Standard, HudMode::Detailed];
+        for window in [(1280, 720), (1080, 2400), (2344, 2156)] {
+            for ui_scale in [0.85, 1.0, 1.2] {
+                // One HUD for every mode, with a panel in between: what an earlier frame left in
+                // the buffer must not show.
+                let mut hud = SlintHud::new();
+                let mut partial = 0;
+                for (turn, mode) in modes.into_iter().chain(modes).enumerate() {
+                    for round in turn * 3..turn * 3 + 8 {
+                        let stats = changing(round);
+                        assert!(hud.show_pill(window, ui_scale, mode, HudCorner::TopLeft, &stats));
+                        hud.damage.clear();
+                        hud.refresh();
+                        let redrawn: u32 = hud.damage.iter().map(|r| r.width * r.height).sum();
+                        partial += u32::from(redrawn < hud.size.0 * hud.size.1);
+                        let whole = drawn_whole(window, ui_scale, mode, &stats);
+                        assert_eq!(
+                            differences(&hud.buffer, &whole),
+                            0,
+                            "{window:?} x{ui_scale} {mode:?} round {round}"
+                        );
+                    }
+                    if turn == 2 {
+                        hud.show_panel(window, ui_scale, &snapshot(HudTab::Engine), 0, 0, tools());
+                        hud.refresh();
+                    }
+                }
+                assert!(
+                    partial > 0,
+                    "{window:?} x{ui_scale}: nothing was redrawn in part"
+                );
+            }
+        }
     }
 }
