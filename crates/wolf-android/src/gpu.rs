@@ -803,9 +803,23 @@ impl HudOverlay {
     }
 }
 
+/// The smallest rectangle holding all of `rects`; `None` for none.
+fn bounding(rects: &[LayerRect]) -> Option<LayerRect> {
+    rects.iter().copied().reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        LayerRect {
+            x,
+            y,
+            width: (a.x + a.width).max(b.x + b.width) - x,
+            height: (a.y + a.height).max(b.y + b.height) - y,
+        }
+    })
+}
+
 /// The overlay layer on the GPU: the window-sized RGBA layer of [`OverlayLayer`] in a texture of
 /// its own, kept up to date by uploading only the rectangles that changed (nothing while the layer
-/// stands still), and blended over the frame and the gamepad by one quad while it draws anything.
+/// stands still), and blended over the frame and the gamepad by one quad, cut to the rectangle that
+/// holds what the layer draws.
 struct LayerOverlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -814,7 +828,8 @@ struct LayerOverlay {
     texture: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
     /// The layer revision the texture holds; `None` while it holds nothing.
     uploaded_revision: Option<u64>,
-    visible: bool,
+    /// The part of the screen the layer draws in; `None` while it shows nothing.
+    shown: Option<LayerRect>,
     scratch: Vec<u8>,
 }
 
@@ -835,7 +850,7 @@ impl LayerOverlay {
             uniforms: uniform_buffer(device, "layer uniforms", size_of::<HudUniforms>()),
             texture: None,
             uploaded_revision: None,
-            visible: false,
+            shown: None,
             scratch: Vec::new(),
         }
     }
@@ -853,10 +868,10 @@ impl LayerOverlay {
         let Some(layer) = layer.filter(|layer| {
             layer.size() == screen && screen.0 > 0 && screen.1 > 0 && !layer.drawn().is_empty()
         }) else {
-            self.visible = false;
+            self.shown = None;
             return;
         };
-        self.visible = true;
+        self.shown = bounding(layer.drawn());
         let fresh = self
             .texture
             .as_ref()
@@ -942,9 +957,11 @@ fn record_present(
         render.draw(0..QUAD_VERTICES, 0..1);
     }
     hud.record(&mut render);
-    if layer.visible
+    // The layer is clear outside this rectangle, so blending there would change nothing.
+    if let Some(cut) = layer.shown
         && let Some((_, bind_group, _)) = &layer.texture
     {
+        render.set_scissor_rect(cut.x, cut.y, cut.width, cut.height);
         render.set_pipeline(&layer.pipeline);
         render.set_bind_group(0, bind_group, &[]);
         render.draw(0..QUAD_VERTICES, 0..1);
@@ -1452,6 +1469,21 @@ mod stick_tests;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_layer_is_drawn_in_the_rectangle_holding_all_it_draws() {
+        let rect = |x, y, width, height| LayerRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(bounding(&[]), None);
+        assert_eq!(bounding(&[rect(3, 4, 5, 6)]), Some(rect(3, 4, 5, 6)));
+        // Apart, overlapping and one inside another, in any order.
+        let rects = [rect(90, 2, 10, 8), rect(1, 50, 4, 4), rect(2, 51, 1, 1)];
+        assert_eq!(bounding(&rects), Some(rect(1, 2, 99, 52)));
+    }
 
     #[test]
     fn a_game_is_locked_to_sixty_and_the_library_has_no_preference() {
