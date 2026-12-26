@@ -224,6 +224,8 @@ pub enum SlintEvent {
     GamepadPickerPick(usize),
     /// Category tab `n` of the gamepad list's key picker.
     GamepadPickerTab(usize),
+    /// A tap on the key picker's "Type or press key..." box.
+    GamepadPickerQuery,
     /// "Customize Touch Layout" of the Controls tab.
     TouchEditor,
 }

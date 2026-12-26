@@ -84,6 +84,7 @@ fn a_picker_takes_the_whole_window() {
             tabs: Vec::new(),
             tab: 0,
             query: None,
+            typing: false,
         }),
         ..Default::default()
     };
@@ -101,6 +102,7 @@ fn key_picker() -> EditorChrome {
             tabs: ["Core", "Common", "A–Z", "Pad"].map(str::to_owned).to_vec(),
             tab: 0,
             query: Some(String::new()),
+            typing: false,
         }),
         ..Default::default()
     }

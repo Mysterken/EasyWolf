@@ -13,7 +13,7 @@ use wolf_host::custom_controls::{
 };
 
 use super::{SettingsContext, SettingsSession};
-use crate::slint_overlay::{GamepadPickerView, GamepadRemapRow, SlintEvent};
+use crate::slint_overlay::{GamepadPickerView, GamepadRemapRow, PointerPhase, SlintEvent};
 
 /// What the front end sets the remapping list up with.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -38,6 +38,12 @@ pub(super) struct GamepadRemap {
     game_keys: Vec<ControlTarget>,
     /// The `+ Add Key` picker, while it is up.
     picker: Option<KeyPicker>,
+    /// The picker's box takes the on-screen keyboard. Read only while the picker is up.
+    typing: bool,
+    /// The front end types on an on-screen keyboard: only then does the box take it.
+    soft_keyboard: bool,
+    /// The box was tapped since the keyboard was last asked for.
+    keyboard_asked: bool,
 }
 
 impl GamepadRemap {
@@ -70,6 +76,9 @@ impl GamepadRemap {
             changed: false,
             game_keys,
             picker: None,
+            typing: false,
+            soft_keyboard: false,
+            keyboard_asked: false,
         }
     }
 
@@ -143,6 +152,10 @@ impl GamepadRemap {
                 true
             }
             SlintEvent::GamepadPickerPick(at) => self.pick_chip(at),
+            SlintEvent::GamepadPickerQuery => {
+                self.keyboard_asked = self.soft_keyboard;
+                self.picker_set_typing(self.soft_keyboard)
+            }
             SlintEvent::GamepadPickerTab(at) => self
                 .picker
                 .as_mut()
@@ -158,6 +171,7 @@ impl GamepadRemap {
     /// "+ Add Key": opens the picker (the wait for a controller button is given up), or closes it.
     fn toggle_picker(&mut self) {
         self.capture = None;
+        self.typing = false;
         self.picker = match self.picker {
             Some(_) => None,
             None => Some(KeyPicker::default()),
@@ -176,6 +190,7 @@ impl GamepadRemap {
                 .collect(),
             tab: picker.open_tab(games),
             query: picker.query().to_owned(),
+            typing: self.typing,
             items: picker
                 .chips(games)
                 .iter()
@@ -237,6 +252,17 @@ impl GamepadRemap {
         taken
     }
 
+    /// Sets whether the picker's box takes the keyboard. True when the picker is up.
+    pub(super) fn picker_set_typing(&mut self, typing: bool) -> bool {
+        self.typing = typing;
+        self.picker.is_some()
+    }
+
+    /// Whether the picker is up and its box takes the keyboard.
+    pub(super) fn picker_is_typing(&self) -> bool {
+        self.picker.is_some() && self.typing
+    }
+
     /// Gives the picker up. True when it was up.
     pub(super) fn picker_close(&mut self) -> bool {
         self.picker.take().is_some()
@@ -275,6 +301,7 @@ impl SettingsSession {
     /// controller as keys offers it.
     pub fn set_gamepad_remap(&mut self, setup: Option<GamepadRemapSetup>) {
         self.gamepad = setup.map(GamepadRemap::new);
+        self.set_soft_keyboard(self.soft_keyboard);
         self.push_gamepad();
     }
 
@@ -372,6 +399,55 @@ impl SettingsSession {
     /// matches.
     pub fn submit_gamepad_picker(&mut self) -> bool {
         self.edit_picker(GamepadRemap::picker_submit)
+    }
+
+    /// Says that the front end types on an on-screen keyboard: a tap on the picker's box then
+    /// asks for it.
+    pub fn set_soft_keyboard(&mut self, soft_keyboard: bool) {
+        self.soft_keyboard = soft_keyboard;
+        if let Some(remap) = &mut self.gamepad {
+            remap.soft_keyboard = soft_keyboard;
+        }
+    }
+
+    /// Whether the picker's box takes the on-screen keyboard.
+    pub fn is_typing_gamepad_query(&self) -> bool {
+        self.is_open()
+            && self
+                .gamepad
+                .as_ref()
+                .is_some_and(GamepadRemap::picker_is_typing)
+    }
+
+    /// The picker's box gives the keyboard up.
+    pub fn stop_typing_gamepad_query(&mut self) {
+        if self.is_typing_gamepad_query() {
+            self.edit_picker(|remap| remap.picker_set_typing(false));
+        }
+    }
+
+    /// Whether the picker's box was tapped since the last call: the keyboard is to be asked for,
+    /// whether or not the app believes it is up.
+    pub fn take_keyboard_request(&mut self) -> bool {
+        self.gamepad
+            .as_mut()
+            .is_some_and(|remap| std::mem::take(&mut remap.keyboard_asked))
+    }
+
+    /// The pointer or finger that pressed the modal came up at window pixel `(x, y)`: a button,
+    /// a switch or a tab is activated here. True when the open modal took it.
+    pub fn release(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let asked_before = self.take_keyboard_request();
+        let taken = self.slint_pointer(x, y, width, height, PointerPhase::Release);
+        let asked_now = self.take_keyboard_request();
+        // A tap anywhere but on the key picker's box puts the keyboard away.
+        if taken && !asked_now {
+            self.stop_typing_gamepad_query();
+        }
+        if let Some(remap) = &mut self.gamepad {
+            remap.keyboard_asked = asked_before || asked_now;
+        }
+        taken
     }
 
     /// Gives up the picker (Back or Escape). True when it was up.

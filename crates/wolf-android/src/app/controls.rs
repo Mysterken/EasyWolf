@@ -10,6 +10,7 @@ use wolf_host::custom_controls::{
 use wolf_host_ui::GamepadRemapSetup;
 
 use crate::key_capture::key_dik;
+use wolf_host::winit_keys::is_enter;
 
 use super::*;
 
@@ -109,15 +110,25 @@ impl MobileApp {
     /// edits the query, Back and Escape close the picker.
     fn gamepad_picker_key(&mut self, logical: &Key) {
         let typed = self.session.gamepad_picker_has_query();
+        let typing = self.session.is_typing_gamepad_query();
         match logical {
             Key::Named(NamedKey::BrowserBack | NamedKey::Escape) => {
                 self.session.close_gamepad_picker();
             }
-            Key::Named(NamedKey::Enter) if typed => {
-                self.session.submit_gamepad_picker();
+            key if is_enter(key) && typed => {
+                if !self.session.submit_gamepad_picker() {
+                    self.session.stop_typing_gamepad_query();
+                }
             }
+            // The keyboard's Done on an empty box.
+            key if is_enter(key) && typing => self.session.stop_typing_gamepad_query(),
             Key::Named(NamedKey::Backspace) if typed => {
                 self.session.gamepad_picker_backspace();
+            }
+            Key::Named(NamedKey::Backspace) if typing => {}
+            // The on-screen keyboard sends its characters as key presses.
+            Key::Character(text) if typing => {
+                self.session.type_in_gamepad_picker(text);
             }
             other => {
                 if let Some(dik) = key_dik(other) {
@@ -135,8 +146,8 @@ impl MobileApp {
         }
         let typed = text.replace(['\n', '\r'], "");
         self.session.type_in_gamepad_picker(&typed);
-        if typed.len() != text.len() {
-            self.session.submit_gamepad_picker();
+        if typed.len() != text.len() && !self.session.submit_gamepad_picker() {
+            self.session.stop_typing_gamepad_query();
         }
         self.settings_touched(true);
         true

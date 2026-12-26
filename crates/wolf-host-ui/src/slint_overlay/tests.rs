@@ -1828,6 +1828,7 @@ fn picker_view(items: &[&str]) -> GamepadPickerView {
         tabs: ["Game", "Core", "A–Z"].map(str::to_owned).to_vec(),
         tab: 1,
         query: String::new(),
+        typing: false,
         items: items.iter().map(|item| (*item).to_owned()).collect(),
     }
 }

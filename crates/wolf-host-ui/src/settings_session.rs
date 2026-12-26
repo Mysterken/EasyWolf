@@ -283,6 +283,8 @@ pub struct SettingsSession {
     /// The Controls tab's gamepad remapping list, when the front end set it up. Shown on a game's
     /// settings only.
     gamepad: Option<gamepad::GamepadRemap>,
+    /// The front end types on an on-screen keyboard.
+    soft_keyboard: bool,
     /// The Controls tab's "Customize Touch Layout" button: offered, and pressed.
     touch_editor: touch_editor::TouchEditorEntry,
     /// The Storage card asked for something that [`Self::take_storage_request`] has not handed
@@ -382,6 +384,7 @@ impl SettingsSession {
             export_status: String::new(),
             storage: None,
             gamepad: None,
+            soft_keyboard: false,
             touch_editor: touch_editor::TouchEditorEntry::default(),
             storage_request: None,
             hud: None,
@@ -833,12 +836,6 @@ impl SettingsSession {
         self.slint_pointer(x, y, width, height, PointerPhase::Move)
     }
 
-    /// The pointer or finger that pressed the modal came up at window pixel `(x, y)`: a button,
-    /// a switch or a tab is activated here. True when the open modal took it.
-    pub fn release(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        self.slint_pointer(x, y, width, height, PointerPhase::Release)
-    }
-
     /// The pointer or finger that pressed the modal was taken back by the system: nothing it held
     /// is activated.
     pub fn cancel(&mut self) {
@@ -1007,7 +1004,8 @@ impl SettingsSession {
                 | SlintEvent::GamepadReset
                 | SlintEvent::GamepadAddKey
                 | SlintEvent::GamepadPickerPick(_)
-                | SlintEvent::GamepadPickerTab(_) => {
+                | SlintEvent::GamepadPickerTab(_)
+                | SlintEvent::GamepadPickerQuery => {
                     if self
                         .gamepad
                         .as_mut()

@@ -140,6 +140,16 @@ fn back() -> Key {
 }
 
 #[test]
+fn a_tap_beside_the_buttons_of_the_input_box_asks_for_the_keyboard_again() {
+    let mut app = app();
+    open_input_box(&mut app, true);
+    app.keyboard_change();
+    tap_at(&mut app, (1200.0, 100.0));
+    assert_eq!(app.keyboard_change(), Some(true));
+    assert!(app.host().text_entry.is_some());
+}
+
+#[test]
 fn touches_reach_the_engine_on_the_next_tick() {
     let mut app = app();
     let confirm = app.tracker().layout().confirm;
@@ -7160,6 +7170,56 @@ mod custom_controls {
         );
         let kept = load_profile(&controls_file(&games)).expect("controls file written");
         assert_eq!(kept.gamepad, bound);
+    }
+
+    /// Taps below "+ Add Key" until the picker's box, the first thing there, takes the keyboard.
+    fn tap_query_box(app: &mut MobileApp) {
+        let (x, button) = modal_spot(app, wolf_host_ui::ModalSpot::GamepadAddKey);
+        // From under the button itself.
+        let mut y = button + 40.0;
+        while !app.session.is_typing_gamepad_query() {
+            y += 8.0;
+            assert!(y < button + 300.0, "no box under the button");
+            tap_at(app, (x, y));
+        }
+    }
+
+    #[test]
+    fn the_key_picker_of_the_settings_raises_the_keyboard_only_for_its_box() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        rig.app.start_game(0);
+        tap_gear_of(&mut rig.app);
+        rig.app.keyboard_change();
+        tap_add_key(&mut rig.app);
+        assert_eq!(rig.app.keyboard_change(), None);
+        tap_query_box(&mut rig.app);
+        assert_eq!(rig.app.keyboard_change(), Some(true));
+        // The back gesture may have hidden it unseen: another tap asks again.
+        tap_query_box(&mut rig.app);
+        let again = modal_spot(&mut rig.app, wolf_host_ui::ModalSpot::GamepadAddKey);
+        assert_eq!(rig.app.keyboard_change(), None, "nothing was tapped");
+        press_release(&mut rig.app, &Key::Character("m".into()));
+        assert!(
+            rig.app.session.gamepad_picker_has_query(),
+            "typed, not picked"
+        );
+        press_release(&mut rig.app, &Key::Named(NamedKey::Backspace));
+        press_release(
+            &mut rig.app,
+            &Key::Character(
+                "
+"
+                .into(),
+            ),
+        );
+        assert_eq!(rig.app.keyboard_change(), Some(false), "Done hides it");
+        assert!(rig.app.session.is_picking_gamepad_key());
+        tap_query_box(&mut rig.app);
+        assert_eq!(rig.app.keyboard_change(), Some(true));
+        // A tap beside the box hides it.
+        tap_at(&mut rig.app, (again.0, again.1 - 60.0));
+        assert_eq!(rig.app.keyboard_change(), Some(false));
     }
 
     #[test]

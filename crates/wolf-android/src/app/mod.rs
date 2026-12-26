@@ -276,8 +276,10 @@ pub struct MobileApp {
     pointer_at: (f64, f64),
     /// Whether the system asks for the light theme, `None` when the window cannot say.
     system_light: Option<bool>,
-    /// The soft keyboard was raised for the library's search field or a button's label.
+    /// The soft keyboard was raised for the library's search field or a field of an editor.
     launcher_ime: bool,
+    /// The open input box was tapped: the soft keyboard is asked for again.
+    entry_keyboard_asked: bool,
     /// The fingers that went down on the open diagnostic panel: it owns them until they lift.
     panel_fingers: HashMap<u64, PanelFinger>,
     /// When the app began: the monotonic clock the host's frame-rate window is measured on
@@ -347,13 +349,14 @@ impl MobileApp {
         let host = prepared(host);
         // The touch screen has always assisted taps; the defaults keep that on every target. A
         // packaged game's manifest comes later ([`Self::set_policy`]).
-        let session = SettingsSession::with_policy(
+        let mut session = SettingsSession::with_policy(
             PlayerSettings {
                 tap_assist: true,
                 ..PlayerSettings::default()
             },
             SettingsPolicy::unpackaged(TargetPlatform::Android),
         );
+        session.set_soft_keyboard(true);
         let epoch = Instant::now();
         let mut app = Self {
             title: TitleWatch::of(&host),
@@ -419,6 +422,7 @@ impl MobileApp {
             pointer_at: (0.0, 0.0),
             system_light: None,
             launcher_ime: false,
+            entry_keyboard_asked: false,
             panel_fingers: HashMap::new(),
             epoch,
             pacing: PacingStats::new(PACING_FRAMES),
@@ -528,6 +532,31 @@ impl MobileApp {
         let was_open = self.session.is_open();
         self.session.open();
         self.settings_touched(was_open);
+    }
+}
+
+impl MobileApp {
+    /// What to tell the window about the soft keyboard now, if anything. The library's search
+    /// field raises it while it has the focus. The touch editor's label, the box of a picker of
+    /// keys and the input box of a game ask for it when tapped, which is told to the window even
+    /// if the app believes it is up already.
+    pub(super) fn keyboard_change(&mut self) -> Option<bool> {
+        // Each is taken every turn: a tap is never left for later.
+        let asked = [
+            std::mem::take(&mut self.entry_keyboard_asked),
+            self.take_editor_keyboard_request(),
+            self.session.take_keyboard_request(),
+        ]
+        .contains(&true);
+        let typing = (!self.session.is_open()
+            && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input()))
+            || self.editor_wants_text()
+            || self.session.is_typing_gamepad_query();
+        if !asked && typing == self.launcher_ime {
+            return None;
+        }
+        self.launcher_ime = typing;
+        Some(typing || self.host.text_entry.is_some())
     }
 }
 
@@ -654,23 +683,17 @@ impl ApplicationHandler for MobileApp {
                 presenter.window.request_redraw();
             }
         }
+        if let Some(opened) = report.text_entry
+            && let Some(presenter) = &self.presenter
+        {
+            presenter.window.set_ime_allowed(opened);
+        }
+        if let Some(shown) = self.keyboard_change()
+            && let Some(presenter) = &self.presenter
+        {
+            presenter.window.set_ime_allowed(shown);
+        }
         if let Some(presenter) = &self.presenter {
-            if let Some(opened) = report.text_entry {
-                presenter.window.set_ime_allowed(opened);
-            }
-            // The library's search field, and the label of a button in the touch editor, raise the
-            // soft keyboard while they have the focus, and so does the Gamepad Remapping `+ Add Key`
-            // picker.
-            let typing = (!self.session.is_open()
-                && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input()))
-                || self.editor_wants_text()
-                || self.session.is_picking_gamepad_key();
-            if typing != self.launcher_ime {
-                self.launcher_ime = typing;
-                presenter
-                    .window
-                    .set_ime_allowed(typing || self.host.text_entry.is_some());
-            }
             // The modal freezes the game, so its own changes ask for the redraw.
             // A switch that is still sliding on the open modal asks for frames as well.
             let animating = self.session.is_animating();

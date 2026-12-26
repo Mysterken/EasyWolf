@@ -38,6 +38,8 @@ pub struct GamepadPickerView {
     pub tab: usize,
     /// The text typed so far.
     pub query: String,
+    /// The box takes the on-screen keyboard: a button to hide it is beside the box.
+    pub typing: bool,
     /// The chips, in order.
     pub items: Vec<String>,
 }
@@ -74,6 +76,10 @@ impl GamepadList {
         ui.on_gamepad_add_key_clicked(move || add.borrow_mut().push(SlintEvent::GamepadAddKey));
         ui.on_gamepad_picker_picked(press(SlintEvent::GamepadPickerPick));
         ui.on_gamepad_picker_tab_clicked(press(SlintEvent::GamepadPickerTab));
+        let query = Rc::clone(events);
+        ui.on_gamepad_picker_query_clicked(move || {
+            query.borrow_mut().push(SlintEvent::GamepadPickerQuery);
+        });
         let tabs = Rc::new(VecModel::default());
         ui.set_gamepad_picker_tabs(ModelRc::from(Rc::clone(&tabs)));
         let items = Rc::new(VecModel::default());
@@ -160,11 +166,13 @@ impl SlintOverlay {
                 self.ui
                     .set_gamepad_picker_tab(i32::try_from(view.tab).unwrap_or(0));
                 self.ui.set_gamepad_picker_query(view.query.as_str().into());
+                self.ui.set_gamepad_picker_typing(view.typing);
             }
             None => {
                 self.gamepad.tabs.set_vec(Vec::new());
                 self.gamepad.items.set_vec(Vec::new());
                 self.ui.set_gamepad_picker_query(SharedString::new());
+                self.ui.set_gamepad_picker_typing(false);
             }
         }
         self.ui.set_gamepad_picker_open(view.is_some());

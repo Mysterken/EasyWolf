@@ -67,6 +67,8 @@ export component ControlsTab inherits Page {
     // host feeds it the typed text and the keys) and the chips of the open tab or of the query.
     in property <bool> gamepad-picker-open;
     in property <string> gamepad-picker-query;
+    in property <bool> gamepad-picker-typing;
+    callback gamepad-picker-query-clicked();
     in property <[string]> gamepad-picker-tabs;
     in property <int> gamepad-picker-tab;
     in property <[string]> gamepad-picker-items;
@@ -314,20 +316,35 @@ export component ControlsTab inherits Page {
             padding-top: 4px;
             padding-bottom: 10px;
             spacing: 8px;
-            Rectangle {
+            HorizontalLayout {
                 height: 34px;
-                border-radius: 8px;
-                background: Pal.surface-well;
-                border-width: 1px;
-                border-color: root.gamepad-picker-query == "" ? Pal.outline : Pal.primary;
-                UserText {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    text: root.gamepad-picker-query == "" ? "Type or press key…" : root.gamepad-picker-query + "|";
-                    color: root.gamepad-picker-query == "" ? Pal.muted : Pal.text;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    overflow: elide;
+                spacing: 6px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    background: Pal.surface-well;
+                    border-width: 1px;
+                    border-color: root.gamepad-picker-query == "" && !root.gamepad-picker-typing ? Pal.outline : Pal.primary;
+                    TouchArea {
+                        clicked => {
+                            root.gamepad-picker-query-clicked();
+                        }
+                    }
+                    UserText {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: root.gamepad-picker-query == "" ? "Type or press key…" : root.gamepad-picker-query + "|";
+                        color: root.gamepad-picker-query == "" ? Pal.muted : Pal.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                // A tap on it is a tap outside the box, which puts the keyboard away.
+                if root.gamepad-picker-typing: SpotButton {
+                    text: "Hide";
+                    width: 56px;
+                    height: 34px;
                 }
             }
             if root.gamepad-picker-tabs.length > 0: HorizontalLayout {

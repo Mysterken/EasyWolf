@@ -473,13 +473,14 @@ fn the_presets_picker_takes_no_keys_and_no_query() {
 }
 
 #[test]
-fn the_picker_asks_for_the_soft_keyboard_to_type_into() {
+fn the_picker_asks_for_the_soft_keyboard_only_when_its_box_is_tapped() {
     let mut editor = editor();
     assert!(!editor.wants_text());
     editor.event(EditorEvent::Add);
-    assert!(editor.wants_text());
-    editor.event(EditorEvent::Dismiss);
-    assert!(!editor.wants_text());
+    assert!(
+        !editor.wants_text(),
+        "opening the picker raises no keyboard"
+    );
 }
 
 #[test]

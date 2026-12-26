@@ -199,6 +199,8 @@ export component SettingsModal inherits Window {
     // The "+ Add Key" picker under the list: its tabs, the open one, the query and the chips.
     in property <bool> gamepad-picker-open: false;
     in property <string> gamepad-picker-query;
+    in property <bool> gamepad-picker-typing;
+    callback gamepad-picker-query-clicked();
     in property <[string]> gamepad-picker-tabs;
     in property <int> gamepad-picker-tab: 0;
     in property <[string]> gamepad-picker-items;
@@ -474,6 +476,10 @@ export component SettingsModal inherits Window {
                     gamepad-reset-clicked => { root.gamepad-reset-clicked(); }
                     gamepad-picker-open: root.gamepad-picker-open;
                     gamepad-picker-query: root.gamepad-picker-query;
+                    gamepad-picker-typing: root.gamepad-picker-typing;
+                    gamepad-picker-query-clicked => {
+                        root.gamepad-picker-query-clicked();
+                    }
                     gamepad-picker-tabs: root.gamepad-picker-tabs;
                     gamepad-picker-tab: root.gamepad-picker-tab;
                     gamepad-picker-items: root.gamepad-picker-items;

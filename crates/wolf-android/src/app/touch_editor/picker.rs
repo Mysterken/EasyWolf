@@ -1,6 +1,7 @@
 //! The pickers of keys of the touch layout editor: "+ Add" and the inspector's "Bind". Both list
 //! the shared catalog ([`ControlTarget::catalog`]) in category tabs, narrow it by what is typed in
 //! the "Type or press key..." box, and take a physical key that is pressed while they are up.
+//! The on-screen keyboard comes up only for a tap on the box, and what it types goes there.
 //!
 //! The chips are not stored: [`TouchEditor::popup_actions`] derives them from the tab and the query
 //! each time, so what a press on chip `n` does is always what the chrome showed as chip `n`.
@@ -28,9 +29,33 @@ impl TouchEditor {
         self.has_target_picker()
     }
 
-    /// Whether the soft keyboard is wanted: the label takes text, or a picker has its box.
+    /// Whether the soft keyboard is wanted: the label takes text, or a picker's box was tapped.
     pub(in crate::app) fn wants_text(&self) -> bool {
-        self.label_editing || self.has_target_picker()
+        self.label_editing || self.typing
+    }
+
+    /// Whether the picker's box takes what the keyboard types.
+    pub(in crate::app) fn is_typing(&self) -> bool {
+        self.typing
+    }
+
+    /// A tap on the picker's box. Every one asks for the keyboard: the player may have hidden it
+    /// with the back gesture, which the app is not told of.
+    pub(super) fn start_typing(&mut self) {
+        if self.has_target_picker() {
+            self.typing = true;
+            self.keyboard_asked = true;
+        }
+    }
+
+    /// The box gives the keyboard up.
+    pub(in crate::app) fn stop_typing(&mut self) {
+        self.typing = false;
+    }
+
+    /// Whether a field was tapped since the last call.
+    pub(in crate::app) fn take_keyboard_request(&mut self) -> bool {
+        std::mem::take(&mut self.keyboard_asked)
     }
 
     /// The tabs of the picker that is up with the catalog narrowed by the query, and each tab's

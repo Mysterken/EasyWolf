@@ -125,6 +125,8 @@ pub struct EditorPopup {
     /// The "Type or press key..." box of a picker of keys and the text typed in it; `None` for a
     /// picker that has no such box.
     pub query: Option<String>,
+    /// The box takes the on-screen keyboard: a button to hide it is beside the box.
+    pub typing: bool,
 }
 
 /// Everything the chrome shows, apart from the window's size.
@@ -180,6 +182,8 @@ pub enum EditorEvent {
     Pick(usize),
     /// Category tab `n` of a picker of keys.
     Tab(usize),
+    /// A tap on the "Type or press key..." box of a picker of keys.
+    Query,
     /// The picker sheet was dismissed.
     Dismiss,
 }
@@ -246,6 +250,7 @@ impl SlintTouchEditor {
         ui.on_shape_clicked(on(EditorEvent::Shape));
         ui.on_delete_clicked(on(EditorEvent::Delete));
         ui.on_popup_dismissed(on(EditorEvent::Dismiss));
+        ui.on_popup_query_clicked(on(EditorEvent::Query));
         {
             let events = Rc::clone(&events);
             ui.on_size_step(move |delta| events.borrow_mut().push(EditorEvent::Size(delta)));
@@ -426,6 +431,7 @@ impl SlintTouchEditor {
         ui.set_popup_pages(i32::try_from(pages).unwrap_or(1));
         ui.set_popup_title(popup.title.as_str().into());
         ui.set_popup_searchable(popup.query.is_some());
+        ui.set_popup_typing(popup.typing);
         ui.set_popup_query(popup.query.as_deref().unwrap_or_default().into());
         ui.set_popup_tabs_y(tabs_y);
         ui.set_popup_chips_y(chips_y);

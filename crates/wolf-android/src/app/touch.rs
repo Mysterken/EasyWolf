@@ -478,10 +478,12 @@ impl MobileApp {
             return;
         }
         if self.host.text_entry.is_some() {
-            if phase == TouchPhase::Started
-                && let Some(key) = self.entry_touch(x, y)
-            {
-                self.host.text_entry_key(key);
+            if phase == TouchPhase::Started {
+                match self.entry_touch(x, y) {
+                    Some(key) => self.host.text_entry_key(key),
+                    // A tap beside the buttons brings back a keyboard the player hid.
+                    None => self.entry_keyboard_asked = true,
+                }
             }
             return;
         }

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use wolf_host::custom_controls::ControlTarget;
 use wolf_host::overlay_layer::OverlayLayer;
 use wolf_host::pack_config::ControlMode;
-use wolf_host_ui::SlintTouchEditor;
+use wolf_host_ui::{EditorEvent, SlintTouchEditor};
 
 use super::touch_editor::{EditorSetup, Outcome, TouchEditor};
 use super::*;
@@ -90,7 +90,12 @@ impl EditorRun {
         #[allow(clippy::cast_possible_truncation)]
         self.ui.tap(at.0.round() as i32, at.1.round() as i32);
         let mut outcome = Outcome::Stay;
-        for event in self.ui.take_events() {
+        let events = self.ui.take_events();
+        // A tap anywhere but on the picker's box puts the keyboard away.
+        if !events.contains(&EditorEvent::Query) {
+            self.state.stop_typing();
+        }
+        for event in events {
             match self.state.event(event) {
                 Outcome::Stay => {}
                 ended => outcome = ended,
@@ -129,11 +134,18 @@ impl EditorRun {
     fn picker_key(&mut self, logical: &Key, text: Option<&str>) {
         match logical {
             key if is_enter(key) && self.state.has_query() => {
-                self.state.submit_query();
+                if !self.state.submit_query() {
+                    self.state.stop_typing();
+                }
             }
+            // The keyboard's Done on an empty box.
+            key if is_enter(key) && self.state.is_typing() => self.state.stop_typing(),
             Key::Named(NamedKey::Backspace) if self.state.has_query() => {
                 self.state.query_backspace();
             }
+            Key::Named(NamedKey::Backspace) if self.state.is_typing() => {}
+            // The on-screen keyboard sends its characters as key presses.
+            Key::Character(typed) if self.state.is_typing() => self.state.type_query(typed),
             _ => match key_dik(logical) {
                 Some(dik) => {
                     self.state.capture_key(dik);
@@ -153,8 +165,8 @@ impl EditorRun {
         let typed = text.replace(['\n', '\r'], "");
         if self.state.captures_keys() {
             self.state.type_query(&typed);
-            if typed.len() != text.len() {
-                self.state.submit_query();
+            if typed.len() != text.len() && !self.state.submit_query() {
+                self.state.stop_typing();
             }
             return;
         }
@@ -336,6 +348,13 @@ impl MobileApp {
         }
         self.sync_editor_layout();
         self.overlay_dirty = true;
+    }
+
+    /// Whether a field of the editor was tapped since the last call.
+    pub(super) fn take_editor_keyboard_request(&mut self) -> bool {
+        self.editor
+            .as_mut()
+            .is_some_and(|run| run.state.take_keyboard_request())
     }
 
     /// Whether the label, or the query of a picker of keys, takes the soft keyboard.

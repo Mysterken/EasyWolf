@@ -88,6 +88,10 @@ pub(super) struct TouchEditor {
     /// The tab of a picker of keys whose chips are listed, and what is typed to narrow them.
     popup_tab: usize,
     popup_query: String,
+    /// The player tapped the picker's box: it takes the on-screen keyboard.
+    typing: bool,
+    /// A field was tapped and the on-screen keyboard is to be asked for, shown or not.
+    keyboard_asked: bool,
     label_editing: bool,
     inspector_top: bool,
     notice: Option<String>,
@@ -135,6 +139,8 @@ impl TouchEditor {
             popup: None,
             popup_tab: 0,
             popup_query: String::new(),
+            typing: false,
+            keyboard_asked: false,
             label_editing: false,
             inspector_top: false,
             notice: None,
@@ -344,6 +350,7 @@ impl TouchEditor {
             EditorEvent::Bind => self.open_bind(),
             EditorEvent::Pick(at) => self.pick(at),
             EditorEvent::Tab(at) => self.pick_tab(at),
+            EditorEvent::Query => self.start_typing(),
             EditorEvent::Dismiss => self.close_popup(),
             EditorEvent::Mode
             | EditorEvent::Label
@@ -371,6 +378,7 @@ impl TouchEditor {
         self.popup = None;
         self.popup_tab = 0;
         self.popup_query.clear();
+        self.typing = false;
     }
 
     /// An inspector press for the selected control.
@@ -380,8 +388,10 @@ impl TouchEditor {
         }
         match event {
             EditorEvent::Mode => self.toggle_behavior(),
-            EditorEvent::Label if self.label_editing => self.end_label_edit(),
-            EditorEvent::Label => self.label_editing = true,
+            EditorEvent::Label => {
+                self.label_editing = true;
+                self.keyboard_asked = true;
+            }
             EditorEvent::Shape => self.toggle_shape(),
             EditorEvent::Size(steps) => self.step_size(steps),
             EditorEvent::Opacity(steps) => self.step_opacity(steps),
@@ -524,6 +534,7 @@ impl TouchEditor {
         self.popup = Some(kind);
         self.popup_tab = 0;
         self.popup_query.clear();
+        self.typing = false;
         self.label_editing = false;
     }
 
@@ -789,6 +800,7 @@ impl TouchEditor {
             tabs,
             tab,
             query: self.has_target_picker().then(|| self.popup_query.clone()),
+            typing: self.typing,
         })
     }
 

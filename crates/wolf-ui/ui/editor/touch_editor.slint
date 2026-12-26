@@ -141,6 +141,8 @@ export component TouchEditor inherits Window {
     // where the chips do, in the sheet.
     in property <bool> popup-searchable;
     in property <string> popup-query;
+    // The box takes the on-screen keyboard: a button to hide it is beside the box.
+    in property <bool> popup-typing;
     in property <[string]> popup-tabs;
     in property <int> popup-tab: 0;
     in property <length> popup-tabs-y: 34px;
@@ -167,6 +169,7 @@ export component TouchEditor inherits Window {
     callback popup-picked(int);
     callback popup-tab-picked(int);
     callback popup-dismissed();
+    callback popup-query-clicked();
 
     // The snap grid.
     if root.grid-step > 0px: Rectangle {
@@ -386,12 +389,17 @@ export component TouchEditor inherits Window {
             if root.popup-searchable: Rectangle {
                 x: 12px;
                 y: 32px;
-                width: parent.width - 24px;
+                width: parent.width - 24px - (root.popup-typing ? 62px : 0px);
                 height: 28px;
                 border-radius: 8px;
                 background: Pal.surface-well;
                 border-width: 1px;
-                border-color: root.popup-query == "" ? Pal.outline : Pal.primary;
+                border-color: root.popup-query == "" && !root.popup-typing ? Pal.outline : Pal.primary;
+                TouchArea {
+                    clicked => {
+                        root.popup-query-clicked();
+                    }
+                }
                 UserText {
                     x: 10px;
                     width: parent.width - 20px;
@@ -401,6 +409,14 @@ export component TouchEditor inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                 }
+            }
+            // A tap on it is a tap outside the box, which puts the keyboard away.
+            if root.popup-searchable && root.popup-typing: ModalButton {
+                x: parent.width - self.width - 12px;
+                y: 32px;
+                width: 56px;
+                height: 28px;
+                text: "Hide";
             }
             if root.popup-tabs.length > 0: HorizontalLayout {
                 x: 12px;
