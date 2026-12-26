@@ -151,6 +151,8 @@ pub(crate) struct Presenter {
     scene_stale: bool,
     /// The last game frame given to [`Self::present`] reached the GPU's swapchain.
     presented: bool,
+    /// The GPU took no picture of the last frame, so the display still shows an older one.
+    skipped: bool,
 }
 
 impl Presenter {
@@ -169,6 +171,7 @@ impl Presenter {
             frame_rate: None,
             scene_stale: true,
             presented: false,
+            skipped: false,
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
@@ -222,6 +225,11 @@ impl Presenter {
             self.portrait_position,
             gpu.max_texture_edge(),
         ))
+    }
+
+    /// Whether the last frame did not reach the display and has to be given again.
+    pub(crate) fn skipped(&self) -> bool {
+        self.skipped
     }
 
     /// Whether the last frame was shown and presenting it waited for the display, which then
@@ -285,13 +293,13 @@ impl Presenter {
     /// Gives `host` the scene renderer of the GPU backend (the frames are drawn on
     /// the GPU and presented by a copy in VRAM), or takes it back on the CPU path: when the
     /// backend changed, and for a host that was just put in place. Called before each frame is
-    /// drawn.
-    pub(crate) fn sync_scene_renderer(&mut self, host: &mut EngineHost) {
+    /// drawn. Returns whether it did either: what the host drew before is not the frame to show.
+    pub(crate) fn sync_scene_renderer(&mut self, host: &mut EngineHost) -> bool {
         let renderer = match &self.backend {
             Backend::Gpu(gpu) => Some(|| gpu.scene_renderer()),
             Backend::Soft(_) | Backend::Empty => None,
         };
-        sync_scene(&mut self.scene_stale, renderer, host);
+        sync_scene(&mut self.scene_stale, renderer, host)
     }
 
     /// Gives the GPU up for the CPU path, for the rest of this window's life.
@@ -358,10 +366,12 @@ impl Presenter {
         layer: &OverlayLayer,
     ) {
         self.presented = false;
+        self.skipped = false;
         let scene = host.gpu_frame().and_then(GpuRenderer::output);
         if scene.is_some() && self.scene_stale {
             // Drawn on the device the backend had before it changed: the next frame is drawn
             // with the new one.
+            self.skipped = true;
             return;
         }
         let outcome = match &mut self.backend {
@@ -409,6 +419,7 @@ impl Presenter {
             Backend::Empty => return,
         };
         self.presented = matches!(outcome, Outcome::Presented);
+        self.skipped = !self.presented;
         self.after_gpu(outcome);
     }
 
@@ -419,6 +430,7 @@ impl Presenter {
         scene: &mut LauncherScene,
         layer: Option<&OverlayLayer>,
     ) {
+        self.skipped = false;
         let outcome = match &mut self.backend {
             Backend::Gpu(gpu) => gpu.present_launcher(scene, layer),
             Backend::Soft(soft) => {
@@ -439,25 +451,28 @@ impl Presenter {
             }
             Backend::Empty => return,
         };
+        self.skipped = !matches!(outcome, Outcome::Presented);
         self.after_gpu(outcome);
     }
 }
 
 /// [`Presenter::sync_scene_renderer`] for a backend that makes scene renderers with `renderer`,
-/// `None` without the GPU; `changed` says it is not the backend of the last call.
+/// `None` without the GPU; `changed` says it is not the backend of the last call. Returns whether
+/// the renderer of `host` changed.
 fn sync_scene(
     changed: &mut bool,
     renderer: Option<impl FnOnce() -> GpuRenderer>,
     host: &mut EngineHost,
-) {
+) -> bool {
     // A new host has no renderer, whatever put it in place: a game opened from the library.
     if !std::mem::take(changed) && host.has_gpu_renderer() == renderer.is_some() {
-        return;
+        return false;
     }
     match renderer {
         Some(renderer) => host.attach_gpu_renderer(renderer()),
         None => drop(host.detach_gpu_renderer()),
     }
+    true
 }
 
 #[cfg(test)]
@@ -480,11 +495,11 @@ mod tests {
         // As a new presenter has it.
         let mut changed = true;
         let mut first = new_host();
-        sync_scene(&mut changed, Some(renderer), &mut first);
+        assert!(sync_scene(&mut changed, Some(renderer), &mut first));
         assert!(first.has_gpu_renderer());
         // A game opened again, or another one: the backend is the same, the host is not.
         let mut second = new_host();
-        sync_scene(&mut changed, Some(renderer), &mut second);
+        assert!(sync_scene(&mut changed, Some(renderer), &mut second));
         assert!(second.has_gpu_renderer());
         // The GPU given up, then a new host on the CPU path.
         changed = true;
@@ -504,7 +519,25 @@ mod tests {
         let (mut changed, mut host) = (true, new_host());
         sync_scene(&mut changed, Some(renderer), &mut host);
         let generation = host.frame_generation();
-        sync_scene(&mut changed, Some(renderer), &mut host);
+        assert!(!sync_scene(&mut changed, Some(renderer), &mut host));
         assert_eq!(host.frame_generation(), generation);
+    }
+
+    #[test]
+    fn a_new_window_asks_for_the_frame_of_a_still_game_again() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let renderer = || GpuRenderer::new(&device, &queue);
+        let (mut changed, mut host) = (true, new_host());
+        sync_scene(&mut changed, Some(renderer), &mut host);
+        host.render_frame_at(1.0, std::time::Duration::ZERO, None);
+        assert!(host.gpu_frame().is_some());
+        // The app was left and opened again: the host still has the renderer of the old window.
+        changed = true;
+        assert!(sync_scene(&mut changed, Some(renderer), &mut host));
+        assert!(host.gpu_frame().is_none(), "nothing to show until it draws");
+        host.render_frame_at(1.0, std::time::Duration::ZERO, None);
+        assert!(host.gpu_frame().is_some());
     }
 }

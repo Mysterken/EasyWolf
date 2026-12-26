@@ -212,14 +212,16 @@ impl MobileApp {
             self.host.step();
             self.has_stepped = true;
         }
+        // The frames are drawn with the scene renderer of the presenter's GPU, if it has one. A
+        // new window has a new one, so the frame the game froze on is drawn again for it.
+        let new_renderer = self
+            .presenter
+            .as_mut()
+            .is_some_and(|presenter| presenter.sync_scene_renderer(&mut self.host));
         let extend_map = self.session.settings().extend_map;
         let mut frame_for = (self.screen, extend_map, self.display_output_size());
-        let draw = !frozen || self.frozen_frame_for != Some(frame_for);
+        let draw = !frozen || new_renderer || self.frozen_frame_for != Some(frame_for);
         if draw {
-            // The frames are drawn with the scene renderer of the presenter's GPU, if it has one.
-            if let Some(presenter) = self.presenter.as_mut() {
-                presenter.sync_scene_renderer(&mut self.host);
-            }
             let began = Instant::now();
             frame_for.2 = self.render_at(frozen, began);
             let spent = began.elapsed();
@@ -250,6 +252,11 @@ impl MobileApp {
         // When the first of the ticks this wake-up runs is due.
         let due = self.timestep.next_tick();
         let ticks = self.timestep.advance(now);
+        // A frame the display did not take is given again. A running game draws the next one
+        // anyway; a still one, or the library, would leave the screen as it was.
+        if ticks > 0 && self.presenter.as_ref().is_some_and(Presenter::skipped) {
+            self.overlay_dirty = true;
+        }
         if matches!(self.mode, Mode::Launcher(_)) {
             self.tick_launcher(self.timestep.elapsed(ticks));
             return TickReport {
