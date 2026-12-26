@@ -49,6 +49,7 @@ use wolf_render::gpu::GpuRenderer;
 use crate::gpu_layout::{FrameUniforms, HudState, PixelRect, pack_frame, pick_surface_format};
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
+use crate::pad_images::{MaskStore, PadImages};
 
 #[cfg(not(target_endian = "little"))]
 compile_error!("the launcher's pixels are uploaded as the bytes of little-endian words");
@@ -470,7 +471,13 @@ fn write_texture(
 }
 
 /// Writes `bytes` (four per texel, rows packed) over the rectangle `rect` of the texture.
-fn write_region(queue: &wgpu::Queue, texture: &wgpu::Texture, rect: LayerRect, bytes: &[u8]) {
+fn write_region(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    rect: LayerRect,
+    bytes_per_texel: u32,
+    bytes: &[u8],
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -485,7 +492,7 @@ fn write_region(queue: &wgpu::Queue, texture: &wgpu::Texture, rect: LayerRect, b
         bytes,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(4 * rect.width),
+            bytes_per_row: Some(bytes_per_texel * rect.width),
             rows_per_image: Some(rect.height),
         },
         wgpu::Extent3d {
@@ -616,25 +623,65 @@ fn layer_blend() -> wgpu::BlendState {
     }
 }
 
-/// One cluster of the gamepad: a mask texture and the quad that blends it.
-struct Patch {
-    rect: PixelRect,
+/// One image of a patch of the gamepad: a mask texture and the quad that blends it.
+struct PadImage {
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
 }
 
-/// The gamepad's masks, drawn over the picture.
+/// Makes the gamepad's images on the GPU.
+struct PadTextures<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    layout: &'a wgpu::BindGroupLayout,
+    /// The screen the patches are placed on.
+    screen: (u32, u32),
+}
+
+impl MaskStore for PadTextures<'_> {
+    type Image = PadImage;
+
+    fn create(&mut self, rect: PixelRect, mask: &[u8]) -> PadImage {
+        let size = (rect.width, rect.height);
+        let texture = create_texture(self.device, "hud mask", size, wgpu::TextureFormat::Rg8Unorm);
+        write_texture(self.queue, &texture, size, 2, mask);
+        let uniforms = uniform_buffer(self.device, "hud uniforms", size_of::<HudUniforms>());
+        #[allow(clippy::cast_precision_loss)]
+        let data = HudUniforms {
+            rect: [
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+            ],
+            target_size: [self.screen.0 as f32, self.screen.1 as f32],
+            padding: [0.0; 2],
+        };
+        self.queue
+            .write_buffer(&uniforms, 0, bytemuck::bytes_of(&data));
+        let bind_group = bind_group(self.device, "hud mask", self.layout, &uniforms, &texture);
+        PadImage {
+            texture,
+            bind_group,
+        }
+    }
+
+    fn write(&mut self, image: &PadImage, area: PixelRect, mask: &[u8]) {
+        let rect = LayerRect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: area.height,
+        };
+        write_region(self.queue, &image.texture, rect, 2, mask);
+    }
+}
+
+/// The gamepad's masks, drawn over the picture ([`crate::pad_images`]).
 struct HudOverlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    /// The screen the patches are placed on.
-    screen: (u32, u32),
-    /// The D-pad's patch and the buttons', as [`hud_regions`] places them; with the player's own
-    /// layout, one for each of its controls.
-    patches: Vec<Option<Patch>>,
-    /// What the patches show now; `None` until drawn and while hidden.
-    shown: Option<HudState>,
-    visible: bool,
+    images: PadImages<PadImage>,
 }
 
 impl HudOverlay {
@@ -652,16 +699,11 @@ impl HudOverlay {
         Self {
             pipeline,
             layout,
-            screen: (0, 0),
-            patches: Vec::new(),
-            shown: None,
-            visible: false,
+            images: PadImages::default(),
         }
     }
 
-    /// Makes the patches show `state` on a `screen` sized screen; `None`
-    /// hides the gamepad. Masks are drawn and uploaded only when the state
-    /// differs from what they show.
+    /// Makes the patches show `state` on a `screen` sized screen; `None` hides the gamepad.
     fn update(
         &mut self,
         device: &wgpu::Device,
@@ -669,74 +711,13 @@ impl HudOverlay {
         state: Option<HudState>,
         screen: (u32, u32),
     ) {
-        let Some(state) = state else {
-            self.visible = false;
-            return;
-        };
-        self.visible = true;
-        let regions = state.regions(screen);
-        if screen != self.screen {
-            self.screen = screen;
-            self.patches.clear();
-        }
-        self.patches.resize_with(regions.len(), || None);
-        // A patch is made anew where its place changed; it then has to be drawn.
-        let mut placed = vec![false; regions.len()];
-        for (at, region) in regions.iter().enumerate() {
-            if self.patches[at].as_ref().map(|patch| patch.rect) != *region {
-                let patch = region.map(|rect| self.make_patch(device, queue, rect));
-                self.patches[at] = patch;
-                placed[at] = true;
-            }
-        }
-        // Only the patch whose controls changed is drawn again: a finger on the
-        // D-pad leaves the buttons' mask as it is.
-        let redraw = state.patches_to_redraw(self.shown.as_ref(), regions.len());
-        for (at, patch) in self.patches.iter().enumerate() {
-            if let Some(patch) = patch.as_ref().filter(|_| redraw[at] || placed[at]) {
-                let mask = if state.custom.is_some() {
-                    state.custom_mask(at, patch.rect)
-                } else {
-                    state.mask(patch.rect)
-                };
-                write_texture(
-                    queue,
-                    &patch.texture,
-                    (patch.rect.width, patch.rect.height),
-                    2,
-                    &mask,
-                );
-            }
-        }
-        self.shown = Some(state);
-    }
-
-    fn make_patch(&self, device: &wgpu::Device, queue: &wgpu::Queue, rect: PixelRect) -> Patch {
-        let texture = create_texture(
+        let mut textures = PadTextures {
             device,
-            "hud mask",
-            (rect.width, rect.height),
-            wgpu::TextureFormat::Rg8Unorm,
-        );
-        let uniforms = uniform_buffer(device, "hud uniforms", size_of::<HudUniforms>());
-        #[allow(clippy::cast_precision_loss)]
-        let data = HudUniforms {
-            rect: [
-                rect.x as f32,
-                rect.y as f32,
-                rect.width as f32,
-                rect.height as f32,
-            ],
-            target_size: [self.screen.0 as f32, self.screen.1 as f32],
-            padding: [0.0; 2],
+            queue,
+            layout: &self.layout,
+            screen,
         };
-        queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(&data));
-        let bind_group = bind_group(device, "hud mask", &self.layout, &uniforms, &texture);
-        Patch {
-            rect,
-            texture,
-            bind_group,
-        }
+        self.images.update(&mut textures, state, screen);
     }
 }
 
@@ -833,7 +814,7 @@ impl LayerOverlay {
         };
         for rect in rects {
             let bytes = layer.rect_bytes(*rect, &mut self.scratch);
-            write_region(queue, texture, *rect, bytes);
+            write_region(queue, texture, *rect, 4, bytes);
         }
         self.uploaded_revision = Some(layer.revision());
     }
@@ -878,10 +859,11 @@ fn record_present(
         render.set_bind_group(0, &picture.bind_group, &[]);
         render.draw(0..QUAD_VERTICES, 0..1);
     }
-    if hud.visible {
+    let mut pad = hud.images.drawn().peekable();
+    if pad.peek().is_some() {
         render.set_pipeline(&hud.pipeline);
-        for patch in hud.patches.iter().flatten() {
-            render.set_bind_group(0, &patch.bind_group, &[]);
+        for (_, image) in pad {
+            render.set_bind_group(0, &image.bind_group, &[]);
             render.draw(0..QUAD_VERTICES, 0..1);
         }
     }
@@ -1273,7 +1255,7 @@ impl GpuPresenter {
             4,
             bytemuck::cast_slice(&self.launcher_pixels),
         );
-        self.hud.update(&self.device, &self.queue, None, size);
+        self.hud.images.clear();
         self.layer.update(&self.device, &self.queue, layer, size);
         self.draw(Shown::Launcher, size, size)
     }
@@ -1460,149 +1442,6 @@ mod tests {
             naga::TypeInner::Struct { span, .. } => span as usize,
             ref other => panic!("`u` is {other:?}"),
         }
-    }
-
-    /// The gamepad state of a tracker with `options` and the D-pad / button `held`.
-    /// Which of the two standard patches `now` redraws, from `shown`.
-    fn redraw(shown: Option<&HudState>, now: &HudState) -> Vec<bool> {
-        now.patches_to_redraw(shown, 2)
-    }
-
-    fn hud_state(
-        options: crate::input::PadOptions,
-        held: &[crate::input::TouchControl],
-    ) -> HudState {
-        let mut tracker = TouchTracker::new(2344, 2156);
-        tracker.set_options(options);
-        let layout = *tracker.layout();
-        for (id, control) in (1..).zip(held) {
-            let spot = match control {
-                crate::input::TouchControl::Dpad => {
-                    (layout.dpad.x + layout.dpad.radius * 0.6, layout.dpad.y)
-                }
-                _ => (layout.confirm.x, layout.confirm.y),
-            };
-            tracker.press(id, spot.0, spot.1);
-        }
-        HudState::of(&tracker).expect("the gamepad is shown")
-    }
-
-    #[test]
-    fn everything_is_drawn_when_nothing_is_on_the_gpu_yet() {
-        let state = hud_state(crate::input::PadOptions::default(), &[]);
-        assert_eq!(redraw(None, &state), [true, true]);
-    }
-
-    #[test]
-    fn an_unchanged_gamepad_is_not_drawn_again() {
-        let state = hud_state(crate::input::PadOptions::default(), &[]);
-        assert_eq!(redraw(Some(&state), &state), [false, false]);
-    }
-
-    #[test]
-    fn a_new_opacity_draws_both_masks_again() {
-        use crate::input::PadOptions;
-        let before = hud_state(PadOptions::default(), &[]);
-        let fainter = hud_state(
-            PadOptions {
-                opacity: 0.2,
-                ..PadOptions::default()
-            },
-            &[],
-        );
-        assert_ne!(before.alpha, fainter.alpha);
-        assert_eq!(before.layout, fainter.layout, "the opacity alone");
-        assert_eq!(redraw(Some(&before), &fainter), [true, true]);
-        assert_eq!(redraw(Some(&fainter), &before), [true, true]);
-    }
-
-    #[test]
-    fn a_new_size_draws_both_masks_again() {
-        use crate::input::PadOptions;
-        let before = hud_state(PadOptions::default(), &[]);
-        let bigger = hud_state(
-            PadOptions {
-                scale: 1.4,
-                ..PadOptions::default()
-            },
-            &[],
-        );
-        assert_eq!(redraw(Some(&before), &bigger), [true, true]);
-    }
-
-    #[test]
-    fn a_held_control_draws_only_its_own_mask_again() {
-        use crate::input::{PadOptions, TouchControl};
-        let idle = hud_state(PadOptions::default(), &[]);
-        let dpad = hud_state(PadOptions::default(), &[TouchControl::Dpad]);
-        let button = hud_state(PadOptions::default(), &[TouchControl::Confirm]);
-        assert_eq!(redraw(Some(&idle), &dpad), [true, false]);
-        assert_eq!(redraw(Some(&idle), &button), [false, true]);
-    }
-
-    #[test]
-    fn a_new_directional_style_draws_both_masks_again_and_a_moving_knob_only_its_own() {
-        use crate::input::{PadOptions, TouchTracker};
-        use wolf_host::DpadStyle;
-        let joystick = PadOptions {
-            style: DpadStyle::Joystick,
-            ..PadOptions::default()
-        };
-        let before = hud_state(PadOptions::default(), &[]);
-        let after = hud_state(joystick, &[]);
-        assert_eq!(redraw(Some(&before), &after), [true, true]);
-
-        let mut tracker = TouchTracker::new(2344, 2156);
-        tracker.set_options(joystick);
-        let d = tracker.layout().dpad;
-        tracker.press(1, d.x + d.radius * 0.5, d.y);
-        let near = HudState::of(&tracker).unwrap();
-        // Still the same sector, but the knob has moved farther: the mask is drawn again.
-        tracker.moved(1, d.x + d.radius * 0.7, d.y);
-        let far = HudState::of(&tracker).unwrap();
-        assert_eq!(near.dpad, far.dpad);
-        assert_ne!(near.knob, far.knob);
-        assert_eq!(redraw(Some(&near), &far), [true, false]);
-    }
-
-    /// Only the joystick shows where the finger is: a finger drifting inside one sector of a
-    /// cross or an octagon changes nothing on screen, so nothing is drawn again.
-    #[test]
-    fn a_finger_drifting_on_a_cross_or_octagon_draws_no_mask_again() {
-        use crate::input::{PadOptions, TouchTracker};
-        use wolf_host::DpadStyle;
-        for style in [DpadStyle::Cross4Way, DpadStyle::Octagon8Way] {
-            let mut tracker = TouchTracker::new(2344, 2156);
-            tracker.set_options(PadOptions {
-                style,
-                ..PadOptions::default()
-            });
-            let d = tracker.layout().dpad;
-            tracker.press(1, d.x + d.radius * 0.5, d.y);
-            let near = HudState::of(&tracker).unwrap();
-            tracker.moved(1, d.x + d.radius * 0.7, d.y);
-            let far = HudState::of(&tracker).unwrap();
-            assert_eq!(near.dpad, far.dpad, "{style:?}: the same sector");
-            assert_eq!(redraw(Some(&near), &far), [false, false], "{style:?}");
-            let region = near.regions((2344, 2156))[0].unwrap();
-            assert_eq!(near.mask(region), far.mask(region), "{style:?}");
-        }
-    }
-
-    #[test]
-    fn dynamic_joystick_has_no_directional_patch() {
-        use crate::input::PadOptions;
-        use wolf_host::DpadStyle;
-        let state = hud_state(
-            PadOptions {
-                style: DpadStyle::DynamicJoystick,
-                ..PadOptions::default()
-            },
-            &[],
-        );
-        let [dpad, buttons] = crate::gpu_layout::hud_regions(&state.layout, (2344, 2156));
-        assert_eq!(dpad, None);
-        assert!(buttons.is_some());
     }
 
     #[test]

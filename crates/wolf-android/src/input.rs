@@ -278,7 +278,7 @@ pub struct Circle {
 }
 
 impl Circle {
-    fn distance_to(&self, x: f64, y: f64) -> f64 {
+    pub(crate) fn distance_to(&self, x: f64, y: f64) -> f64 {
         (x - self.x).hypot(y - self.y)
     }
 }

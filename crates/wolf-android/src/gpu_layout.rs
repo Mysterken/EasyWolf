@@ -25,8 +25,12 @@
 
 use wolf_render::FrameBuffer;
 
-use crate::hud::custom::{ItemView, draw_item};
-use crate::hud::{Canvas, DpadView, draw_controls};
+use crate::hud::custom::ItemView;
+#[cfg(test)]
+use crate::hud::custom::draw_item;
+#[cfg(test)]
+use crate::hud::draw_controls;
+use crate::hud::{Canvas, DpadView};
 use crate::input::{Circle, DpadDirections, HudLayout, TouchControl, TouchTracker};
 use wolf_host::scaler::Viewport;
 use wolf_host::{DpadStyle, FilterMode, PortraitPosition, ScaleMode};
@@ -201,7 +205,7 @@ pub struct PixelRect {
 impl PixelRect {
     /// The rectangle `[x0, x1) x [y0, y1)` cut to the `screen`; `None` if
     /// nothing of it is left.
-    fn clipped(x0: f64, y0: f64, x1: f64, y1: f64, screen: (u32, u32)) -> Option<Self> {
+    pub(crate) fn clipped(x0: f64, y0: f64, x1: f64, y1: f64, screen: (u32, u32)) -> Option<Self> {
         let clamp = |v: f64, limit: u32| v.clamp(0.0, f64::from(limit));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (x0, y0, x1, y1) = (
@@ -231,18 +235,18 @@ impl PixelRect {
 
 /// How far past a circle's or an arm's edge the gamepad paints, in pixels, beyond
 /// the halo of a held control: a border and the rounding of the pixel grid.
-const REGION_SLACK: f64 = 3.0;
+pub(crate) const REGION_SLACK: f64 = 3.0;
 
 /// The halo of a held button reaches `radius * 1.18` from its center (`hud.rs`).
-const BUTTON_REACH: f64 = 1.18;
+pub(crate) const BUTTON_REACH: f64 = 1.18;
 
 /// The halo of a held D-pad arm is `radius * 0.05` wide, around arms that
 /// reach `radius` from the center (`hud.rs`).
-const DPAD_REACH: f64 = 1.05;
+pub(crate) const DPAD_REACH: f64 = 1.05;
 
 /// The joystick's knob, pulled to the base's rim, reaches its radius plus the knob's
 /// (`0.38`) and the knob's halo (`1.18` times that) (`hud.rs`).
-const JOYSTICK_REACH: f64 = 1.0 + 0.38 * 1.18;
+pub(crate) const JOYSTICK_REACH: f64 = 1.0 + 0.38 * 1.18;
 
 /// The screen areas the directional control and the four buttons of `layout` can paint on a
 /// `screen` sized screen, held or not: the control's square (none for drag to walk) and the box
@@ -353,30 +357,7 @@ impl HudState {
         }
     }
 
-    /// Which patches must be drawn again when the pad goes from `shown` (`None`: nothing is on
-    /// the GPU yet) to this state, one flag per patch of [`Self::regions`]. A change of layout or
-    /// of opacity redraws all, as the masks carry both; a finger moving on the D-pad redraws only
-    /// its mask, one on a button only the buttons'; of the player's own layout only the controls
-    /// that changed.
-    pub fn patches_to_redraw(&self, shown: Option<&Self>, patches: usize) -> Vec<bool> {
-        let Some(before) = shown else {
-            return vec![true; patches];
-        };
-        match (&before.custom, &self.custom) {
-            (Some(was), Some(now)) if before.layout.style == self.layout.style => {
-                (0..patches).map(|at| was.get(at) != now.get(at)).collect()
-            }
-            (None, None) => {
-                let layout_changed = before.layout != self.layout || before.alpha != self.alpha;
-                vec![
-                    layout_changed || before.dpad != self.dpad || before.knob != self.knob,
-                    layout_changed || before.held != self.held,
-                ]
-            }
-            _ => vec![true; patches],
-        }
-    }
-
+    #[cfg(test)]
     fn is_held(&self, control: TouchControl) -> bool {
         TouchControl::BUTTONS
             .iter()
@@ -384,10 +365,12 @@ impl HudState {
             .is_some_and(|index| self.held[index])
     }
 
-    /// The gamepad over `region`, two bytes per pixel, rows from the top: the premultiplied
+    /// The whole cluster drawn at once over `region`: what the patches of
+    /// [`crate::pad_images`] are held to. Two bytes per pixel, rows from the top: the premultiplied
     /// gray and the coverage (see the module's notes), found from the gamepad drawn over black
     /// and over white by the code the softbuffer path draws it with.
-    pub fn mask(&self, region: PixelRect) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn mask(&self, region: PixelRect) -> Vec<u8> {
         let (dx, dy) = (f64::from(region.x), f64::from(region.y));
         let moved = |c: Circle| Circle {
             x: c.x - dx,
@@ -406,7 +389,7 @@ impl HudState {
             directions: self.dpad,
             knob: self.knob,
         };
-        mask_of(region, |canvas| {
+        mask_of(region, (0, 0), |canvas| {
             canvas.set_alpha(self.alpha);
             draw_controls(canvas, &layout, &view, |c| self.is_held(c));
         })
@@ -414,35 +397,63 @@ impl HudState {
 
     /// The control `index` of the player's own layout over `region`, as [`Self::mask`] holds
     /// the standard pad; empty (nothing covered) for a control the layout does not have.
-    pub fn custom_mask(&self, index: usize, region: PixelRect) -> Vec<u8> {
+    #[cfg(test)]
+    pub(crate) fn custom_mask(&self, index: usize, region: PixelRect) -> Vec<u8> {
         let Some(view) = self.custom.as_deref().and_then(|items| items.get(index)) else {
             return vec![0; region.area() * 2];
         };
         let mut moved = view.clone();
         moved.item.circle.x -= f64::from(region.x);
         moved.item.circle.y -= f64::from(region.y);
-        mask_of(region, |canvas| {
+        mask_of(region, (0, 0), |canvas| {
             draw_item(canvas, &moved, self.layout.style)
         })
     }
 }
 
-/// The gray and the coverage of what `draw` paints on a `region` sized canvas, two bytes per
-/// pixel: drawn over black and over white, which tells the two apart.
-fn mask_of(region: PixelRect, draw: impl Fn(&mut Canvas<'_>)) -> Vec<u8> {
-    let mut black = vec![0_u32; region.area()];
-    let mut white = vec![0x00FF_FFFF_u32; region.area()];
-    if let Some(canvas) = Canvas::new(&mut black, region.width, region.height) {
-        draw(&mut canvas.with_twin(&mut white));
+/// The gray and the coverage of what `draw` paints on a `region` sized canvas whose first pixel
+/// is the drawing's `origin`, two bytes per pixel: drawn over black and over white, which tells
+/// the two apart.
+pub(crate) fn mask_of(
+    region: PixelRect,
+    origin: (i32, i32),
+    draw: impl FnOnce(&mut Canvas<'_>),
+) -> Vec<u8> {
+    let (mut black, mut white) = backdrops(region);
+    draw_over(&mut black, &mut white, region, origin, draw);
+    mask_from(&black, &white)
+}
+
+/// A black and a white canvas of `region`'s size.
+pub(crate) fn backdrops(region: PixelRect) -> (Vec<u32>, Vec<u32>) {
+    (
+        vec![0_u32; region.area()],
+        vec![0x00FF_FFFF_u32; region.area()],
+    )
+}
+
+/// Draws over both backdrops of [`backdrops`] at once; see [`mask_of`].
+pub(crate) fn draw_over(
+    black: &mut [u32],
+    white: &mut [u32],
+    region: PixelRect,
+    (x, y): (i32, i32),
+    draw: impl FnOnce(&mut Canvas<'_>),
+) {
+    if let Some(canvas) = Canvas::new(black, region.width, region.height) {
+        draw(&mut canvas.with_origin(x, y).with_twin(white));
     }
+}
+
+/// The mask of what was drawn over `black` and over `white`.
+pub(crate) fn mask_from(black: &[u32], white: &[u32]) -> Vec<u8> {
     // The red byte of `0x00RRGGBB`.
     let red = |p: u32| p.to_le_bytes()[2];
-    let over_black = black.into_iter().map(red);
-    let over_white = white.into_iter().map(red);
-    over_black
-        .into_iter()
-        .zip(over_white)
-        .flat_map(|(gray, white)| {
+    black
+        .iter()
+        .zip(white)
+        .flat_map(|(&black, &white)| {
+            let (gray, white) = (red(black), red(white));
             // `white = 255 * (1 - a) + gray`, so `a = 255 - (white - gray)`.
             let coverage = 255u8.saturating_sub(white.saturating_sub(gray));
             [gray, coverage]
@@ -1192,28 +1203,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_held_custom_button_redraws_only_its_own_patch() {
-        let screen = (2400, 1080);
-        let mut tracker = TouchTracker::new(screen.0, screen.1);
-        tracker.set_custom_layout(Some(custom_layout()));
-        let idle = HudState::of(&tracker).unwrap();
-        let item = tracker.custom_pad().unwrap().item(3).unwrap().clone();
-        tracker.press(1, item.circle.x, item.circle.y);
-        let held = HudState::of(&tracker).unwrap();
-        let patches = idle.regions(screen).len();
-        assert_eq!(patches, 4);
-        assert_eq!(
-            held.patches_to_redraw(Some(&idle), patches),
-            vec![false, false, true, false]
-        );
-        assert_eq!(held.patches_to_redraw(None, patches), vec![true; 4]);
-        // Going back to the standard pad redraws everything.
-        tracker.set_custom_layout(None);
-        let standard = HudState::of(&tracker).unwrap();
-        assert_eq!(standard.patches_to_redraw(Some(&held), 2), vec![true, true]);
     }
 
     #[test]

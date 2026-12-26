@@ -99,6 +99,7 @@ pub mod logger;
 pub mod memory;
 pub mod midi;
 pub mod out_stream;
+mod pad_images;
 pub mod platform;
 pub mod preferences;
 pub mod presenter;

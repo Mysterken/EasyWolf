@@ -48,7 +48,7 @@ type Segment = ((f64, f64), (f64, f64));
 
 /// A glyph printed on an action button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Glyph {
+pub(crate) enum Glyph {
     Z,
     X,
     C,
@@ -59,7 +59,7 @@ enum Glyph {
 }
 
 /// The glyph printed on an action button of a pad in `mode`.
-fn label(mode: PadMode, control: TouchControl) -> Option<Glyph> {
+pub(crate) fn label(mode: PadMode, control: TouchControl) -> Option<Glyph> {
     match control {
         TouchControl::Dash if mode == PadMode::Four => Some(Glyph::Y),
         TouchControl::Confirm => Some(Glyph::Z),
@@ -84,6 +84,8 @@ pub(crate) struct Canvas<'a> {
     twin: &'a mut [u32],
     width: i32,
     height: i32,
+    /// The drawing's pixel that is the canvas's first one.
+    origin: (i32, i32),
     /// What every color's alpha is multiplied by: the player's opacity setting over the default.
     alpha: f32,
 }
@@ -99,8 +101,16 @@ impl<'a> Canvas<'a> {
             twin: &mut [],
             width: w,
             height: h,
+            origin: (0, 0),
             alpha: 1.0,
         })
+    }
+
+    /// The canvas as a window of a larger drawing, its first pixel the drawing's `(x, y)`: the
+    /// shapes keep their coordinates, so their pixels are those of the whole drawing to the byte.
+    pub(crate) fn with_origin(mut self, x: i32, y: i32) -> Self {
+        self.origin = (x, y);
+        self
     }
 
     /// The canvas also drawing on `twin`, which holds as many pixels.
@@ -128,6 +138,7 @@ impl<'a> Canvas<'a> {
 impl Canvas<'_> {
     /// Blends `rgba` over the pixel at `(x, y)`; outside the canvas it does nothing.
     pub(crate) fn blend(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
         }
@@ -510,7 +521,7 @@ fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, view: &DpadView) {
 }
 
 /// Draws the directional control of `style` on the circle `dpad`, as `view` holds it.
-fn draw_dpad_at(canvas: &mut Canvas, dpad: &Circle, style: DpadStyle, view: &DpadView) {
+pub(crate) fn draw_dpad_at(canvas: &mut Canvas, dpad: &Circle, style: DpadStyle, view: &DpadView) {
     match style {
         DpadStyle::Automatic | DpadStyle::Cross4Way => {
             draw_dpad_cross(canvas, dpad, view.directions);
@@ -669,6 +680,12 @@ fn draw_dpad_octagon(canvas: &mut Canvas, dpad: &Circle, held: DpadDirections) {
 /// that follows the finger (`knob` pixels from the middle, at most the base's radius) and lights
 /// up while touched, its highlight turned toward the pull.
 fn draw_virtual_joystick(canvas: &mut Canvas, dpad: &Circle, knob: Option<(f64, f64)>) {
+    draw_joystick_base(canvas, dpad);
+    draw_joystick_knob(canvas, dpad, knob);
+}
+
+/// The stick's base: what stays as it is while the knob moves.
+pub(crate) fn draw_joystick_base(canvas: &mut Canvas, dpad: &Circle) {
     canvas.disc(dpad.x, dpad.y, dpad.radius, IDLE_FILL, Some(IDLE_RIM));
     canvas.disc(dpad.x, dpad.y, dpad.radius * 0.92, IDLE_INNER_FILL, None);
     canvas.ring(
@@ -678,6 +695,15 @@ fn draw_virtual_joystick(canvas: &mut Canvas, dpad: &Circle, knob: Option<(f64, 
         1.0,
         IDLE_SPECULAR,
     );
+}
+
+/// How far from its middle the knob of a stick of `radius` paints, halo included, in pixels.
+pub(crate) fn knob_reach(radius: f64) -> f64 {
+    radius * KNOB * HALO + 2.0
+}
+
+/// The stick's knob, over [`draw_joystick_base`].
+pub(crate) fn draw_joystick_knob(canvas: &mut Canvas, dpad: &Circle, knob: Option<(f64, f64)>) {
     let size = dpad.radius * KNOB;
     let (dx, dy) = knob.unwrap_or((0.0, 0.0));
     let (kx, ky) = (dpad.x + dx, dpad.y + dy);
@@ -706,7 +732,7 @@ fn draw_virtual_joystick(canvas: &mut Canvas, dpad: &Circle, knob: Option<(f64, 
     );
 }
 
-fn draw_button(canvas: &mut Canvas, circle: Circle, glyph: Option<Glyph>, held: bool) {
+pub(crate) fn draw_button(canvas: &mut Canvas, circle: Circle, glyph: Option<Glyph>, held: bool) {
     let (radius, ink) = if held {
         // The button sinks a little and its glass lights up.
         canvas.disc(circle.x, circle.y, circle.radius * HALO, HELD_GLOW, None);
