@@ -1700,7 +1700,9 @@ mod tests {
         // No link is opened and no release is looked up on the desktop: the two buttons are not
         // offered, so pressing where they would be asks for nothing.
         for spot in [ModalSpot::Repository, ModalSpot::CheckUpdates] {
-            if let Some((x, y)) = shelf.session.modal_spot(size.0, size.1, spot) {
+            // A button that is not offered reports the window's corner, which is the backdrop.
+            let at = shelf.session.modal_spot(size.0, size.1, spot);
+            if let Some((x, y)) = at.filter(|at| *at != (0, 0)) {
                 shelf.modal_press((x, y), size);
                 shelf.modal_release((x, y), size);
             }
