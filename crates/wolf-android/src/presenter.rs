@@ -283,16 +283,15 @@ impl Presenter {
     }
 
     /// Gives `host` the scene renderer of the GPU backend (the frames are drawn on
-    /// the GPU and presented by a copy in VRAM), or takes it back on the CPU path, when the backend
-    /// changed since the last call. Called before each frame is drawn.
+    /// the GPU and presented by a copy in VRAM), or takes it back on the CPU path: when the
+    /// backend changed, and for a host that was just put in place. Called before each frame is
+    /// drawn.
     pub(crate) fn sync_scene_renderer(&mut self, host: &mut EngineHost) {
-        if !std::mem::take(&mut self.scene_stale) {
-            return;
-        }
-        match &self.backend {
-            Backend::Gpu(gpu) => host.attach_gpu_renderer(gpu.scene_renderer()),
-            Backend::Soft(_) | Backend::Empty => drop(host.detach_gpu_renderer()),
-        }
+        let renderer = match &self.backend {
+            Backend::Gpu(gpu) => Some(|| gpu.scene_renderer()),
+            Backend::Soft(_) | Backend::Empty => None,
+        };
+        sync_scene(&mut self.scene_stale, renderer, host);
     }
 
     /// Gives the GPU up for the CPU path, for the rest of this window's life.
@@ -441,5 +440,71 @@ impl Presenter {
             Backend::Empty => return,
         };
         self.after_gpu(outcome);
+    }
+}
+
+/// [`Presenter::sync_scene_renderer`] for a backend that makes scene renderers with `renderer`,
+/// `None` without the GPU; `changed` says it is not the backend of the last call.
+fn sync_scene(
+    changed: &mut bool,
+    renderer: Option<impl FnOnce() -> GpuRenderer>,
+    host: &mut EngineHost,
+) {
+    // A new host has no renderer, whatever put it in place: a game opened from the library.
+    if !std::mem::take(changed) && host.has_gpu_renderer() == renderer.is_some() {
+        return;
+    }
+    match renderer {
+        Some(renderer) => host.attach_gpu_renderer(renderer()),
+        None => drop(host.detach_gpu_renderer()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wolf_host::AssetLoader;
+    use wolf_render::gpu::headless_device;
+
+    use super::*;
+
+    fn new_host() -> EngineHost {
+        EngineHost::new(AssetLoader::load_from(None))
+    }
+
+    #[test]
+    fn every_new_host_is_given_the_scene_renderer_of_the_backend() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let renderer = || GpuRenderer::new(&device, &queue);
+        // As a new presenter has it.
+        let mut changed = true;
+        let mut first = new_host();
+        sync_scene(&mut changed, Some(renderer), &mut first);
+        assert!(first.has_gpu_renderer());
+        // A game opened again, or another one: the backend is the same, the host is not.
+        let mut second = new_host();
+        sync_scene(&mut changed, Some(renderer), &mut second);
+        assert!(second.has_gpu_renderer());
+        // The GPU given up, then a new host on the CPU path.
+        changed = true;
+        sync_scene(&mut changed, None::<fn() -> GpuRenderer>, &mut second);
+        assert!(!second.has_gpu_renderer());
+        let mut third = new_host();
+        sync_scene(&mut changed, None::<fn() -> GpuRenderer>, &mut third);
+        assert!(!third.has_gpu_renderer());
+    }
+
+    #[test]
+    fn a_host_that_has_the_scene_renderer_keeps_it() {
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let renderer = || GpuRenderer::new(&device, &queue);
+        let (mut changed, mut host) = (true, new_host());
+        sync_scene(&mut changed, Some(renderer), &mut host);
+        let generation = host.frame_generation();
+        sync_scene(&mut changed, Some(renderer), &mut host);
+        assert_eq!(host.frame_generation(), generation);
     }
 }
