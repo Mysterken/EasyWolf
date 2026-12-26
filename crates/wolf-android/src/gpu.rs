@@ -49,7 +49,8 @@ use wolf_render::gpu::GpuRenderer;
 use crate::gpu_layout::{FrameUniforms, HudState, PixelRect, pack_frame, pick_surface_format};
 use crate::input::TouchTracker;
 use crate::launcher_scene::LauncherScene;
-use crate::pad_images::{MaskStore, PadImages};
+use crate::pad_images::{MaskStore, PadImages, Stick};
+use stick::StickUniforms;
 
 #[cfg(not(target_endian = "little"))]
 compile_error!("the launcher's pixels are uploaded as the bytes of little-endian words");
@@ -623,18 +624,22 @@ fn layer_blend() -> wgpu::BlendState {
     }
 }
 
-/// One image of a patch of the gamepad: a mask texture and the quad that blends it.
+/// One quad of the gamepad: a mask texture, or the shapes of a joystick, and what draws it.
 struct PadImage {
-    texture: wgpu::Texture,
+    /// The mask; `None` for a joystick.
+    texture: Option<wgpu::Texture>,
+    /// Where the quad lies, and a joystick's shapes.
+    uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
 
-/// Makes the gamepad's images on the GPU.
+/// Makes the gamepad's quads on the GPU.
 struct PadTextures<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     layout: &'a wgpu::BindGroupLayout,
-    /// The screen the patches are placed on.
+    stick_layout: &'a wgpu::BindGroupLayout,
+    /// The screen the quads are placed on.
     screen: (u32, u32),
 }
 
@@ -661,49 +666,105 @@ impl MaskStore for PadTextures<'_> {
             .write_buffer(&uniforms, 0, bytemuck::bytes_of(&data));
         let bind_group = bind_group(self.device, "hud mask", self.layout, &uniforms, &texture);
         PadImage {
-            texture,
+            texture: Some(texture),
+            uniforms,
             bind_group,
         }
     }
 
     fn write(&mut self, image: &PadImage, area: PixelRect, mask: &[u8]) {
+        let Some(texture) = &image.texture else {
+            return;
+        };
         let rect = LayerRect {
             x: area.x,
             y: area.y,
             width: area.width,
             height: area.height,
         };
-        write_region(self.queue, &image.texture, rect, 2, mask);
+        write_region(self.queue, texture, rect, 2, mask);
+    }
+
+    fn stick(&mut self, stick: &Stick) -> PadImage {
+        let uniforms = uniform_buffer(self.device, "stick uniforms", size_of::<StickUniforms>());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("stick"),
+            layout: self.stick_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
+        let image = PadImage {
+            texture: None,
+            uniforms,
+            bind_group,
+        };
+        self.set_stick(&image, stick);
+        image
+    }
+
+    fn set_stick(&mut self, image: &PadImage, stick: &Stick) {
+        let data = StickUniforms::new(stick, self.screen);
+        self.queue
+            .write_buffer(&image.uniforms, 0, bytemuck::bytes_of(&data));
     }
 }
 
-/// The gamepad's masks, drawn over the picture ([`crate::pad_images`]).
+/// The gamepad, drawn over the picture ([`crate::pad_images`]).
 struct HudOverlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    stick_pipeline: wgpu::RenderPipeline,
+    stick_layout: wgpu::BindGroupLayout,
+    /// The screen the quads are placed on.
+    screen: (u32, u32),
     images: PadImages<PadImage>,
 }
 
 impl HudOverlay {
     fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
         let layout = bind_group_layout(device, "hud layout", size_of::<HudUniforms>());
-        let blend = premultiplied_blend();
         let pipeline = quad_pipeline(
             device,
             "hud pipeline",
             include_str!("hud.wgsl"),
             &layout,
             target,
-            Some(blend),
+            Some(premultiplied_blend()),
+        );
+        let stick_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("stick layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(size_of::<StickUniforms>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let stick_pipeline = quad_pipeline(
+            device,
+            "stick pipeline",
+            include_str!("stick.wgsl"),
+            &stick_layout,
+            target,
+            Some(premultiplied_blend()),
         );
         Self {
             pipeline,
             layout,
+            stick_pipeline,
+            stick_layout,
+            screen: (0, 0),
             images: PadImages::default(),
         }
     }
 
-    /// Makes the patches show `state` on a `screen` sized screen; `None` hides the gamepad.
+    /// Makes the quads show `state` on a `screen` sized screen; `None` hides the gamepad.
     fn update(
         &mut self,
         device: &wgpu::Device,
@@ -711,13 +772,34 @@ impl HudOverlay {
         state: Option<HudState>,
         screen: (u32, u32),
     ) {
+        self.screen = screen;
         let mut textures = PadTextures {
             device,
             queue,
             layout: &self.layout,
+            stick_layout: &self.stick_layout,
             screen,
         };
         self.images.update(&mut textures, state, screen);
+    }
+
+    /// Draws the gamepad into a pass over a target of the screen's size.
+    fn record(&self, render: &mut wgpu::RenderPass<'_>) {
+        for quad in self.images.drawn() {
+            render.set_pipeline(if quad.image.texture.is_some() {
+                &self.pipeline
+            } else {
+                &self.stick_pipeline
+            });
+            render.set_bind_group(0, &quad.image.bind_group, &[]);
+            if let Some(cut) = quad.cut {
+                render.set_scissor_rect(cut.x, cut.y, cut.width, cut.height);
+            }
+            render.draw(0..QUAD_VERTICES, 0..1);
+            if quad.cut.is_some() {
+                render.set_scissor_rect(0, 0, self.screen.0, self.screen.1);
+            }
+        }
     }
 }
 
@@ -859,14 +941,7 @@ fn record_present(
         render.set_bind_group(0, &picture.bind_group, &[]);
         render.draw(0..QUAD_VERTICES, 0..1);
     }
-    let mut pad = hud.images.drawn().peekable();
-    if pad.peek().is_some() {
-        render.set_pipeline(&hud.pipeline);
-        for (_, image) in pad {
-            render.set_bind_group(0, &image.bind_group, &[]);
-            render.draw(0..QUAD_VERTICES, 0..1);
-        }
-    }
+    hud.record(&mut render);
     if layer.visible
         && let Some((_, bind_group, _)) = &layer.texture
     {
@@ -1371,6 +1446,10 @@ enum SurfaceFault {
     Failed(&'static str),
 }
 
+mod stick;
+#[cfg(test)]
+mod stick_tests;
+
 #[cfg(test)]
 mod tests {
 
@@ -1463,5 +1542,13 @@ mod tests {
     #[test]
     fn the_gamepad_shader_is_valid_and_reads_the_uniforms_as_laid_out() {
         assert_eq!(checked(include_str!("hud.wgsl")), size_of::<HudUniforms>());
+    }
+
+    #[test]
+    fn the_joystick_shader_is_valid_and_reads_the_uniforms_as_laid_out() {
+        assert_eq!(
+            checked(include_str!("stick.wgsl")),
+            size_of::<StickUniforms>()
+        );
     }
 }

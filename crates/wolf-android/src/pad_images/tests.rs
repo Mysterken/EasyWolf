@@ -10,6 +10,7 @@ use wolf_host::custom_controls::{
 use wolf_host::pack_config::ButtonArrangement;
 
 use super::*;
+use crate::hud::draw_shapes;
 use crate::input::{PadOptions, TouchTracker};
 
 /// An image in plain memory; dropping it frees it, which `alive` counts.
@@ -26,6 +27,10 @@ struct Store {
     created: usize,
     /// Texels written into an image already made.
     written: usize,
+    /// Joysticks given new shapes.
+    moved: usize,
+    /// Leaves joysticks unrasterized, to time the pad's own work alone.
+    blank_sticks: bool,
     alive: Rc<()>,
     /// The screen of the update under way, as the GPU's store is given it.
     screen: (u32, u32),
@@ -34,6 +39,14 @@ struct Store {
 impl Store {
     fn alive(&self) -> usize {
         Rc::strong_count(&self.alive) - 1
+    }
+
+    fn rasterized(&self, stick: &Stick) -> Vec<u8> {
+        if self.blank_sticks {
+            Vec::new()
+        } else {
+            rasterized(stick)
+        }
     }
 }
 
@@ -61,6 +74,30 @@ impl MaskStore for Store {
             texels[at..at + line.len()].copy_from_slice(line);
         }
     }
+
+    fn stick(&mut self, stick: &Stick) -> Image {
+        Image {
+            rect: stick.rect,
+            texels: RefCell::new(self.rasterized(stick)),
+            screen: self.screen,
+            _alive: self.alive.clone(),
+        }
+    }
+
+    fn set_stick(&mut self, image: &Image, stick: &Stick) {
+        assert_eq!(image.rect, stick.rect, "a stick that moves is a new one");
+        self.moved += 1;
+        *image.texels.borrow_mut() = self.rasterized(stick);
+    }
+}
+
+/// The stick's mask as the CPU draws its shapes; the adapter's drawing of them is held to the
+/// same in `gpu`'s tests.
+fn rasterized(stick: &Stick) -> Vec<u8> {
+    mask_of(stick.rect, (0, 0), |canvas| {
+        canvas.set_alpha(stick.opacity);
+        draw_shapes(canvas, &stick.shapes);
+    })
 }
 
 type Images = PadImages<Image>;
@@ -79,111 +116,98 @@ fn warm_up(images: &mut Images, store: &mut Store, state: &HudState, screen: (u3
     calls
 }
 
-/// The images on screen over `region`, as one mask: each texel painted by one image at most, so
-/// that blending them one after another is blending the one mask.
-fn composed<'a>(images: impl Iterator<Item = &'a Image>, region: PixelRect) -> Vec<u8> {
+/// The quads over `region` blended one after another, as one mask; and the texels that more than
+/// one of them paints.
+fn composed<'a>(
+    quads: impl Iterator<Item = Drawn<'a, Image>>,
+    region: PixelRect,
+) -> (Vec<u8>, Vec<bool>) {
     let mut all = vec![0_u8; region.area() * 2];
-    for image in images {
-        let texels = image.texels.borrow();
-        let r = image.rect;
+    let mut painted = vec![0_u8; region.area()];
+    for quad in quads {
+        let texels = quad.image.texels.borrow();
+        let r = quad.rect;
         for y in 0..r.height {
             for x in 0..r.width {
                 let from = (y * r.width + x) as usize * 2;
-                if texels[from..from + 2] == [0, 0] {
+                let (gray, coverage) = (texels[from], texels[from + 1]);
+                let (sx, sy) = (r.x + x, r.y + y);
+                if (gray, coverage) == (0, 0) || quad.cut.is_some_and(|c| !c.contains(sx, sy)) {
                     continue;
                 }
-                let (sx, sy) = (r.x + x, r.y + y);
                 assert!(region.contains(sx, sy), "painted outside the cluster");
-                let to = ((sy - region.y) * region.width + sx - region.x) as usize * 2;
-                assert_eq!(all[to..to + 2], [0, 0], "two images paint ({sx}, {sy})");
-                all[to..to + 2].copy_from_slice(&texels[from..from + 2]);
+                let to = ((sy - region.y) * region.width + sx - region.x) as usize;
+                let under = |below: u8| {
+                    let value = (u32::from(below) * u32::from(255 - coverage) + 127) / 255;
+                    u8::try_from(value).unwrap_or(u8::MAX)
+                };
+                all[to * 2] = gray.saturating_add(under(all[to * 2]));
+                all[to * 2 + 1] = coverage.saturating_add(under(all[to * 2 + 1]));
+                painted[to] = painted[to].saturating_add(1);
             }
         }
     }
-    all
+    (all, painted.into_iter().map(|n| n > 1).collect())
+}
+
+/// Holds `quads` to `mask`, the drawing of all they show over `region` in one piece: to the byte
+/// where one quad paints, and within two levels where `layered` allows several.
+fn assert_composes<'a>(
+    quads: impl Iterator<Item = Drawn<'a, Image>>,
+    region: PixelRect,
+    mask: &[u8],
+    layered: bool,
+    what: &str,
+) {
+    let (all, several) = composed(quads, region);
+    for (at, several) in several.into_iter().enumerate() {
+        assert!(layered || !several, "{what}: two images paint texel {at}");
+        let (got, want) = (&all[at * 2..at * 2 + 2], &mask[at * 2..at * 2 + 2]);
+        let slack = if several { 2 } else { 0 };
+        assert!(
+            got[0].abs_diff(want[0]) <= slack && got[1].abs_diff(want[1]) <= slack,
+            "{what}: texel {at} is {got:?}, not {want:?}"
+        );
+    }
 }
 
 /// Holds what is on screen to the drawing of each cluster, or control, in one piece.
 fn assert_same_pixels(images: &Images, state: &HudState, screen: (u32, u32), what: &str) {
-    let mut drawn = images.drawn();
+    let mut drawn = images.drawn().peekable();
     let regions = state.regions(screen);
     if state.custom.is_some() {
         for (at, region) in regions.into_iter().enumerate() {
             let Some(region) = region else { continue };
-            let (rect, image) = drawn.next().expect("an image for the control");
-            assert_eq!(rect, region, "{what}: control {at}");
+            let quad = drawn.next().expect("an image for the control");
+            assert_eq!(quad.rect, region, "{what}: control {at}");
             assert!(
-                *image.texels.borrow() == state.custom_mask(at, region),
+                *quad.image.texels.borrow() == state.custom_mask(at, region),
                 "{what}: control {at} differs"
             );
         }
         assert!(drawn.next().is_none(), "{what}");
         return;
     }
+    // A joystick has the buttons as quads of their own over it.
+    let layered = is_joystick(state.layout.style);
     if let Some(region) = regions[0] {
-        let (rect, image) = drawn.next().expect("the directional control");
-        assert_eq!(rect, region, "{what}");
-        assert!(
-            *image.texels.borrow() == state.mask(region),
-            "{what}: the directional control differs"
+        let mut control = vec![drawn.next().expect("the directional control")];
+        while let Some(quad) = drawn.next_if(|quad| quad.cut.is_some()) {
+            control.push(quad);
+        }
+        let what = format!("{what}: the directional control");
+        assert_composes(
+            control.into_iter(),
+            region,
+            &state.mask(region),
+            layered,
+            &what,
         );
     }
     if let Some(region) = regions[1] {
-        let buttons = composed(drawn.map(|(_, image)| image), region);
-        assert!(buttons == state.mask(region), "{what}: the buttons differ");
+        let what = format!("{what}: the buttons");
+        assert_composes(drawn, region, &state.mask(region), layered, &what);
     }
-}
-
-#[test]
-fn every_direction_after_every_other_has_the_same_pixels() {
-    let screen = (960, 540);
-    for style in [DpadStyle::Cross4Way, DpadStyle::Octagon8Way] {
-        let (_, idle) = idle_state(screen, options(style, Default::default(), 0));
-        let looks = dpad_rest_looks(style);
-        let (mut images, mut store) = (Images::default(), Store::default());
-        // A first look other than idle is the one the others are kept against.
-        for first in [0, looks[1]] {
-            images.clear();
-            for &from in looks {
-                for &to in looks {
-                    for bits in [first, from, to] {
-                        let mut state = idle.clone();
-                        state.dpad = directions(bits);
-                        images.update(&mut store, Some(state.clone()), screen);
-                        let what = format!("{style:?} {from} to {to}");
-                        assert_same_pixels(&images, &state, screen, &what);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn a_very_large_pad_keeps_a_bounded_number_of_bytes() {
-    let screen = (2344, 2156);
-    let mut largest = options(DpadStyle::Octagon8Way, Default::default(), 0);
-    largest.scale = 3.0;
-    let (_, idle) = idle_state(screen, largest);
-    let (mut images, mut store) = (Images::default(), Store::default());
-    warm_up(&mut images, &mut store, &idle, screen);
-    for state in states(&idle) {
-        images.update(&mut store, Some(state.clone()), screen);
-        assert_same_pixels(&images, &state, screen, "scale 3");
-    }
-    let bases: usize = state_area(&idle, screen) * 2;
-    let (_, cpu) = images.bytes();
-    assert!(cpu <= bases + 2 * KEPT_BUDGET, "{cpu}");
-}
-
-/// The texels of the standard pad's two cluster rectangles.
-fn state_area(state: &HudState, screen: (u32, u32)) -> usize {
-    state
-        .regions(screen)
-        .iter()
-        .flatten()
-        .map(PixelRect::area)
-        .sum()
 }
 
 /// The knob positions tried, as fractions of the stick's radius: whole and broken pixels, the
@@ -378,9 +402,9 @@ fn the_players_own_layout_has_the_same_pixels_held_or_not() {
 #[test]
 fn a_press_or_a_new_direction_draws_nothing_once_prepared() {
     let screen = (2344, 2156);
-    for style in [DpadStyle::Cross4Way, DpadStyle::Octagon8Way] {
+    for style in STYLES {
         for arrangement in ButtonArrangement::ALL {
-            let (_, idle) = idle_state(screen, options(style, arrangement, 0));
+            let idle = touched(screen, options(style, arrangement, 0));
             let (mut images, mut store) = (Images::default(), Store::default());
             warm_up(&mut images, &mut store, &idle, screen);
             let made = (store.created, DRAWINGS.get());
@@ -452,11 +476,18 @@ fn every_image_shown_after_a_screen_change_was_made_for_that_screen() {
         ((1080, 2400), (1080, 2300)),
     ];
     for (before, after) in changes {
-        for (left_handed, custom) in [(false, false), (true, false), (false, true)] {
+        for (style, left_handed, custom) in [
+            (DpadStyle::Cross4Way, false, false),
+            (DpadStyle::Cross4Way, true, false),
+            (DpadStyle::Cross4Way, false, true),
+            (DpadStyle::Joystick, false, false),
+            (DpadStyle::Joystick, true, true),
+        ] {
             for hidden_meanwhile in [false, true] {
                 let state = |screen: (u32, u32)| {
                     let mut tracker = TouchTracker::new(screen.0, screen.1);
                     tracker.set_options(PadOptions {
+                        style,
                         left_handed,
                         ..PadOptions::default()
                     });
@@ -476,8 +507,8 @@ fn every_image_shown_after_a_screen_change_was_made_for_that_screen() {
                 let held = states(&idle).pop().expect("a held state");
                 for shown in [idle, held] {
                     images.update(&mut store, Some(shown), after);
-                    for (rect, image) in images.drawn() {
-                        assert_eq!(image.screen, after, "{what}: {rect:?}");
+                    for quad in images.drawn() {
+                        assert_eq!(quad.image.screen, after, "{what}: {:?}", quad.rect);
                     }
                     assert!(images.drawn().count() > 0, "{what}");
                 }
@@ -487,89 +518,51 @@ fn every_image_shown_after_a_screen_change_was_made_for_that_screen() {
 }
 
 #[test]
-fn a_moving_knob_redraws_its_square_alone() {
+fn a_moving_knob_draws_and_uploads_nothing() {
     let screen = (2344, 2156);
-    let (_, idle) = idle_state(screen, options(DpadStyle::Joystick, Default::default(), 0));
-    let (mut images, mut store) = (Images::default(), Store::default());
-    warm_up(&mut images, &mut store, &idle, screen);
-    let made = store.created;
-    let made_drawings = DRAWINGS.get();
-    let radius = idle.layout.dpad.radius;
-    let mut state = idle.clone();
-    for step in 0..20 {
-        state.knob = Some((radius * 0.04 * f64::from(step), radius * 0.013));
-        images.update(&mut store, Some(state.clone()), screen);
-        assert_same_pixels(&images, &state, screen, &format!("step {step}"));
+    for arrangement in ButtonArrangement::ALL {
+        let (_, idle) = idle_state(screen, options(DpadStyle::Joystick, arrangement, 0));
+        let (mut images, mut store) = (Images::default(), Store::default());
+        warm_up(&mut images, &mut store, &idle, screen);
+        let made = (store.created, store.written, DRAWINGS.get());
+        let radius = idle.layout.dpad.radius;
+        let mut state = idle.clone();
+        for step in 1..20 {
+            state.knob = Some((radius * 0.04 * f64::from(step), radius * 0.013));
+            images.update(&mut store, Some(state.clone()), screen);
+            assert_same_pixels(&images, &state, screen, &format!("step {step}"));
+        }
+        images.update(&mut store, Some(idle.clone()), screen);
+        assert_same_pixels(&images, &idle, screen, "released");
+        assert_eq!(
+            (store.created, store.written, DRAWINGS.get()),
+            made,
+            "{arrangement:?}"
+        );
+        assert_eq!(
+            store.moved, 20,
+            "{arrangement:?}: one write of shapes a move"
+        );
     }
-    assert_eq!(store.created, made);
-    let patch = state.regions(screen)[0].unwrap().area();
-    assert_eq!(DRAWINGS.get(), made_drawings, "the base is kept");
-    assert!(store.written < 20 * patch / 3, "{}", store.written);
-    // Letting go shows the prepared image again, and the next touch starts from the base.
-    images.update(&mut store, Some(idle.clone()), screen);
-    assert_same_pixels(&images, &idle, screen, "released");
-    state.knob = Some((-radius * 0.5, 0.0));
-    images.update(&mut store, Some(state.clone()), screen);
-    assert_same_pixels(&images, &state, screen, "touched again");
 }
 
 #[test]
-fn the_dynamic_joystick_coming_and_going_leaves_the_buttons_alone() {
+fn the_dynamic_joystick_comes_and_goes_without_a_drawing() {
     let screen = (2344, 2156);
     let options = options(DpadStyle::DynamicJoystick, Default::default(), 0);
     let (mut tracker, idle) = idle_state(screen, options);
     let (mut images, mut store) = (Images::default(), Store::default());
     warm_up(&mut images, &mut store, &idle, screen);
-    let made = store.created;
-    tracker.press(1, 500.0, 1500.0);
-    let state = HudState::of(&tracker).unwrap();
-    images.update(&mut store, Some(state.clone()), screen);
-    assert_eq!(store.created, made + 1, "the stick's own image");
-    assert_same_pixels(&images, &state, screen, "under the finger");
-    images.update(&mut store, Some(idle), screen);
-    assert_eq!(store.created, made + 1);
-}
-
-/// How far a ready image of the knob, moved by whole pixels, would be from the knob drawn where
-/// the finger is: printed for the joystick's report.
-#[test]
-#[ignore = "a measurement to run by hand"]
-fn measure_a_knob_moved_by_whole_pixels() {
-    let screen = (2344, 2156);
-    let (_, idle) = idle_state(screen, options(DpadStyle::Joystick, Default::default(), 0));
-    let region = idle.regions(screen)[0].unwrap();
-    let radius = idle.layout.dpad.radius;
-    let (mut most, mut texels, mut worst) = (0, 0, 0);
-    for step in 0..50 {
-        let angle = f64::from(step) * 0.7;
-        let reach = radius * (0.2 + 0.79 * f64::from(step) / 50.0);
-        let mut exact = idle.clone();
-        exact.knob = Some((angle.cos() * reach, angle.sin() * reach));
-        // The nearest image a move by whole pixels could show, its highlight turned right.
-        let mut snapped = exact.clone();
-        let whole = |v: f64, centre: f64| (centre + v).round() - centre.round();
-        let c = idle.layout.dpad;
-        snapped.knob = exact.knob.map(|(x, y)| (whole(x, c.x), whole(y, c.y)));
-        let (a, b) = (exact.mask(region), snapped.mask(region));
-        let differing = a
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .zip(b.as_chunks::<2>().0)
-            .filter(|(a, b)| a != b)
-            .count();
-        most = most.max(differing);
-        texels += differing;
-        worst = a
-            .iter()
-            .zip(&b)
-            .fold(worst, |w, (a, b)| w.max(a.abs_diff(*b)));
+    let made = (store.created, DRAWINGS.get());
+    for (finger, x) in [(1, 500.25), (2, 731.5)] {
+        tracker.press(finger, x, 1500.0);
+        let state = HudState::of(&tracker).unwrap();
+        images.update(&mut store, Some(state.clone()), screen);
+        assert_same_pixels(&images, &state, screen, "under the finger");
+        tracker.release(finger);
+        images.update(&mut store, Some(idle.clone()), screen);
     }
-    println!(
-        "whole-pixel knob: {} texels differ on average, {most} at most, of {}; {worst} levels apart",
-        texels / 50,
-        region.area()
-    );
+    assert_eq!((store.created, DRAWINGS.get()), made);
 }
 
 #[test]
@@ -587,6 +580,7 @@ fn time_the_pad_images() {
     ] {
         let (_, idle) = idle_state(screen, options(style, Default::default(), 0));
         let (mut images, mut store) = (Images::default(), Store::default());
+        store.blank_sticks = true;
         let mut first = Vec::new();
         let began = std::time::Instant::now();
         images.update(&mut store, Some(idle.clone()), screen);

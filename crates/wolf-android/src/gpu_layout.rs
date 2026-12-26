@@ -416,42 +416,19 @@ impl HudState {
 /// the two apart.
 pub(crate) fn mask_of(
     region: PixelRect,
-    origin: (i32, i32),
-    draw: impl FnOnce(&mut Canvas<'_>),
-) -> Vec<u8> {
-    let (mut black, mut white) = backdrops(region);
-    draw_over(&mut black, &mut white, region, origin, draw);
-    mask_from(&black, &white)
-}
-
-/// A black and a white canvas of `region`'s size.
-pub(crate) fn backdrops(region: PixelRect) -> (Vec<u32>, Vec<u32>) {
-    (
-        vec![0_u32; region.area()],
-        vec![0x00FF_FFFF_u32; region.area()],
-    )
-}
-
-/// Draws over both backdrops of [`backdrops`] at once; see [`mask_of`].
-pub(crate) fn draw_over(
-    black: &mut [u32],
-    white: &mut [u32],
-    region: PixelRect,
     (x, y): (i32, i32),
     draw: impl FnOnce(&mut Canvas<'_>),
-) {
-    if let Some(canvas) = Canvas::new(black, region.width, region.height) {
-        draw(&mut canvas.with_origin(x, y).with_twin(white));
+) -> Vec<u8> {
+    let mut black = vec![0_u32; region.area()];
+    let mut white = vec![0x00FF_FFFF_u32; region.area()];
+    if let Some(canvas) = Canvas::new(&mut black, region.width, region.height) {
+        draw(&mut canvas.with_origin(x, y).with_twin(&mut white));
     }
-}
-
-/// The mask of what was drawn over `black` and over `white`.
-pub(crate) fn mask_from(black: &[u32], white: &[u32]) -> Vec<u8> {
     // The red byte of `0x00RRGGBB`.
     let red = |p: u32| p.to_le_bytes()[2];
     black
         .iter()
-        .zip(white)
+        .zip(&white)
         .flat_map(|(&black, &white)| {
             let (gray, white) = (red(black), red(white));
             // `white = 255 * (1 - a) + gray`, so `a = 255 - (white - gray)`.

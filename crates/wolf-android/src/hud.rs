@@ -528,7 +528,7 @@ pub(crate) fn draw_dpad_at(canvas: &mut Canvas, dpad: &Circle, style: DpadStyle,
         }
         DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, dpad, view.directions),
         DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
-            draw_virtual_joystick(canvas, dpad, view.knob);
+            draw_shapes(canvas, &joystick_shapes(dpad, view.knob));
         }
     }
 }
@@ -676,60 +676,91 @@ fn draw_dpad_octagon(canvas: &mut Canvas, dpad: &Circle, held: DpadDirections) {
     draw_hub(canvas, dpad);
 }
 
-/// The virtual analog stick: a dark glass base with a ring at the dead zone, and a thumb knob
-/// that follows the finger (`knob` pixels from the middle, at most the base's radius) and lights
-/// up while touched, its highlight turned toward the pull.
-fn draw_virtual_joystick(canvas: &mut Canvas, dpad: &Circle, knob: Option<(f64, f64)>) {
-    draw_joystick_base(canvas, dpad);
-    draw_joystick_knob(canvas, dpad, knob);
+/// One disc or circle of the virtual joystick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StickShape {
+    pub centre: (f64, f64),
+    pub radius: f64,
+    /// The width of the circle's line; `None` for a filled disc.
+    pub line: Option<f64>,
+    pub fill: [u8; 4],
+    /// A disc's one-pixel rim.
+    pub border: Option<[u8; 4]>,
 }
 
-/// The stick's base: what stays as it is while the knob moves.
-pub(crate) fn draw_joystick_base(canvas: &mut Canvas, dpad: &Circle) {
-    canvas.disc(dpad.x, dpad.y, dpad.radius, IDLE_FILL, Some(IDLE_RIM));
-    canvas.disc(dpad.x, dpad.y, dpad.radius * 0.92, IDLE_INNER_FILL, None);
-    canvas.ring(
-        dpad.x,
-        dpad.y,
-        dpad.radius * crate::input::DEAD_ZONE,
-        1.0,
-        IDLE_SPECULAR,
-    );
-}
+/// How many shapes make the stick.
+pub(crate) const STICK_SHAPES: usize = 8;
 
-/// How far from its middle the knob of a stick of `radius` paints, halo included, in pixels.
-pub(crate) fn knob_reach(radius: f64) -> f64 {
-    radius * KNOB * HALO + 2.0
-}
-
-/// The stick's knob, over [`draw_joystick_base`].
-pub(crate) fn draw_joystick_knob(canvas: &mut Canvas, dpad: &Circle, knob: Option<(f64, f64)>) {
+/// The virtual analog stick, back to front: a dark glass base with a ring at the dead zone, and a
+/// thumb knob that follows the finger (`knob` pixels from the middle, at most the base's radius)
+/// and lights up while touched, its highlight turned toward the pull. The CPU draws these shapes
+/// on its canvas and the GPU in its shader (`stick.wgsl`).
+pub(crate) fn joystick_shapes(
+    dpad: &Circle,
+    knob: Option<(f64, f64)>,
+) -> [StickShape; STICK_SHAPES] {
+    let disc = |centre, radius, fill, border| StickShape {
+        centre,
+        radius,
+        line: None,
+        fill,
+        border,
+    };
+    let ring = |centre, radius, width, fill| StickShape {
+        centre,
+        radius,
+        line: Some(width),
+        fill,
+        border: None,
+    };
+    let middle = (dpad.x, dpad.y);
     let size = dpad.radius * KNOB;
     let (dx, dy) = knob.unwrap_or((0.0, 0.0));
     let (kx, ky) = (dpad.x + dx, dpad.y + dy);
     let pull = dx.hypot(dy);
-    let (fill, rim, specular) = if knob.is_some() {
-        canvas.disc(kx, ky, size * HALO, HELD_GLOW, None);
-        (HELD_FILL, HELD_RIM, HELD_SPECULAR)
+    let (glow, fill, rim, specular) = if knob.is_some() {
+        (HELD_GLOW, HELD_FILL, HELD_RIM, HELD_SPECULAR)
     } else {
-        (IDLE_INNER_FILL, IDLE_RIM, IDLE_SPECULAR)
+        // No halo at rest.
+        ([0; 4], IDLE_INNER_FILL, IDLE_RIM, IDLE_SPECULAR)
     };
-    canvas.disc(kx, ky, size, IDLE_FILL, None);
-    canvas.disc(kx, ky, size, fill, Some(rim));
-    canvas.ring(kx, ky, size * 0.8, 1.2, specular);
     // The highlight sits where the knob is pulled, or high on the left at rest.
     let (hx, hy) = if pull > 1.0 {
         (dx / pull, dy / pull)
     } else {
         (-0.5, -0.6)
     };
-    canvas.disc(
-        kx + hx * size * 0.42,
-        ky + hy * size * 0.42,
-        size * 0.22,
-        specular,
-        None,
-    );
+    [
+        disc(middle, dpad.radius, IDLE_FILL, Some(IDLE_RIM)),
+        disc(middle, dpad.radius * 0.92, IDLE_INNER_FILL, None),
+        ring(
+            middle,
+            dpad.radius * crate::input::DEAD_ZONE,
+            1.0,
+            IDLE_SPECULAR,
+        ),
+        disc((kx, ky), size * HALO, glow, None),
+        disc((kx, ky), size, IDLE_FILL, None),
+        disc((kx, ky), size, fill, Some(rim)),
+        ring((kx, ky), size * 0.8, 1.2, specular),
+        disc(
+            (kx + hx * size * 0.42, ky + hy * size * 0.42),
+            size * 0.22,
+            specular,
+            None,
+        ),
+    ]
+}
+
+/// Draws [`joystick_shapes`] on `canvas`.
+pub(crate) fn draw_shapes(canvas: &mut Canvas, shapes: &[StickShape]) {
+    for shape in shapes {
+        let (x, y) = shape.centre;
+        match shape.line {
+            Some(width) => canvas.ring(x, y, shape.radius, width, shape.fill),
+            None => canvas.disc(x, y, shape.radius, shape.fill, shape.border),
+        }
+    }
 }
 
 pub(crate) fn draw_button(canvas: &mut Canvas, circle: Circle, glyph: Option<Glyph>, held: bool) {
