@@ -229,7 +229,6 @@ pub struct MobileApp {
     /// The library's shared folder as it was last looked at: a change (the player allowed or
     /// revoked All files access in the system's settings) makes the library scan again.
     shared_state: SharedFolderState,
-    title: TitleWatch,
     /// The fingers down on the game itself, not on a control.
     game_fingers: HashSet<u64>,
     /// The finger on the game that may steer as an invisible joystick, while the gamepad is
@@ -359,7 +358,6 @@ impl MobileApp {
         session.set_soft_keyboard(true);
         let epoch = Instant::now();
         let mut app = Self {
-            title: TitleWatch::of(&host),
             host,
             tracker: TouchTracker::new(0, 0),
             pointer: PointerInput::new(),

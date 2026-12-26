@@ -2288,74 +2288,22 @@ fn the_library_hints_at_keys_only_after_a_key_and_at_a_controller_after_its_butt
 }
 
 #[test]
-fn back_on_a_games_title_menu_returns_to_a_rescanned_library() {
-    let (mut app, _, scans) = launcher(3);
-    tap_card(&mut app, 0);
-    assert_eq!(scans.get(), 1);
-    // Mid-game Back opens the settings.
-    app.on_key(&back(), None, ElementState::Pressed, false);
-    assert!(!app.is_launcher());
-    assert!(app.session.is_open());
-    app.on_key(&back(), None, ElementState::Released, false);
-    app.on_key(&back(), None, ElementState::Pressed, false);
-    assert!(!app.session.is_open(), "the second Back closes them");
-    app.on_key(&back(), None, ElementState::Released, false);
-    // With the title menu up and nothing played it leaves the game.
-    app.title.choosing = true;
-    app.title.answered = false;
-    app.on_key(&back(), None, ElementState::Pressed, false);
-    assert!(app.is_launcher());
-    assert_eq!(scans.get(), 2);
-    assert_eq!(app.scene().unwrap().games().len(), 3);
-    // The running engine is gone: a placeholder stands in.
-    assert_eq!(app.host().tick_count, 0);
-}
-
-#[test]
-fn back_opens_the_settings_once_the_game_is_being_played() {
+fn back_opens_and_closes_the_settings_and_never_leaves_the_game() {
     let (mut played, _, scans) = launcher(2);
     tap_card(&mut played, 0);
-    for (choosing, answered) in [(false, false), (true, true), (false, true)] {
-        played.title.choosing = choosing;
-        played.title.answered = answered;
+    // From the first tick on, so on a title menu as well as during play.
+    for opens in [true, false, true, false] {
         played.on_key(&back(), None, ElementState::Pressed, false);
-        assert!(
-            !played.is_launcher(),
-            "choosing {choosing}, answered {answered}"
-        );
+        assert!(!played.is_launcher());
+        assert_eq!(played.session.is_open(), opens);
         played.on_key(&back(), None, ElementState::Released, false);
     }
     assert_eq!(scans.get(), 1);
-    // A game that did not come from a library has nowhere to return to.
+    // The same for a game that did not come from a library.
     let mut single = app();
-    single.title.choosing = true;
     single.on_key(&back(), None, ElementState::Pressed, false);
     assert!(!single.is_launcher());
     assert!(single.session.is_open());
-}
-
-#[test]
-fn the_title_watch_follows_the_game_being_played() {
-    let mut host = EngineHost::new(AssetLoader::load_from(None));
-    let mut watch = TitleWatch::of(&host);
-    assert!(!watch.at_title());
-    watch.choosing = true;
-    assert!(watch.at_title());
-    // The menu closing with a choice answered ends the title.
-    watch.observe(&host);
-    assert!(watch.answered && !watch.at_title());
-
-    // Walking away from where the game began does too...
-    let mut watch = TitleWatch::of(&host);
-    host.player.tile_x += 1;
-    watch.observe(&host);
-    assert!(watch.answered);
-
-    // ...until the game goes back to its title (command 174).
-    host.return_to_title();
-    watch.observe(&host);
-    assert!(!watch.answered);
-    assert_eq!(watch.title_returns, 1);
 }
 
 #[test]

@@ -318,7 +318,6 @@ impl MobileApp {
             // A tap made between ticks has now been seen by one.
             self.pointer.end_frame();
             text_entry = self.follow_text_entry(typing);
-            self.title.observe(&self.host);
             self.release_latches_on_new_map();
             if self.library.is_some() && self.game_fingers.len() >= 2 && !self.tracker.has_drifted()
             {

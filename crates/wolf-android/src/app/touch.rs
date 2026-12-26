@@ -893,13 +893,11 @@ impl MobileApp {
         }
     }
 
-    /// Back pressed in the game: on the game's title menu it leaves the game for the library;
-    /// in any other game it opens the game's settings, where Back again closes them. A policy
-    /// with no settings modal leaves the press to the game, as its cancel key.
+    /// Back pressed in the game opens the game's settings, on its title menu as during play. Back
+    /// again closes them, and their button leaves the game for the library. A policy with no
+    /// settings modal leaves the press to the game, as its cancel key.
     fn game_back(&mut self) {
-        if self.library.is_some() && self.title.at_title() {
-            self.show_library();
-        } else if self.settings_menu_enabled() {
+        if self.settings_menu_enabled() {
             self.open_game_drawer();
         }
     }

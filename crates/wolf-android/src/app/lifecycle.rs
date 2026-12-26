@@ -14,50 +14,6 @@ pub(super) fn unreported_size(
     (!usable(bound) && usable(window)).then_some(window)
 }
 
-/// What tells a game still at its title screen from one being played, for
-/// the Back button: nothing is lost by leaving a game whose first choice
-/// window (the title menu) is still up, on the map and at the tile it began
-/// on, with no choice answered since it began (or went back to its title).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct TitleWatch {
-    pub(super) map_id: u32,
-    pub(super) tile: (i32, i32),
-    pub(super) title_returns: u32,
-    /// A choice window has been up since the game began.
-    pub(super) choosing: bool,
-    /// One was answered or closed since.
-    pub(super) answered: bool,
-}
-
-impl TitleWatch {
-    pub(super) fn of(host: &EngineHost) -> Self {
-        Self {
-            map_id: host.events.map_id,
-            tile: (host.player.tile_x, host.player.tile_y),
-            title_returns: host.title_returns,
-            choosing: false,
-            answered: false,
-        }
-    }
-
-    /// Follows the game one batch of ticks on.
-    pub(super) fn observe(&mut self, host: &EngineHost) {
-        if host.title_returns != self.title_returns {
-            *self = Self::of(host);
-        }
-        let choosing = host.events.interpreter.choices().is_some();
-        self.answered |= self.choosing && !choosing;
-        self.answered |= host.events.map_id != self.map_id
-            || (host.player.tile_x, host.player.tile_y) != self.tile;
-        self.choosing = choosing;
-    }
-
-    /// True while the game shows its title menu and nothing has been played.
-    pub(super) fn at_title(&self) -> bool {
-        self.choosing && !self.answered
-    }
-}
-
 /// A small synthetic game, standing in for the engine while the library shows.
 /// How hard Android asks the app to give memory back, for the `level` its `onTrimMemory` callback
 /// gets (`ComponentCallbacks2.TRIM_MEMORY_*`); `None` for a level that asks for nothing (below
@@ -285,7 +241,6 @@ impl MobileApp {
         self.quick_fingers.clear();
         self.host = prepared(session.host);
         self.install_settings();
-        self.title = TitleWatch::of(&self.host);
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
