@@ -28,11 +28,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
-use wolf_host::library::{AppFolders, DiskLibrary, GameLibrary, LibraryPaths, SilentPlatform};
+use wolf_host::library::{
+    AppFolders, DiskLibrary, GameLibrary, LibraryPaths, SilentPlatform, game_folder,
+};
 use wolf_host::preferences::SettingsStore;
+use wolf_host::saves::folder_summary;
 use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
 use wolf_host::sideload::GameDescriptor;
-use wolf_host::{ContainerRegistry, composite_onto};
+use wolf_host::{ArchiveNames, ContainerRegistry, composite_onto, resolve_ignoring_case};
 use wolf_host_ui::{
     About, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession, SlintLauncher,
 };
@@ -41,6 +44,7 @@ use wolf_render::overlay::HudStats;
 use wolf_host_ui::{PackageForm, PackageState};
 
 use crate::export_profile::{ProfileSheet, check_profile, with_preset};
+use crate::launch::{self, Source as GameSource};
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
@@ -89,6 +93,24 @@ pub fn disk_library(root: PathBuf, registry: Rc<ContainerRegistry>) -> DiskLibra
         platform: Rc::new(SilentPlatform),
         patches: None,
     }
+}
+
+/// How many saves `game` has where the player keeps them when it runs it: the `Save` folder of
+/// a game folder, or the saves folder of an archive. Only reads.
+fn saves_of(game: &GameDescriptor, names: ArchiveNames<'_>, data_home: Option<&Path>) -> u32 {
+    let folder = match launch::resolve(Some(&game.source_path), names) {
+        GameSource::Archive(path) => {
+            let slug = GameDescriptor::slug_for(&path, true, Some(&game.title));
+            launch::existing_archive_save_dir(&path, &slug, data_home)
+        }
+        GameSource::Disk(data_dir) => data_dir
+            .as_deref()
+            .and_then(game_folder)
+            .and_then(|folder| resolve_ignoring_case(folder, "Save")),
+    };
+    folder.map_or(0, |folder| {
+        u32::try_from(folder_summary(&folder).files).unwrap_or(u32::MAX)
+    })
 }
 
 /// How the shelf ended.
@@ -410,6 +432,14 @@ impl Shelf {
     pub fn refresh(&mut self) {
         self.games = self.library.scan();
         self.screen.set_games(&self.games, Vec::new());
+        let names = wolf_host::ArchiveNames::of(&self.library.registry);
+        let data_home = launch::data_home();
+        let saves: Vec<u32> = self
+            .games
+            .iter()
+            .map(|game| saves_of(game, names, data_home.as_deref()))
+            .collect();
+        self.screen.set_counts(&saves, &[]);
     }
 
     /// Tells the player where the games go, for "Add Game".
@@ -1134,6 +1164,51 @@ mod tests {
             is_new: false,
             last_played: None,
         }
+    }
+
+    #[test]
+    fn the_cards_count_the_saves_where_the_player_keeps_them_and_make_no_folder() {
+        let root = scratch("save-counts");
+        let games = root.join("Games");
+        let folder = packable_game(&games, "Alpha");
+        packable_game(&games, "Beta");
+        let archive =
+            wolf_host::sideload::test_support::zip(&[(b"Data/BasicData/Game.dat", b"x", false)]);
+        std::fs::write(games.join("Gamma.zip"), &archive).unwrap();
+        std::fs::write(games.join("Delta.zip"), &archive).unwrap();
+        let mut shelf = shelf_in(&root);
+        let count_of = |shelf: &Shelf, name: &str| {
+            let at = shelf
+                .games
+                .iter()
+                .position(|game| game.source_path.file_stem().unwrap() == name)
+                .unwrap();
+            shelf.screen.save_counts()[at]
+        };
+        assert_eq!(shelf.screen.save_counts(), [0; 4]);
+        for made in ["Games/Beta/Save", "Games/Gamma.saves", "Games/Delta.saves"] {
+            assert!(!root.join(made).exists(), "{made}");
+        }
+
+        // What a game leaves once it was played.
+        for (dir, names) in [
+            (folder.join("save"), &["SaveData01.sav", "System.sav"][..]),
+            (
+                games.join("Gamma.saves/Save"),
+                &["SaveData01.sav", "AutoSave.sav"][..],
+            ),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in names {
+                std::fs::write(dir.join(name), b"s").unwrap();
+            }
+        }
+        shelf.refresh();
+        assert_eq!(count_of(&shelf, "Alpha"), 1);
+        assert_eq!(count_of(&shelf, "Beta"), 0);
+        assert_eq!(count_of(&shelf, "Gamma"), 2);
+        assert_eq!(count_of(&shelf, "Delta"), 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A game folder with a loose `Data/BasicData`, as the packer wants it.

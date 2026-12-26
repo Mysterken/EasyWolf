@@ -852,6 +852,11 @@ impl SlintLauncher {
         self.rebuild_games();
     }
 
+    /// How many saves each card says its game has, in the order of the list.
+    pub fn save_counts(&self) -> Vec<u32> {
+        self.games.iter().map(|game| game.saves).collect()
+    }
+
     /// How the library shows: the shelf of covers or the compact list.
     pub fn layout_mode(&self) -> LayoutMode {
         LayoutMode::from_index(self.ui.get_layout_mode())

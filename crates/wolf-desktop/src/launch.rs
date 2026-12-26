@@ -89,6 +89,21 @@ pub fn archive_save_dir(zip: &Path, slug: &str, data_home: Option<&Path>) -> Opt
     Some(fallback)
 }
 
+/// The folder [`archive_save_dir`] gave the game in `zip`, without making one: `None` when the
+/// game has not been played.
+pub fn existing_archive_save_dir(
+    zip: &Path,
+    slug: &str,
+    data_home: Option<&Path>,
+) -> Option<PathBuf> {
+    let beside = zip.with_extension("saves");
+    if beside.is_dir() {
+        return Some(beside);
+    }
+    let fallback = data_home?.join("easywolf/saves").join(slug);
+    fallback.is_dir().then_some(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
