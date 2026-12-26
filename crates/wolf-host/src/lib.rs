@@ -181,7 +181,7 @@ pub use files::{
 pub use fonts::{
     FontAssignment, FontFace, FontLibrary, assign_fonts, game_font_library, primary_face,
 };
-pub use overlay_layer::{LayerRect, LayerUpload, OverlayLayer, composite_onto};
+pub use overlay_layer::{LayerRect, LayerSlide, LayerUpload, OverlayLayer, composite_onto};
 pub use pack_config::{
     DesktopWindowConfig, PackConfig, PackPreset, PackWarning, SettingsPolicy, TargetPlatform,
     WindowScale,

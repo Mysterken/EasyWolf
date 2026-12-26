@@ -9,6 +9,9 @@ struct HudUniforms {
     // The target's width and height.
     target_size: vec2<f32>,
     padding: vec2<f32>,
+    // A drawer on its way: the first column drawn (x), how far right of its place it is drawn
+    // (y), and the alpha of the black over the whole target (z). All 0 for a layer drawn as it is.
+    slide: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: HudUniforms;
@@ -42,7 +45,12 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let local = vec2<u32>(position.xy - u.rect.xy);
-    let last = vec2<u32>(u.rect.zw) - vec2<u32>(1u, 1u);
-    return textureLoad(layer, min(local, last), 0);
+    let at = position.xy - u.rect.xy - vec2<f32>(u.slide.y, 0.0);
+    var texel = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    if at.x >= u.slide.x {
+        let last = vec2<u32>(u.rect.zw) - vec2<u32>(1u, 1u);
+        texel = textureLoad(layer, min(vec2<u32>(at), last), 0);
+    }
+    // The dimming lies under the layer.
+    return texel + vec4<f32>(0.0, 0.0, 0.0, u.slide.z * (1.0 - texel.a));
 }

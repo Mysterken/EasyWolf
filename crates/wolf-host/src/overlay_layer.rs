@@ -107,9 +107,25 @@ pub enum LayerUpload<'a> {
     Whole,
 }
 
+/// A drawer on its way in or out. The layer holds it where it ends up, and a presenter draws it
+/// from there: black of alpha `dim` over the whole screen, then the layer's pixels from column
+/// `left` on, `offset` pixels to the right of their place, cut at the screen's edge. The columns
+/// before `left` are not drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerSlide {
+    /// The first column of the layer that is drawn.
+    pub left: u32,
+    /// How far right of its place it is drawn, in pixels.
+    pub offset: u32,
+    /// The alpha of the black under it, over the whole screen.
+    pub dim: u8,
+}
+
 /// See the [module](self).
 #[derive(Debug, Default)]
 pub struct OverlayLayer {
+    /// How the pixels are drawn, see [`Self::slide`].
+    slide: Option<LayerSlide>,
     width: u32,
     height: u32,
     pixels: Vec<Color>,
@@ -222,8 +238,20 @@ impl OverlayLayer {
         self.stamp();
     }
 
+    /// The slide the layer is to be drawn with; `None` draws it as it is.
+    #[must_use]
+    pub const fn slide(&self) -> Option<LayerSlide> {
+        self.slide
+    }
+
+    /// Sets how the layer is drawn until its next update. The pixels and the revision stay.
+    pub const fn set_slide(&mut self, slide: Option<LayerSlide>) {
+        self.slide = slide;
+    }
+
     /// Records that the pixels or the size changed, by what [`Self::dirty`] lists.
     fn stamp(&mut self) {
+        self.slide = None;
         self.previous_revision = self.revision;
         self.revision = next_revision();
     }
@@ -392,6 +420,10 @@ pub fn composite_onto<T: Copy>(
     if layer.size() != (width, height) {
         return;
     }
+    if let Some(slide) = layer.slide() {
+        composite_slide(layer, slide, target, width, decode, encode);
+        return;
+    }
     for rect in layer.drawn() {
         for (row, source) in (rect.y..rect.y + rect.height).zip(layer.rows(*rect)) {
             let start = row as usize * width as usize + rect.x as usize;
@@ -405,6 +437,56 @@ pub fn composite_onto<T: Copy>(
                     _ => *pixel = encode(over.blend_premultiplied_over(decode(*pixel))),
                 }
             }
+        }
+    }
+}
+
+/// [`composite_onto`] for a layer on a slide (see [`LayerSlide`]).
+fn composite_slide<T: Copy>(
+    layer: &OverlayLayer,
+    slide: LayerSlide,
+    target: &mut [T],
+    width: u32,
+    decode: impl Fn(T) -> Color,
+    encode: impl Fn(Color) -> T,
+) {
+    let width = width as usize;
+    if width == 0 {
+        return;
+    }
+    // What the black over the screen leaves of each channel of the opaque picture under it,
+    // rounded as the blend rounds.
+    let through = 255 - u32::from(slide.dim);
+    let table: [u8; 256] = std::array::from_fn(|v| {
+        let v = u32::try_from(v).unwrap_or(0);
+        u8::try_from((v * through + 127) / 255).unwrap_or(u8::MAX)
+    });
+    let dimmed = |c: Color| {
+        Color::rgb(
+            table[usize::from(c.r)],
+            table[usize::from(c.g)],
+            table[usize::from(c.b)],
+        )
+    };
+    let from = (slide.left as usize).saturating_add(slide.offset as usize);
+    let edge = from.min(width);
+    for (row, source) in target
+        .chunks_exact_mut(width)
+        .zip(layer.pixels().chunks_exact(width))
+    {
+        let (beside, under) = row.split_at_mut(edge);
+        if slide.dim > 0 {
+            for pixel in beside {
+                *pixel = encode(dimmed(decode(*pixel)));
+            }
+        }
+        let card = source.get(slide.left as usize..).unwrap_or_default();
+        for (pixel, over) in under.iter_mut().zip(card) {
+            *pixel = encode(match over.a {
+                255 => *over,
+                0 => dimmed(decode(*pixel)),
+                _ => over.blend_premultiplied_over(dimmed(decode(*pixel))),
+            });
         }
     }
 }
@@ -839,5 +921,29 @@ mod tests {
         // A buffer too short for the layer is skipped row by row, not indexed past its end.
         let mut short = vec![0_u32; 5];
         composite_onto(&layer, &mut short, 4, 2, opaque, pack);
+    }
+
+    #[test]
+    fn a_sliding_layer_is_drawn_moved_over_a_dimmed_screen() {
+        let mut layer = OverlayLayer::new();
+        // Columns 2 and 3 are the card; column 1 is backdrop, which a slide leaves behind.
+        layer.update_slice(4, 1, &[bounds(0, 0, 4, 1)], |pixels| {
+            pixels[1] = Color::rgba(0, 0, 0, 136);
+            pixels[2] = INK;
+            pixels[3] = INK;
+        });
+        layer.set_slide(Some(LayerSlide {
+            left: 2,
+            offset: 1,
+            dim: 51,
+        }));
+        let white = Color::rgb(255, 255, 255);
+        let mut screen = [white; 4];
+        composite_onto(&layer, &mut screen, 4, 1, |c| c, |c| c);
+        let dimmed = Color::rgba(0, 0, 0, 51).blend_premultiplied_over(white);
+        assert_eq!(screen, [dimmed, dimmed, dimmed, INK]);
+        // The next update is drawn as it is again.
+        layer.update_slice_within(4, 1, bounds(0, 0, 1, 1), |_| {});
+        assert_eq!(layer.slide(), None);
     }
 }

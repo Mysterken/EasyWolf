@@ -242,9 +242,8 @@ pub struct SettingsSession {
     slint_parked: Option<SlintOverlay>,
     /// The layer holds the Slint modal's frame.
     layer_is_slint: bool,
-    /// Where the modal's card stood, in place, when the layer last took a whole frame of it;
-    /// `None` while a drawer moved. A frame of a card still there changes it alone.
-    card_drawn: Option<HudBounds>,
+    /// The layer's copy of the drawer's card has the backdrop taken out ([`SlintOverlay::slide`]).
+    card_lifted: bool,
     /// What the modal edits ([`Self::set_context`]).
     context: SettingsContext,
     /// The modal is opened over a running game, not over the library. The default, as a front end
@@ -357,6 +356,7 @@ impl SettingsSession {
             overlay: SettingsOverlay::with_policy(policy.clone()),
             soundfonts: Vec::new(),
             layer: OverlayLayer::new(),
+            card_lifted: false,
             font: None,
             font_generation: 0,
             volume: None,
@@ -368,7 +368,6 @@ impl SettingsSession {
             slint: None,
             slint_parked: None,
             layer_is_slint: false,
-            card_drawn: None,
             context: SettingsContext::System,
             in_game: true,
             has_launcher: true,
@@ -898,7 +897,6 @@ impl SettingsSession {
                 self.slint_parked = self.slint.take();
                 // The next opening draws the backdrop anew.
                 self.layer_is_slint = false;
-                self.card_drawn = None;
             }
         }
         if let (Some(tab), None) = (tab, &self.slint) {
@@ -1055,7 +1053,9 @@ impl SettingsSession {
     /// Whether the open modal still moves (a switch sliding, a ripple): the front end should
     /// compose again, even with no input, until it stops.
     pub fn is_animating(&self) -> bool {
-        self.slint.as_ref().is_some_and(SlintOverlay::is_animating)
+        self.slint
+            .as_ref()
+            .is_some_and(|slint| slint.is_animating() || slint.has_settling_to_do())
     }
 
     /// The sounds and touches the modal asked for since the last call, oldest first: the thud of
@@ -1464,45 +1464,6 @@ impl SettingsSession {
         self.compose_with_host(width, height, stats, None)
     }
 
-    /// Draws the Slint UI's new frame into the layer, when it has one or the layer is not its
-    /// own: only the card, when a card in place is all that changes.
-    fn compose_slint(&mut self, width: u32, height: u32) {
-        let Some(slint) = &mut self.slint else {
-            return;
-        };
-        slint.resize(width, height);
-        if slint.is_animating() {
-            slint.advance(ANIMATION_STEP);
-        }
-        slint.refresh();
-        let same_layer = self.layer_is_slint && self.layer.size() == (width, height);
-        if slint.has_fresh_frame() || !same_layer {
-            // A card in place (a dialog, a drawer that has slid in) changes only inside itself:
-            // the dimmed backdrop around it is what the last whole frame left, so the rest of
-            // the window is neither copied nor uploaded. A drawer that moves, or a card that
-            // has just been laid out, is copied whole.
-            let card = slint
-                .card_bounds()
-                .filter(|bounds| !slint.drawer_is_moving() && self.card_drawn == Some(*bounds));
-            if let (Some(bounds), true) = (card, same_layer) {
-                self.layer
-                    .update_slice_within(width, height, bounds, |pixels| {
-                        slint.copy_region_to_layer(pixels, bounds)
-                    });
-            } else {
-                let full = HudBounds {
-                    x: 0,
-                    y: 0,
-                    width,
-                    height,
-                };
-                self.layer
-                    .update_slice(width, height, &[full], |pixels| slint.copy_to_layer(pixels));
-                self.card_drawn = slint.card_bounds().filter(|_| !slint.drawer_is_moving());
-            }
-        }
-    }
-
     /// Like [`Self::compose`], with the `host` whose developer diagnostic panel is drawn when it
     /// is open and the modal is not; the panel then takes the whole window, in place of the HUD
     /// badge.
@@ -1588,12 +1549,15 @@ impl SettingsSession {
 
 mod gamepad;
 mod quick;
+mod slint_frame;
 mod touch_editor;
 
 pub use gamepad::GamepadRemapSetup;
 
 #[cfg(test)]
 mod cue_tests;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]

@@ -30,6 +30,9 @@
 //! without that (a window replaced under us), [`Outcome::SurfaceLost`] tells the
 //! owner to build a new presenter, and [`Outcome::Failed`] to give the GPU up.
 
+use layer::LayerOverlay;
+#[cfg(test)]
+use layer::LayerUniforms;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU64;
@@ -41,7 +44,8 @@ use std::thread::{self, Thread};
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
-    FilterMode, LayerRect, LayerUpload, OverlayLayer, PortraitPosition, ScaleMode, VsyncMode,
+    FilterMode, LayerRect, LayerSlide, LayerUpload, OverlayLayer, PortraitPosition, ScaleMode,
+    VsyncMode,
 };
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
@@ -816,107 +820,6 @@ fn bounding(rects: &[LayerRect]) -> Option<LayerRect> {
     })
 }
 
-/// The overlay layer on the GPU: the window-sized RGBA layer of [`OverlayLayer`] in a texture of
-/// its own, kept up to date by uploading only the rectangles that changed (nothing while the layer
-/// stands still), and blended over the frame and the gamepad by one quad, cut to the rectangle that
-/// holds what the layer draws.
-struct LayerOverlay {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
-    /// The texture, its bind group and the screen size it was made for.
-    texture: Option<(wgpu::Texture, wgpu::BindGroup, (u32, u32))>,
-    /// The layer revision the texture holds; `None` while it holds nothing.
-    uploaded_revision: Option<u64>,
-    /// The part of the screen the layer draws in; `None` while it shows nothing.
-    shown: Option<LayerRect>,
-    scratch: Vec<u8>,
-}
-
-impl LayerOverlay {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
-        let layout = bind_group_layout(device, "layer layout", size_of::<HudUniforms>());
-        let pipeline = quad_pipeline(
-            device,
-            "layer pipeline",
-            include_str!("layer.wgsl"),
-            &layout,
-            target,
-            Some(layer_blend()),
-        );
-        Self {
-            pipeline,
-            layout,
-            uniforms: uniform_buffer(device, "layer uniforms", size_of::<HudUniforms>()),
-            texture: None,
-            uploaded_revision: None,
-            shown: None,
-            scratch: Vec::new(),
-        }
-    }
-
-    /// Makes the texture show `layer` on a `screen` sized screen: whole when the texture is new,
-    /// else what changed since the last upload, and nothing when that is nothing. A missing layer,
-    /// one made for another size and one that draws nothing show nothing, and upload nothing.
-    fn update(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        layer: Option<&OverlayLayer>,
-        screen: (u32, u32),
-    ) {
-        let Some(layer) = layer.filter(|layer| {
-            layer.size() == screen && screen.0 > 0 && screen.1 > 0 && !layer.drawn().is_empty()
-        }) else {
-            self.shown = None;
-            return;
-        };
-        self.shown = bounding(layer.drawn());
-        let fresh = self
-            .texture
-            .as_ref()
-            .is_none_or(|(_, _, size)| *size != screen);
-        if fresh {
-            let texture = create_texture(device, "overlay layer", screen, PICTURE_FORMAT);
-            let bind_group = bind_group(
-                device,
-                "overlay layer",
-                &self.layout,
-                &self.uniforms,
-                &texture,
-            );
-            self.texture = Some((texture, bind_group, screen));
-            self.uploaded_revision = None;
-            #[allow(clippy::cast_precision_loss)]
-            let data = HudUniforms {
-                rect: [0.0, 0.0, screen.0 as f32, screen.1 as f32],
-                target_size: [screen.0 as f32, screen.1 as f32],
-                padding: [0.0; 2],
-            };
-            queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&data));
-        }
-        let Some((texture, _, _)) = &self.texture else {
-            return;
-        };
-        let whole = [LayerRect {
-            x: 0,
-            y: 0,
-            width: screen.0,
-            height: screen.1,
-        }];
-        let rects: &[LayerRect] = match layer.upload_since(self.uploaded_revision) {
-            LayerUpload::Current => &[],
-            LayerUpload::Changed(rects) => rects,
-            LayerUpload::Whole => &whole,
-        };
-        for rect in rects {
-            let bytes = layer.rect_bytes(*rect, &mut self.scratch);
-            write_region(queue, texture, *rect, 4, bytes);
-        }
-        self.uploaded_revision = Some(layer.revision());
-    }
-}
-
 /// Which texture a frame shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shown {
@@ -1463,6 +1366,7 @@ enum SurfaceFault {
     Failed(&'static str),
 }
 
+mod layer;
 mod stick;
 #[cfg(test)]
 mod stick_tests;
@@ -1567,7 +1471,7 @@ mod tests {
     fn the_layer_shader_is_valid_and_reads_the_uniforms_as_laid_out() {
         assert_eq!(
             checked(include_str!("layer.wgsl")),
-            size_of::<HudUniforms>()
+            size_of::<LayerUniforms>()
         );
     }
 

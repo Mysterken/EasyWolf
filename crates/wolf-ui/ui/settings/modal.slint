@@ -121,8 +121,6 @@ export component SettingsModal inherits Window {
     out property <Spot> close-spot: { x: close-button.absolute-position.x + close-button.width / 2, y: close-button.absolute-position.y + close-button.height / 2 };
     // The daylight palette is shown (the host resolves a theme of Light, Dark or the system's).
     in-out property <bool> light <=> Pal.light;
-    // How far the drawer has slid in: 0 is off the right edge, 1 is open.
-    in property <float> drawer-progress: 1.0;
     // The room the pages have, where a slider track is in view.
     out property <length> pages-top: content.absolute-position.y;
     out property <length> pages-bottom: content.absolute-position.y + content.height;
@@ -269,9 +267,13 @@ export component SettingsModal inherits Window {
         Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
     }
 
-    // Backdrop: the game dimmed. A press on it, around the drawer, dismisses the settings.
+    // Backdrop: the game dimmed. A press on it, around the drawer, dismisses the settings. Under
+    // an opaque drawer it would be blended for nothing, so it stops where the card's rounded
+    // corners do.
     Rectangle {
-        background: root.side-drawer ? Colors.black.with-alpha(0.533 * root.drawer-progress) : #00000088;
+        x: 0px;
+        width: root.side-drawer ? min(root.width, card.x + card.border-top-left-radius) : root.width;
+        background: root.side-drawer ? Colors.black.with-alpha(0.533) : #00000088;
         TouchArea {
             clicked => {
                 root.close-clicked();
@@ -286,7 +288,7 @@ export component SettingsModal inherits Window {
     card := Rectangle {
         width: root.side-drawer ? root.drawer-width : root.modal-width;
         height: root.side-drawer ? root.height : root.modal-height;
-        x: root.side-drawer ? root.width - self.width * root.drawer-progress : (root.width - self.width) / 2;
+        x: root.side-drawer ? root.width - self.width : (root.width - self.width) / 2;
         y: root.side-drawer ? 0px : (root.height - self.height) / 2;
         background: Pal.surface;
         border-width: 1px;

@@ -13,7 +13,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
-use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
 use slint::platform::{
     PointerEventButton, WindowAdapter, WindowEvent, update_timers_and_animations,
 };
@@ -22,6 +24,7 @@ use wolf_render::Color;
 use wolf_render::overlay::HudBounds;
 
 mod card;
+mod frame;
 mod gamepad;
 mod policy;
 use policy::{key_codes, set_key_model, set_soundfont_model};
@@ -33,13 +36,16 @@ pub(crate) use slider::SliderKind;
 mod cues;
 mod info;
 
-use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE, DrawerSlide};
+use card::{CARD_RADIUS, DrawerSlide};
+#[cfg(test)]
+use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE};
 pub use gamepad::{GamepadPickerView, GamepadRemapRow};
 
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{Setting, SettingsTab, locked_keys};
 use crate::slint_platform;
 use crate::slint_ui::{Glide, Pal, SettingsModal, Spot};
+use wolf_host::overlay_layer::LayerSlide;
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
     CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings,
@@ -140,6 +146,8 @@ pub(crate) fn scale_with(preset: UiPreset, width: u32, height: u32, ui_scale: f3
         .clamp(SCALE_RANGE.0, SCALE_RANGE.1)
 }
 
+/// How long a modal drawn in parts stands still before it is drawn whole again.
+const SETTLE_AFTER: Duration = Duration::from_millis(250);
 /// A swipe to the right dismisses the drawer from this far, if it runs more along than across by
 /// this much: a deliberate drag, not the slip of a finger scrolling something.
 const SWIPE_DISTANCE: f32 = 96.0;
@@ -779,6 +787,14 @@ pub struct SlintOverlay {
     key_codes: Vec<u32>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
     buffer: Vec<PremultipliedRgbaColor>,
+    /// What [`Self::refresh`] drew since a layer last took it, in window rectangles.
+    dirty: Vec<HudBounds>,
+    /// The buffer is new: the next draw is of everything.
+    repaint_all: bool,
+    /// When a part of the window was last drawn alone, if it has not been drawn whole since.
+    patched: Option<Duration>,
+    /// A finger or a button is down on the modal.
+    held: bool,
     size: (u32, u32),
     scale: f32,
     /// The player's interface size, which the scale follows.
@@ -845,6 +861,9 @@ impl SlintOverlay {
         policy: SettingsPolicy,
     ) -> Self {
         slint_platform::install();
+        // The window keeps its frame, and only what changed is drawn again: a scroll is the list,
+        // not the whole screen.
+        slint_platform::next_window_reuses_buffer();
         let ui = SettingsModal::new().expect("the settings modal is instantiated");
         slint_platform::use_system_fonts_where_needed(&ui.global::<wolf_ui::Typeface<'_>>());
         let window = slint_platform::take_new_window();
@@ -902,6 +921,10 @@ impl SlintOverlay {
             names,
             key_codes,
             buffer: Vec::new(),
+            dirty: Vec::new(),
+            repaint_all: true,
+            patched: None,
+            held: false,
             size: (0, 0),
             scale: 1.0,
             ui_scale: settings.ui_scale,
@@ -943,9 +966,10 @@ impl SlintOverlay {
         self.swipe_from = None;
         self.swiped = false;
         self.drawer = DrawerSlide::open();
+        self.held = false;
+        self.repaint_all = true;
         self.ui
             .set_presentation_mode(SettingsPresentation::CenteredModal as i32);
-        self.ui.set_drawer_progress(1.0);
         let names = soundfont_names(settings, soundfonts);
         if names != self.names {
             set_soundfont_model(&self.ui, &names);
@@ -1104,6 +1128,8 @@ impl SlintOverlay {
         let count = (width as usize).saturating_mul(height as usize);
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
+        self.dirty.clear();
+        self.repaint_all = true;
         self.scale = scale_for(width, height, self.ui_scale);
         // The scale first: the size is turned into logical pixels with the scale the window has.
         self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -1128,23 +1154,12 @@ impl SlintOverlay {
         if self.glide.tick() {
             self.ui.set_motion(true);
         }
-        self.step_drawer();
-    }
-
-    /// Moves the drawer to where the clock puts it.
-    fn step_drawer(&mut self) {
-        if let Some(progress) = self.drawer.step(slint_platform::now()) {
-            self.ui.set_drawer_progress(progress);
-            self.fresh = true;
-        }
+        self.drawer.step(slint_platform::now());
     }
 
     /// Lets a drawer that is coming in finish at once: a touch on it is aimed at where it will be.
     fn settle_drawer_open(&mut self) {
-        if let Some(progress) = self.drawer.settle_open() {
-            self.ui.set_drawer_progress(progress);
-            self.fresh = true;
-        }
+        self.drawer.settle_open();
     }
 
     /// Starts the drawer on its way out. False when the modal is not a drawer (a dialog goes at
@@ -1188,6 +1203,12 @@ impl SlintOverlay {
         self.drawer.is_moving() || self.window.has_active_animations() || self.glide.is_armed()
     }
 
+    /// Whether a last whole draw is still to come (see [`Self::refresh`]), so the host should
+    /// compose again though nothing moves.
+    pub(crate) fn has_settling_to_do(&self) -> bool {
+        self.settles_at().is_some()
+    }
+
     /// Hands a pointer at window pixel `(x, y)` to the modal. A press, a move and a release are
     /// what a click, a drag on a slider and a scroll are made of.
     ///
@@ -1198,6 +1219,11 @@ impl SlintOverlay {
     pub fn dispatch_pointer(&mut self, x: f32, y: f32, phase: PointerPhase) {
         if self.drawer.is_closing() {
             return;
+        }
+        match phase {
+            PointerPhase::Press => self.held = true,
+            PointerPhase::Release | PointerPhase::Cancel => self.held = false,
+            PointerPhase::Move => {}
         }
         // A touch on a drawer that is still coming in is aimed at where it will be.
         self.settle_drawer_open();
@@ -1375,94 +1401,6 @@ impl SlintOverlay {
                 .global::<crate::slint_ui::Shown>()
                 .get_update_check()
     }
-
-    /// Draws the modal if anything changed since the last draw and returns whether it did. The
-    /// frame is then available from [`Self::copy_to_layer`] and [`Self::render`].
-    pub fn refresh(&mut self) -> bool {
-        if self.buffer.is_empty() {
-            return false;
-        }
-        let stride = self.size.0 as usize;
-        let buffer = &mut self.buffer;
-        let drew = self.window.draw_if_needed(|renderer| {
-            // A new buffer is drawn over what it holds, and the backdrop is translucent.
-            buffer.fill(PremultipliedRgbaColor::default());
-            renderer.render(buffer, stride);
-        });
-        self.fresh |= drew;
-        if drew {
-            self.glide.drawn();
-        }
-        drew
-    }
-
-    /// Draws the modal if anything changed and writes the frame to `output`, row-major, one
-    /// premultiplied `0xAARRGGBB` per pixel, `width * height` of them. Returns whether it wrote.
-    pub fn render(&mut self, output: &mut [u32]) -> bool {
-        self.refresh();
-        if !std::mem::take(&mut self.fresh) {
-            return false;
-        }
-        for (target, pixel) in output.iter_mut().zip(&self.buffer) {
-            *target = u32::from(pixel.alpha) << 24
-                | u32::from(pixel.red) << 16
-                | u32::from(pixel.green) << 8
-                | u32::from(pixel.blue);
-        }
-        true
-    }
-
-    /// Whether the last frame has not been taken since it was drawn.
-    pub fn has_fresh_frame(&self) -> bool {
-        self.fresh
-    }
-
-    /// Whether the drawer is sliding in or out. The backdrop beside it dims as it slides, so only
-    /// a card that holds still (a drawer in place, or a dialog, which never moves) leaves the
-    /// rest of the window as the last frame drew it.
-    pub fn drawer_is_moving(&self) -> bool {
-        self.drawer.is_moving()
-    }
-
-    /// Where the card stands in the window, in window pixels: the dialog in the middle, or, once
-    /// it is in place, the drawer's strip on the right edge as high as the window. Outside it
-    /// there is only the dimmed backdrop. `None` before the window has a size.
-    pub fn card_bounds(&self) -> Option<HudBounds> {
-        card::card_rect(self.presentation(), self.size, self.scale)
-    }
-
-    /// Like [`Self::copy_to_layer`], for the pixels of `region` alone (clipped to the window): the
-    /// rest of the frame is not read, nor the rest of the layer written.
-    pub fn copy_region_to_layer(&mut self, pixels: &mut [Color], region: HudBounds) {
-        self.fresh = false;
-        let stride = self.size.0 as usize;
-        let left = usize::try_from(region.x).unwrap_or(0).min(stride);
-        let right = left.saturating_add(region.width as usize).min(stride);
-        let top = usize::try_from(region.y).unwrap_or(0);
-        let bottom = top.saturating_add(region.height as usize);
-        for row in top..bottom.min(self.size.1 as usize) {
-            let (start, end) = (row * stride + left, row * stride + right);
-            let (Some(targets), Some(sources)) =
-                (pixels.get_mut(start..end), self.buffer.get(start..end))
-            else {
-                continue;
-            };
-            for (target, pixel) in targets.iter_mut().zip(sources) {
-                *target = Color::rgba(pixel.red, pixel.green, pixel.blue, pixel.alpha);
-            }
-        }
-    }
-
-    /// Writes the last frame to the overlay layer's `pixels` and marks it taken. The layer is
-    /// premultiplied like the frame (see [`wolf_host::overlay_layer`]), so each pixel is copied as it
-    /// is: no division by the alpha, which on a phone's several million pixels was most of the
-    /// time of a frame.
-    pub fn copy_to_layer(&mut self, pixels: &mut [Color]) {
-        self.fresh = false;
-        for (target, pixel) in pixels.iter_mut().zip(&self.buffer) {
-            *target = Color::rgba(pixel.red, pixel.green, pixel.blue, pixel.alpha);
-        }
-    }
 }
 
 /// A widget of the modal a front end (or a test) can aim a pointer at.
@@ -1543,22 +1481,11 @@ impl SlintOverlay {
             ModalSpot::TouchEditor => self.ui.get_touch_editor_spot(),
             ModalSpot::Outside => self.ui.get_outside_spot(),
         };
-        // A drawer that is still sliding in reports where its widgets will be.
-        let drawer_width = (self.size.0 as f32 / self.scale * DRAWER_SHARE).min(DRAWER_MAX_WIDTH);
-        let slid = if self.presentation() == SettingsPresentation::SideDrawer {
-            (1.0 - self.drawer.progress()) * drawer_width
-        } else {
-            0.0
-        };
+        // The component holds a drawer in place while it slides, so these are where its widgets
+        // will be.
         #[allow(clippy::cast_possible_truncation)]
         let at = |logical: f32| (logical * self.scale).round() as i32;
-        // The backdrop beside a drawer is measured from where the drawer's edge will be.
-        let x = if which == ModalSpot::Outside && slid > 0.0 {
-            (self.size.0 as f32 / self.scale - drawer_width) / 2.0
-        } else {
-            spot.x - slid
-        };
-        (at(x), at(spot.y))
+        (at(spot.x), at(spot.y))
     }
 
     /// How the modal stands in the window.
@@ -1577,10 +1504,8 @@ impl SlintOverlay {
             if mode == SettingsPresentation::SideDrawer {
                 // A drawer slides in from the edge; a dialog is there at once.
                 self.drawer.start_open(slint_platform::now());
-                self.ui.set_drawer_progress(0.0);
             } else {
                 self.drawer = DrawerSlide::open();
-                self.ui.set_drawer_progress(1.0);
             }
             self.fresh = true;
         }

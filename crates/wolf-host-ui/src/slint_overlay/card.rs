@@ -18,6 +18,8 @@ pub(super) const DRAWER_MAX_WIDTH: f32 = 480.0;
 /// pixels, as `modal-width` and `modal-height` in the component.
 const DIALOG_MARGIN: f32 = 24.0;
 const DIALOG_MAX_SIZE: (f32, f32) = (520.0, 680.0);
+/// The radius of the card's corners in logical pixels, as in the component.
+pub(super) const CARD_RADIUS: f32 = 16.0;
 /// Window pixels added around the card's bounds, for the rounding of its edges.
 pub(super) const CARD_BLEED: u32 = 2;
 
