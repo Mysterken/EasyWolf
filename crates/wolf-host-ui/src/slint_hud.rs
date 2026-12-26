@@ -610,9 +610,12 @@ impl SlintHud {
         if width == 0 {
             return;
         }
+        // A pill as wide as a narrow window starts past its left edge by the margin: what would
+        // fall past the right edge is left out, not written into the next row.
+        let shown = width.min((layer_width as usize).saturating_sub(x));
         for (row, source) in self.buffer.chunks_exact(width).take(height).enumerate() {
             let start = (y + row) * layer_width as usize + x;
-            let Some(target) = pixels.get_mut(start..start + width) else {
+            let Some(target) = pixels.get_mut(start..start + shown) else {
                 break;
             };
             for (target, pixel) in target.iter_mut().zip(source) {

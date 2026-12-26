@@ -2096,3 +2096,25 @@ fn the_smoothness_settings_reach_the_host_at_the_start_and_after_an_edit() {
     assert!(host.subpixel_scrolling);
     assert_eq!(host.camera_smoothing, CameraSmoothing::Subtle);
 }
+
+#[test]
+fn a_pill_wider_than_the_window_does_not_spill_into_the_next_row() {
+    // A narrow portrait screen: the detailed pill is as wide as the window and starts past its
+    // left edge.
+    let (w, h) = (1080, 2400);
+    let mut session = SettingsSession::new(PlayerSettings {
+        hud_mode: HudMode::Detailed,
+        hud_corner: HudCorner::TopLeft,
+        ..PlayerSettings::default()
+    });
+    let layer = session.compose(w, h, &HudStats::default());
+    let drawn = layer.drawn()[0];
+    assert!(drawn.x > 0 && drawn.x + drawn.width == w, "{drawn:?}");
+    let spilled = layer
+        .pixels()
+        .chunks_exact(w as usize)
+        .flat_map(|row| &row[..drawn.x as usize])
+        .filter(|pixel| pixel.a != 0)
+        .count();
+    assert_eq!(spilled, 0);
+}
