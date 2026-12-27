@@ -77,7 +77,7 @@ tempfile = "3"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # The system's file dialogs for "Add Game" and "Change Icon": the portal on Linux, so no GTK is
 # linked. `pollster` waits for their answer on a thread of its own.
-pollster = "0.4"
+pollster = "1"
 rfd = "0.18"
 
 # Physical gamepads (D-pad, buttons, left stick; command 123's pad device): see `linux-gamepad`.
