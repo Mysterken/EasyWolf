@@ -1,7 +1,5 @@
 <div align="center">
-  <img src="assets/branding/easywolf_logo.svg" alt="EasyWolf Logo" width="128" height="128">
-  <h1>EasyWolf</h1>
-  <p><strong>A clean-room Rust runtime for WOLF RPG Editor games.</strong></p>
+  <h1><img src="docs/public/images/banner.png" alt="EasyWolf: play WOLF RPG Editor games on Android, Linux, Windows, macOS and the web. Free and open source." width="100%"></h1>
 
   <p>
     <a href="https://mysterken.github.io/EasyWolf/play/"><img src="https://img.shields.io/badge/Play_Online-Web_Player-FF5722?style=for-the-badge&logoColor=white&logo=googlechrome" alt="Play Online in Browser"></a>
