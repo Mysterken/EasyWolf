@@ -38,6 +38,14 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
   - **Patch Manager:** Layer translation or gameplay mods non-destructively (**+ Add patch**, reorder load priority `#1`, `#2`, …, or **Reset to original**).
   - **Remove from Library:** Remove the entry from your shelf (or delete imported files).
 
+### New Versions
+
+When the app opens its library, it asks GitHub for the latest release, at most once a day. When there is a newer one, a line below the games says **EasyWolf X is available**, with **View** (opens the release page in your browser) and **Dismiss** (that version is not named again; a later one is). With a controller, press down from the last row of games to reach the line, then `A`. Pre-releases are not announced.
+
+- **What is sent:** a plain request to `api.github.com` with the client name `EasyWolf-App`. No identifier, no game, nothing about you. As with any web request, GitHub sees your IP address.
+- **Turn it off:** switch off **Check for Updates Automatically** in **Settings → System**. The **Check for Updates** button there still checks when you press it.
+- **Packaged games** have no library and never check.
+
 ## Step 3: Controls, Touch Layout Editor, and Gamepads
 
 ### Touch Gestures

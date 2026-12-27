@@ -35,6 +35,7 @@ use wolf_host::preferences::SettingsStore;
 use wolf_host::saves::folder_summary;
 use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
 use wolf_host::sideload::GameDescriptor;
+use wolf_host::update_check::UpdateCheck;
 use wolf_host::{ArchiveNames, ContainerRegistry, composite_onto, resolve_ignoring_case};
 use wolf_host_ui::{
     About, InputHintMode, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession,
@@ -54,6 +55,9 @@ use crate::ui_feedback::UiFeedback;
 use crate::window_scale::keep_size_across_scale_change;
 
 mod actions;
+mod updates;
+
+pub use updates::Releases;
 
 pub use actions::{FilePicker, PickKind};
 
@@ -145,6 +149,10 @@ type LogExporter = Box<dyn FnMut() -> String>;
 
 /// What the shelf knows, apart from the window.
 pub struct Shelf {
+    /// How releases are looked up and their pages opened; `None` asks nothing.
+    releases: Option<Releases>,
+    /// The check under way.
+    updates: UpdateCheck,
     library: DiskLibrary,
     games: Vec<GameDescriptor>,
     screen: SlintLauncher,
@@ -203,6 +211,8 @@ impl Shelf {
             updates: false,
         }));
         let mut shelf = Self {
+            releases: None,
+            updates: UpdateCheck::default(),
             library,
             games: Vec::new(),
             screen,
@@ -499,6 +509,8 @@ impl Shelf {
             LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
             LauncherUiEvent::SavePackageProfile => self.save_profile(),
             LauncherUiEvent::DismissMessage => self.screen.set_message(None, false),
+            LauncherUiEvent::ViewUpdate => self.view_update(),
+            LauncherUiEvent::DismissUpdate => self.dismiss_update(),
             // Says that the details sheet came up; the desktop adds nothing to it.
             LauncherUiEvent::OpenDetails(_) => {}
             // The buttons of these are not on the desktop shelf. One that shows all the same
@@ -606,6 +618,7 @@ impl Shelf {
     /// button defers it, so a slider drag saves once) and "Export Logs" is answered.
     fn settings_touched(&mut self, held: bool) {
         self.keep_settings(held);
+        self.serve_update_requests();
         if self.session.take_log_export() {
             let status = (self.export_logs)();
             self.session.set_export_status(status);
@@ -1152,6 +1165,9 @@ impl ApplicationHandler for ShelfApp {
         if self.shelf.screen.is_animating() || self.shelf.settings_are_animating() {
             self.redraw();
         }
+        if self.shelf.poll_updates() {
+            self.redraw();
+        }
         let packed = self.shelf.poll_pack();
         if self.shelf.poll_work() || packed {
             self.redraw();
@@ -1182,8 +1198,16 @@ pub fn run(
     library: DiskLibrary,
     store: SettingsStore,
     pack: Option<PackCommand>,
+    releases: Option<Releases>,
 ) -> Result<Choice, Box<dyn std::error::Error>> {
-    let shelf = Shelf::new(library, store).with_feedback(UiFeedback::on_device());
+    let mut shelf = Shelf::new(library, store).with_feedback(UiFeedback::on_device());
+    if let Some(releases) = releases {
+        shelf = shelf.with_releases(releases);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        shelf.auto_check_updates(now);
+    }
     let mut app = ShelfApp {
         shelf: match pack {
             Some(command) => shelf.with_pack(command),
@@ -1206,6 +1230,8 @@ pub fn run(
 
 #[cfg(test)]
 mod pc_tests;
+#[cfg(test)]
+mod update_tests;
 
 #[cfg(test)]
 mod tests {

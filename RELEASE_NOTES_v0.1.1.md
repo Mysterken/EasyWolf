@@ -23,6 +23,16 @@ changes on every system.
 - The option "get the value without effect correction" works.
 - An event half a step off a map edge no longer blocks the opposite edge.
 
+## A message when a new version is out
+
+- When a newer release is out, the library says so on one line below the games,
+  on Android and on computers, with **View** and **Dismiss**. A dismissed
+  version is not named again.
+- The Windows, Linux and macOS player now asks GitHub for the latest release
+  too, at most once a day when the library opens, and from **Check for
+  Updates** in Settings > System. The request carries nothing about you. Turn
+  off **Check for Updates Automatically** to stop it.
+
 ## New on computers
 
 - Right-click a game for its menu.

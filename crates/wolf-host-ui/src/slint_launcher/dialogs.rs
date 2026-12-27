@@ -30,6 +30,12 @@ impl SlintLauncher {
             events.push(LauncherUiEvent::KeepArchive);
         } else if self.has_dialog() {
             return false;
+        } else if self.update_focus > 0 {
+            events.push(if self.update_focus == 1 {
+                LauncherUiEvent::ViewUpdate
+            } else {
+                LauncherUiEvent::DismissUpdate
+            });
         } else {
             drop(events);
             let Some(at) = self.activate_focused() else {
@@ -103,6 +109,7 @@ impl SlintLauncher {
     /// Keeps the focus on a card that is shown: the first when there was none, the last when the
     /// cards got fewer.
     pub(super) fn keep_focus(&mut self) {
+        self.leave_update();
         let count = self.shown_count();
         let at = if count == 0 {
             -1
@@ -469,6 +476,11 @@ impl SlintLauncher {
     /// The Back key: closes the sheet that is up, or asks to cancel the work that runs. False
     /// when the library shows alone, so that Back leaves the app.
     pub fn back(&mut self) -> bool {
+        (!self.has_dialog() && self.leave_update()) || self.close_top()
+    }
+
+    /// Closes the menu, sheet or question that is on top. True when one was.
+    fn close_top(&mut self) -> bool {
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
         if ui.get_menu_open() {

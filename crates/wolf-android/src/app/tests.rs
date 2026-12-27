@@ -1,9 +1,9 @@
-use super::launcher::is_project_link;
 use super::*;
 use pretty_assertions::assert_eq;
 use std::cell::Cell;
 use std::rc::Rc;
 use wolf_core::{InputSnapshot, TextInputRequest};
+use wolf_host::update_check::is_project_link;
 use wolf_host::{AssetLoader, CameraSmoothing, PortraitPosition, ScaleMode, TextEntry};
 use wolf_host_ui::LauncherSpot;
 
@@ -4197,6 +4197,69 @@ mod about {
             Some("https://github.com/mysterken/EasyWolf/releases/tag/v99.0.0"),
             "the link is made from the tag, not taken from the answer"
         );
+    }
+
+    fn line(app: &MobileApp) -> Option<String> {
+        match &app.mode {
+            Mode::Launcher(scene) => scene.update_line(),
+            Mode::Game => None,
+        }
+    }
+
+    const LINE: &str = "EasyWolf 99.0.0 is available";
+
+    #[test]
+    fn the_library_names_a_newer_version_and_opens_its_page_or_dismisses_it_for_good() {
+        let (mut app, picker, home) = web_app(Some(NEWER));
+        assert_eq!(line(&app), None);
+        app.auto_check_for_updates_at(1_700_000_000);
+        tick_until(&mut app, |app| line(app).is_some());
+        assert_eq!(line(&app).as_deref(), Some(LINE));
+        app.on_resize(PhysicalSize::new(1080, 2376));
+        tick(&mut app);
+        tap_spot(&mut app, LauncherSpot::UpdateView);
+        assert_eq!(
+            *picker.urls.lock().unwrap(),
+            ["https://github.com/mysterken/EasyWolf/releases/tag/v99.0.0"]
+        );
+        tap_spot(&mut app, LauncherSpot::UpdateDismiss);
+        assert_eq!(line(&app), None);
+        let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+        assert_eq!(kept.dismissed_update_tag, "v99.0.0");
+
+        // Saving the settings keeps the dismissal.
+        app.save_settings(false);
+        let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+        assert_eq!(kept.dismissed_update_tag, "v99.0.0");
+    }
+
+    #[test]
+    fn an_automatic_check_that_fails_says_nothing_and_a_pressed_one_says_so() {
+        let (mut app, picker, _home) = web_app(None);
+        app.auto_check_for_updates_at(1_700_000_000);
+        tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
+        assert_eq!(status(&app), UpdateStatus::Unknown);
+        assert_eq!(line(&app), None);
+        assert_eq!(picker.fetches.load(Ordering::Relaxed), 1);
+        assert_eq!(checked(&mut app), UpdateStatus::Failed);
+    }
+
+    #[test]
+    fn the_next_start_names_the_version_it_learned_before() {
+        let (mut app, _picker, home) = web_app(Some(NEWER));
+        app.auto_check_for_updates_at(1_700_000_000);
+        tick_until(&mut app, |app| line(app).is_some());
+        let picker = Arc::new(FakePicker::default());
+        picker.web.store(true, Ordering::Relaxed);
+        let mut again = rig(1, Some(picker.clone()), None).app;
+        again.set_settings(
+            home.0.join("internal/settings.ini"),
+            home.0.join("Soundfonts"),
+        );
+        again.auto_check_for_updates_at(1_700_000_005);
+        tick(&mut again);
+        assert_eq!(line(&again).as_deref(), Some(LINE));
+        assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
     }
 
     #[test]

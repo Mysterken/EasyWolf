@@ -170,7 +170,7 @@ pub struct MobileApp {
     /// The picker is open for this purpose: its answer is polled for.
     awaiting_pick: Option<PickPurpose>,
     /// The request for the newest release that is under way, answered with its text.
-    update_check: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    update_check: wolf_host::update_check::UpdateCheck,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
     /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
@@ -374,7 +374,7 @@ impl MobileApp {
             library: None,
             picker: None,
             awaiting_pick: None,
-            update_check: None,
+            update_check: wolf_host::update_check::UpdateCheck::default(),
             import: None,
             pending_archive_cleanup: None,
             import_request: None,

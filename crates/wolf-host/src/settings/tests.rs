@@ -140,6 +140,8 @@ fn everything_changed() -> PlayerSettings {
         shared_folder_asked: true,
         auto_check_updates: false,
         last_update_check_epoch: 1_700_000_000,
+        known_update_tag: "v0.2.0".into(),
+        dismissed_update_tag: "v0.1.9".into(),
         favorites: vec!["Orchard".into(), "Dark Forest".into()],
         shared_games_dir: Some("/storage/emulated/0/Games".into()),
         unknown: vec![("futuristic_option".into(), "super_turbo".into())],
@@ -1268,4 +1270,32 @@ fn a_saved_cross_is_kept_under_the_automatic_default() {
         PlayerSettings::parse("dpad_style=auto\n").dpad_style,
         DpadStyle::Automatic
     );
+}
+
+#[test]
+fn the_update_versions_are_the_apps_and_survive_a_save_and_a_load() {
+    let settings = PlayerSettings {
+        known_update_tag: "v0.2.0".to_owned(),
+        dismissed_update_tag: "v0.1.5".to_owned(),
+        ..PlayerSettings::default()
+    };
+    assert_eq!(PlayerSettings::parse(&settings.to_text()), settings);
+    assert!(!PlayerSettings::default().to_text().contains("update_tag"));
+    let odd = PlayerSettings::parse("known_update=<b>\ndismissed_update=a b\n");
+    assert_eq!(
+        (
+            odd.known_update_tag.as_str(),
+            odd.dismissed_update_tag.as_str()
+        ),
+        ("", "")
+    );
+
+    let layered =
+        PlayerSettings::parse_override(&settings, "known_update=v9.0.0\ndismissed_update=v9.0.0\n");
+    assert_eq!(layered.known_update_tag, "v0.2.0");
+    assert_eq!(layered.dismissed_update_tag, "v0.1.5");
+
+    let mut stale = PlayerSettings::default();
+    stale.keep_update_state_from(&settings);
+    assert_eq!(stale, settings);
 }

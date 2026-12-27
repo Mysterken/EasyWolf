@@ -517,6 +517,7 @@ fn choose_game(
                 shelf::disk_library(root, std::rc::Rc::clone(registry)),
                 store,
                 pack_ui,
+                library_releases(manifest::embedded_manifest_of_current_exe().is_some()),
             )? {
                 shelf::Choice::Game { path, settings } => {
                     Ok(Some((Some(path), settings, Some(event_loop))))
@@ -526,6 +527,13 @@ fn choose_game(
         }
         argument => Ok(Some((argument, None, None))),
     }
+}
+
+/// How the library looks for a newer release: not at all in a packaged game (an executable with a
+/// distribution profile of its own), which says nothing of this program's releases. A game
+/// started directly shows no library, so nothing is asked for it either.
+fn library_releases(packaged: bool) -> Option<shelf::Releases> {
+    (!packaged).then(shelf::Releases::system)
 }
 
 /// The boot log's summary of the game: where it comes from, what is synthetic, its title,
@@ -740,6 +748,23 @@ fn fonts_summary(host: &wolf_host::EngineHost) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_started_directly_shows_no_library_and_so_asks_nothing() {
+        let registry = std::rc::Rc::new(ContainerRegistry::default());
+        let game = PathBuf::from("stand-in");
+        let (path, settings, event_loop) = choose_game(Some(game.clone()), None, &registry)
+            .unwrap()
+            .unwrap();
+        assert_eq!((path, settings), (Some(game), None));
+        assert!(event_loop.is_none(), "no library window was opened");
+    }
+
+    #[test]
+    fn a_packaged_game_looks_for_no_release() {
+        assert!(library_releases(true).is_none());
+        assert!(library_releases(false).is_some());
+    }
     use pretty_assertions::assert_eq;
     use wolf_host::sideload::test_support::zip;
     use wolf_host::stub_container::{container, registry as stub_registry};

@@ -2,6 +2,9 @@
 //! storage rows, the SoundFont choice and the update check.
 
 use super::*;
+use wolf_host::update_check::{
+    APP_VERSION, Release, UpdateStatus, is_project_link, known_release, line_release,
+};
 /// The rows of the options sheet that choose the folder of the games: the choice, and the way back
 /// to the default folder while one was chosen.
 pub(super) fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_scene::SettingsRow> {
@@ -21,15 +24,6 @@ pub(super) fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_s
         });
     }
     rows
-}
-
-/// Whether `url` is a page of this project's repository: the one link the app opens in the
-/// browser. The repository's address followed by nothing or by a path, so a longer repository name
-/// does not pass.
-pub(super) fn is_project_link(url: &str) -> bool {
-    use wolf_host::update_check::REPOSITORY_URL;
-    url.strip_prefix(REPOSITORY_URL)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// What the launcher says where there is no system picker to add games with.
@@ -71,7 +65,7 @@ impl MobileApp {
         let (links, updates) = (has(|p| p.can_open_url()), has(|p| p.can_fetch_release()));
         self.session
             .set_about((links || updates).then(|| wolf_host_ui::About {
-                version: wolf_host::update_check::APP_VERSION.to_owned(),
+                version: APP_VERSION.to_owned(),
                 links,
                 updates,
             }));
@@ -92,6 +86,14 @@ impl MobileApp {
         let Some(store) = &mut self.settings else {
             return;
         };
+        // A version learned by an earlier run is named at once, before any look.
+        let kept = store.settings();
+        if kept.auto_check_updates
+            && let Some(release) = known_release(&kept.known_update_tag, APP_VERSION)
+        {
+            self.session
+                .set_update_status(UpdateStatus::Available(release));
+        }
         if !store.settings().update_check_due(now) {
             return;
         }
@@ -99,7 +101,7 @@ impl MobileApp {
             .picker
             .as_ref()
             .is_some_and(|picker| picker.can_fetch_release());
-        if !can_fetch || self.update_check.is_some() {
+        if !can_fetch || self.update_check.is_running() {
             return;
         }
         // Written first: a check that fails (no network) still counts, or an offline phone would
@@ -107,15 +109,16 @@ impl MobileApp {
         if let Err(message) = store.set_last_update_check(now) {
             log::warn!("{message}");
         }
-        self.check_for_updates();
+        self.start_update_check(false);
     }
 
-    /// Looks for a newer release in the background and tells the About section how it went. Does
-    /// nothing while a look is under way or where the platform cannot reach the web.
+    /// Looks for a newer release because the player pressed the button, in the background, and
+    /// tells the About section how it went. Does nothing where the platform cannot reach the web.
     pub fn check_for_updates(&mut self) {
-        if self.update_check.is_some() {
-            return;
-        }
+        self.start_update_check(true);
+    }
+
+    fn start_update_check(&mut self, asked: bool) {
         let Some(picker) = self
             .picker
             .clone()
@@ -123,33 +126,69 @@ impl MobileApp {
         else {
             return;
         };
-        self.session
-            .set_update_status(wolf_host::update_check::UpdateStatus::Checking);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // The app may be gone when the answer comes: nobody to tell.
-            let _ = sender.send(picker.fetch_latest_release());
-        });
-        self.update_check = Some(receiver);
-        self.overlay_dirty = true;
+        let before = self.session.update_status();
+        if self
+            .update_check
+            .start(asked, before, move || picker.fetch_latest_release())
+        {
+            self.session.set_update_status(UpdateStatus::Checking);
+            self.overlay_dirty = true;
+        }
     }
 
-    /// Takes the answer of the check for a newer release when it has come.
+    /// Takes the answer of the check for a newer release when it has come, and keeps the line of
+    /// the library in step.
     pub(super) fn poll_update_check(&mut self) {
-        use std::sync::mpsc::TryRecvError;
-        let Some(receiver) = &self.update_check else {
-            return;
-        };
-        let status = match receiver.try_recv() {
-            Ok(answer) => answer.map_or(wolf_host::update_check::UpdateStatus::Failed, |json| {
-                wolf_host::update_check::status_for(&json, wolf_host::update_check::APP_VERSION)
-            }),
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => wolf_host::update_check::UpdateStatus::Failed,
-        };
-        self.update_check = None;
-        self.session.set_update_status(status);
-        self.overlay_dirty = true;
+        if let Some(finished) = self.update_check.poll(APP_VERSION) {
+            self.session.set_update_status(finished.status);
+            if let Some(tag) = finished.learned
+                && let Some(store) = &mut self.settings
+                && let Err(message) = store.set_known_update(tag)
+            {
+                log::warn!("{message}");
+            }
+            self.overlay_dirty = true;
+        }
+        self.sync_update_line();
+    }
+
+    /// The newer release the library's line names: none in a packaged game (no library), or where
+    /// no link can be opened.
+    fn update_shown(&self) -> Option<Release> {
+        self.library.as_ref()?;
+        self.picker
+            .as_ref()
+            .filter(|picker| picker.can_open_url())?;
+        line_release(
+            self.session.update_status(),
+            self.settings.as_ref()?.settings(),
+            APP_VERSION,
+        )
+    }
+
+    fn sync_update_line(&mut self) {
+        let release = self.update_shown();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_update(release.as_ref());
+        }
+    }
+
+    /// "View" on the line: the release's page in the browser.
+    pub(super) fn view_update(&mut self) {
+        if let (Some(release), Some(picker)) = (self.update_shown(), &self.picker) {
+            picker.open_url(&release.url());
+        }
+    }
+
+    /// "Dismiss" on the line: this version is not named again.
+    pub(super) fn dismiss_update(&mut self) {
+        if let Some(release) = self.update_shown()
+            && let Some(store) = &mut self.settings
+            && let Err(message) = store.set_dismissed_update(release.tag)
+        {
+            log::warn!("{message}");
+        }
+        self.sync_update_line();
     }
 
     /// "Export Logs": hands the log to the system's share sheet and tells the modal.
@@ -256,6 +295,8 @@ impl MobileApp {
             LauncherEvent::KeepArchive => self.pending_archive_cleanup = None,
             LauncherEvent::DeleteArchive => self.delete_archive(),
             LauncherEvent::OpenSettings => self.open_settings(),
+            LauncherEvent::ViewUpdate => self.view_update(),
+            LauncherEvent::DismissUpdate => self.dismiss_update(),
             LauncherEvent::OpenGameSettings(index) => self.open_game_settings(index),
             LauncherEvent::AllowSharedFolder => self.allow_shared_folder(),
             LauncherEvent::SkipSharedFolder => self.remember_shared_folder_asked(),

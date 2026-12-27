@@ -37,6 +37,11 @@ export component LauncherWindow inherits Window {
     in property <bool> has-message: false;
     in property <bool> message-is-notice: false;
 
+    // The line about a newer version: empty for none. `update-focus` is 1 on "View" and 2 on
+    // "Dismiss" while the keys are on the line.
+    in property <string> update-text: "";
+    in property <int> update-focus: 0;
+
     // The saves sheet.
     in property <string> saves-summary: "";
     in property <bool> saves-can-undo: false;
@@ -228,6 +233,8 @@ export component LauncherWindow inherits Window {
     callback skip-shared-folder();
     callback option-selected(int);
     callback dismiss-message();
+    callback view-update();
+    callback dismiss-update();
     callback toggle-favorite(int);
     callback save-details(int);
     callback change-icon();
@@ -270,12 +277,14 @@ export component LauncherWindow inherits Window {
     property <length> bar-h: 56px;
     property <bool> search-shown: root.search-open && root.library-count > 0;
     property <length> search-h: root.search-shown ? 52px : 0px;
-    // The strip at the bottom: the message, the import, or else the hints of the controls.
+    property <length> update-h: root.update-text != "" ? 48px : 0px;
+    // The strip at the bottom: a newer version, the message, the import, or else the hints of the
+    // controls.
     property <length> footer-h: root.input-hint-mode > 0 && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
     // The line above the games that says what it lists and how many, and how they are ordered.
     // It stays while the filter shows no game, as the chips are the way back.
     property <length> sub-h: root.library-count > 0 ? 38px : 0px;
-    property <length> strip-h: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px) + root.footer-h;
+    property <length> strip-h: root.update-h + (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px) + root.footer-h;
 
     background: Pal.bg;
 
@@ -402,6 +411,8 @@ export component LauncherWindow inherits Window {
     out property <Spot> all-chip-spot: all-chip.spot;
     out property <Spot> favorites-chip-spot: favorites-chip.spot;
     out property <Spot> cancel-import-spot: cancel-import-btn.spot;
+    out property <Spot> update-view-spot: { x: update-view.absolute-position.x + update-view.width / 2, y: update-view.absolute-position.y + update-view.height / 2 };
+    out property <Spot> update-dismiss-spot: { x: update-dismiss.absolute-position.x + update-dismiss.width / 2, y: update-dismiss.absolute-position.y + update-dismiss.height / 2 };
     out property <Spot> message-spot: { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
 
     // "/" opens the search from a keyboard, when no field has the keys.
@@ -864,8 +875,70 @@ export component LauncherWindow inherits Window {
                 width: parent.width;
                 y: parent.height - root.strip-h;
                 height: root.strip-h;
-                message-strip := Rectangle {
+                Rectangle {
                     y: 0px;
+                    visible: root.update-h > 0px;
+                    height: root.update-h;
+                    background: Pal.surface-raised;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Pal.outline;
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 8px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
+                        Text {
+                            text: root.update-text;
+                            color: Pal.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            overflow: elide;
+                        }
+                        update-view := Rectangle {
+                            width: 60px;
+                            border-radius: 8px;
+                            border-width: root.update-focus == 1 ? 2px : 0px;
+                            border-color: Pal.primary;
+                            background: update-view-touch.has-hover ? Pal.surface-hi : transparent;
+                            Text {
+                                text: "View";
+                                color: Pal.primary;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            update-view-touch := TouchArea {
+                                clicked => { root.view-update(); }
+                            }
+                        }
+                        update-dismiss := Rectangle {
+                            width: 80px;
+                            border-radius: 8px;
+                            border-width: root.update-focus == 2 ? 2px : 0px;
+                            border-color: Pal.primary;
+                            background: update-dismiss-touch.has-hover ? Pal.surface-hi : transparent;
+                            Text {
+                                text: "Dismiss";
+                                color: Pal.muted;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            update-dismiss-touch := TouchArea {
+                                clicked => { root.dismiss-update(); }
+                            }
+                        }
+                    }
+                }
+                message-strip := Rectangle {
+                    y: root.update-h;
                     visible: root.has-message;
                     height: root.has-message ? 56px : 0px;
                     background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
@@ -903,7 +976,7 @@ export component LauncherWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    y: root.has-message ? 56px : 0px;
+                    y: root.update-h + (root.has-message ? 56px : 0px);
                     visible: root.is-importing;
                     height: root.is-importing ? 116px : 0px;
                     background: Pal.bg;
@@ -990,7 +1063,7 @@ export component LauncherWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    y: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
+                    y: root.update-h + (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
                     visible: root.footer-h > 0px;
                     height: root.footer-h;
                     background: Pal.bg;

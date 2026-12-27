@@ -69,6 +69,10 @@ pub enum LauncherUiEvent {
     KeepArchive,
     /// "Delete Archive" on that question.
     DeleteArchive,
+    /// "View" on the line that names a newer version.
+    ViewUpdate,
+    /// "Dismiss" on that line.
+    DismissUpdate,
     /// The gear: open the settings.
     OpenSettings,
     /// "Pick Game Folder".
@@ -301,6 +305,10 @@ pub enum LauncherSpot {
     Option(usize),
     /// The message at the bottom.
     Message,
+    /// "View" on the line about a newer version.
+    UpdateView,
+    /// "Dismiss" on that line.
+    UpdateDismiss,
 }
 
 /// Which controls the player is using, so that the launcher hints at the keys of those and of no
@@ -619,6 +627,9 @@ pub struct SlintLauncher {
     package_opened_title: String,
     /// The card a controller's D-pad stands on, a place among the cards shown; -1 for none.
     focused: i32,
+    /// Where the keys stand on the line about a newer version: 0 not on it, 1 "View", 2
+    /// "Dismiss". The card keeps its place in `focused` meanwhile.
+    update_focus: i32,
     /// What each game (by slug) was found to read, in words ([`Self::set_controls`]).
     controls: std::collections::HashMap<String, String>,
     /// The details sheet has been up since [`LauncherUiEvent::OpenDetails`] was raised.
@@ -690,6 +701,7 @@ impl SlintLauncher {
             details_icon: None,
             package_opened_title: String::new(),
             focused: -1,
+            update_focus: 0,
             controls: std::collections::HashMap::new(),
             details_announced: false,
             patches: Vec::new(),
@@ -752,6 +764,8 @@ impl SlintLauncher {
             let events = Rc::clone(&self.events);
             move |_path| events.borrow_mut().push(LauncherUiEvent::DeleteArchive)
         });
+        ui.on_view_update(push(LauncherUiEvent::ViewUpdate));
+        ui.on_dismiss_update(push(LauncherUiEvent::DismissUpdate));
         ui.on_open_settings(push(LauncherUiEvent::OpenSettings));
         ui.on_add_game_folder(push(LauncherUiEvent::AddGameFolder));
         ui.on_add_game_file(push(LauncherUiEvent::AddGameFile));
@@ -797,6 +811,50 @@ impl SlintLauncher {
     }
 
     // ----- what the library shows -----
+
+    /// Says that `release` is out on a line below the shelf, or takes the line away.
+    pub fn set_update(&mut self, release: Option<&wolf_host::update_check::Release>) {
+        let text = release.map_or_else(String::new, |release| {
+            format!("EasyWolf {} is available", release.version())
+        });
+        if self.ui.get_update_text() != text.as_str() {
+            self.ui.set_update_text(text.into());
+            if release.is_none() {
+                self.leave_update();
+            }
+            self.fresh = true;
+        }
+    }
+
+    /// The words of that line while it shows.
+    pub fn update_line(&self) -> Option<String> {
+        let text = self.ui.get_update_text();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    /// Moves the keys onto the line (`at` 1 or 2) or along it.
+    fn focus_update(&mut self, at: i32) {
+        if at != self.update_focus {
+            self.update_focus = at;
+            self.ui.set_update_focus(at);
+            // The ring leaves the card; the card keeps its place.
+            self.ui.set_focused_index(-1);
+            self.cues.push(UiCue::FocusTick);
+            self.fresh = true;
+        }
+    }
+
+    /// The keys go back to the cards.
+    pub(super) fn leave_update(&mut self) -> bool {
+        if self.update_focus == 0 {
+            return false;
+        }
+        self.update_focus = 0;
+        self.ui.set_update_focus(0);
+        self.ui.set_focused_index(self.focused);
+        self.fresh = true;
+        true
+    }
 
     /// Draws text in `font`, a face of the device, when it must be rasterized here; `None` is the
     /// built-in 8x8 font.
@@ -1006,6 +1064,7 @@ impl SlintLauncher {
 
     /// Puts the focus on card `at` (kept among the cards shown) and scrolls it into view.
     pub fn set_focused_index(&mut self, at: i32) {
+        self.leave_update();
         let count = self.shown_count();
         let at = if count == 0 {
             -1
@@ -1023,16 +1082,35 @@ impl SlintLauncher {
 
     /// The focus moves to the next card.
     pub fn focus_next(&mut self) {
+        let past_the_cards = self.shown_count() == 0 || self.focused + 1 >= self.shown_count();
+        if self.update_focus > 0 || (past_the_cards && self.update_line().is_some()) {
+            self.focus_update((self.update_focus + 1).min(2));
+            return;
+        }
         self.set_focused_index(self.focused.saturating_add(1));
     }
 
     /// The focus moves to the previous card.
     pub fn focus_prev(&mut self) {
+        match self.update_focus {
+            0 => {}
+            1 => {
+                self.leave_update();
+                return;
+            }
+            _ => {
+                self.focus_update(1);
+                return;
+            }
+        }
         self.set_focused_index(self.focused.saturating_sub(1));
     }
 
     /// The focus moves up a row of `cols` cards (to the first card from the first row).
     pub fn focus_up(&mut self, cols: usize) {
+        if self.leave_update() {
+            return;
+        }
         let step = index(cols.max(1));
         self.set_focused_index(self.focused.saturating_sub(step));
     }
@@ -1040,12 +1118,26 @@ impl SlintLauncher {
     /// The focus moves down a row of `cols` cards; the last row's short end takes it to the last
     /// card.
     pub fn focus_down(&mut self, cols: usize) {
+        if self.update_focus > 0 {
+            return;
+        }
         let step = index(cols.max(1));
+        let count = self.shown_count();
+        // Below the last row is the line about a newer version.
+        let last_row =
+            count == 0 || (self.focused >= 0 && self.focused / step == (count - 1) / step);
+        if last_row && self.update_line().is_some() {
+            self.focus_update(1);
+            return;
+        }
         self.set_focused_index(self.focused.saturating_add(step));
     }
 
     /// The place in the library of the game the focus is on.
     pub fn activate_focused(&self) -> Option<usize> {
+        if self.update_focus > 0 {
+            return None;
+        }
         let games = self.ui.get_games();
         let row = usize::try_from(self.focused).ok()?;
         place(slint::Model::row_data(&games, row)?.id)
@@ -1056,3 +1148,5 @@ impl SlintLauncher {
 mod cue_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;

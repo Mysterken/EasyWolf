@@ -321,7 +321,7 @@ impl Shelf {
                         );
                     }
                 }
-                None => self.store.save(self.session.settings()),
+                None => self.store_settings(),
             }
         }
         if !self.session.is_open() && self.game_scope.take().is_some() {

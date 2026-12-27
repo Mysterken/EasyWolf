@@ -75,6 +75,14 @@ Keyboard shortcuts of the library:
 | `Delete` | Remove the picked game, after asking |
 | `Escape` | Close the menu or sheet |
 
+### New Versions
+
+When the library opens, EasyWolf asks GitHub for its latest release, at most once a day. When there is a newer one, a line below the games says **EasyWolf X is available**, with **View** (opens the release page in your browser) and **Dismiss** (that version is not named again; a later one is). With the keyboard, press `Down` from the last row of games to reach the line, then `Enter`. Pre-releases are not announced.
+
+- **What is sent:** a plain request to `api.github.com` with the client name `EasyWolf-App`. No identifier, no game, nothing about you. As with any web request, GitHub sees your IP address.
+- **Turn it off:** switch off **Check for Updates Automatically** in **Settings → System**. The **Check for Updates** button there still checks when you press it.
+- **Never checked:** when a game is started directly, and in a packaged game.
+
 The **Saves Manager** and **Patch Manager** are in the [Android app](quickstart_android.md) only.
 
 ## Step 3: Controls, Settings, and Hotkeys

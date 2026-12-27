@@ -37,6 +37,10 @@ pub enum LauncherEvent {
     PickFile,
     /// Stop the import that is running.
     CancelImport,
+    /// "View" on the line about a newer version.
+    ViewUpdate,
+    /// "Dismiss" on that line.
+    DismissUpdate,
     /// Remove game `n` of the list (confirmed).
     Remove(usize),
     /// "Install Game" of the `.7z` / `.rar` card `n` of the list: unpack it into the library.
@@ -651,6 +655,8 @@ impl LauncherScene {
                 LauncherUiEvent::AddGameFolder => LauncherEvent::PickFolder,
                 LauncherUiEvent::AddGameFile => LauncherEvent::PickFile,
                 LauncherUiEvent::CancelImport => LauncherEvent::CancelImport,
+                LauncherUiEvent::ViewUpdate => LauncherEvent::ViewUpdate,
+                LauncherUiEvent::DismissUpdate => LauncherEvent::DismissUpdate,
                 LauncherUiEvent::Remove(at) => LauncherEvent::Remove(at),
                 LauncherUiEvent::InstallGame(at) => LauncherEvent::InstallGame(at),
                 LauncherUiEvent::ExtractGame(at) => LauncherEvent::ExtractGame(at),
@@ -1049,6 +1055,18 @@ impl LauncherScene {
     pub fn set_controls(&mut self, slug: &str, summary: Option<&str>) {
         self.screen.set_controls(slug, summary);
         self.dirty = true;
+    }
+
+    /// Names `release` on the line below the shelf, or takes the line away.
+    pub fn set_update(&mut self, release: Option<&wolf_host::update_check::Release>) {
+        let before = self.screen.update_line();
+        self.screen.set_update(release);
+        self.dirty |= before != self.screen.update_line();
+    }
+
+    /// The words of that line while it shows.
+    pub fn update_line(&self) -> Option<String> {
+        self.screen.update_line()
     }
 
     /// Whether the search row is out.

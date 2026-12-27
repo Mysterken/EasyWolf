@@ -23,6 +23,8 @@ const FAVORITE_KEY: &str = "favorite";
 const AUTO_CHECK_KEY: &str = "auto_check_updates";
 /// The key of the Unix time (seconds) of the last automatic update check. Written only when set.
 const LAST_CHECK_KEY: &str = "last_update_check_epoch";
+const KNOWN_UPDATE_KEY: &str = "known_update";
+const DISMISSED_UPDATE_KEY: &str = "dismissed_update";
 /// The key of the folder the player chose to keep the games in.
 const GAMES_DIR_KEY: &str = "shared_games_dir";
 /// How long the automatic update check waits after the last one: a day, so GitHub's limit for
@@ -580,6 +582,11 @@ pub struct PlayerSettings {
     /// The Unix time, in seconds, of the last automatic check; `0` when there has been none.
     /// Written only when set.
     pub last_update_check_epoch: u64,
+    /// The tag of the newest release the last check that got an answer found newer than the app,
+    /// or empty. The library names it until the next check.
+    pub known_update_tag: String,
+    /// The tag of the release whose line the player dismissed, or empty.
+    pub dismissed_update_tag: String,
     /// The slugs (folder names) of the games the player starred, in the order they were starred.
     /// Written one `favorite=` line each, and only when there are some.
     pub favorites: Vec<String>,
@@ -642,6 +649,8 @@ impl Default for PlayerSettings {
             shared_folder_asked: false,
             auto_check_updates: true,
             last_update_check_epoch: 0,
+            known_update_tag: String::new(),
+            dismissed_update_tag: String::new(),
             favorites: Vec::new(),
             shared_games_dir: None,
             unknown: Vec::new(),
@@ -856,6 +865,8 @@ impl PlayerSettings {
             AUTO_CHECK_KEY => {
                 settings.auto_check_updates = parse_flag(value, defaults.auto_check_updates);
             }
+            KNOWN_UPDATE_KEY => settings.known_update_tag = parse_tag(value),
+            DISMISSED_UPDATE_KEY => settings.dismissed_update_tag = parse_tag(value),
             LAST_CHECK_KEY => {
                 settings.last_update_check_epoch = value
                     .trim()
@@ -987,6 +998,14 @@ impl PlayerSettings {
                 self.last_update_check_epoch
             ));
         }
+        for (key, tag) in [
+            (KNOWN_UPDATE_KEY, &self.known_update_tag),
+            (DISMISSED_UPDATE_KEY, &self.dismissed_update_tag),
+        ] {
+            if !tag.is_empty() {
+                text.push_str(&format!("{key}={tag}\n"));
+            }
+        }
         for slug in &self.favorites {
             text.push_str(&format!("{FAVORITE_KEY}={slug}\n"));
         }
@@ -1024,6 +1043,15 @@ impl PlayerSettings {
         write_atomically(path, self.to_text().as_bytes())
     }
 
+    /// Takes from `held` what the app itself writes of its update checks, which a copy of the
+    /// settings edited elsewhere may hold stale.
+    pub fn keep_update_state_from(&mut self, held: &Self) {
+        self.last_update_check_epoch = held.last_update_check_epoch;
+        self.known_update_tag.clone_from(&held.known_update_tag);
+        self.dismissed_update_tag
+            .clone_from(&held.dismissed_update_tag);
+    }
+
     /// The per-game settings in `text`, laid over the system settings `base`: only the keys the
     /// text holds differ from `base`. What belongs to the whole app (the shared-folder question,
     /// the keys this version does not know) is never a game's and stays as `base` has it.
@@ -1031,7 +1059,7 @@ impl PlayerSettings {
         let mut settings = Self::parse_over(base, text);
         settings.shared_folder_asked = base.shared_folder_asked;
         settings.auto_check_updates = base.auto_check_updates;
-        settings.last_update_check_epoch = base.last_update_check_epoch;
+        settings.keep_update_state_from(base);
         settings.favorites.clone_from(&base.favorites);
         settings.shared_games_dir.clone_from(&base.shared_games_dir);
         settings.unknown.clone_from(&base.unknown);
@@ -1112,6 +1140,16 @@ pub fn delete_override(path: &Path) -> io::Result<()> {
 
 /// `value` as a number inside `(low, high, default)`: clamped when it is out of range, the default
 /// when it is no finite number.
+/// A release tag as written by the app: anything else reads as none.
+fn parse_tag(value: &str) -> String {
+    let tag = value.trim();
+    let plain = tag.len() <= 64
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    if plain { tag.to_owned() } else { String::new() }
+}
+
 fn parse_float(value: &str, (low, high, default): (f32, f32, f32)) -> f32 {
     match value.trim().parse::<f32>() {
         Ok(number) if number.is_finite() => number.clamp(low, high),

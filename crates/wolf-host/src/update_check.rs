@@ -1,11 +1,16 @@
 //! Telling whether a release newer than the running app exists: what a front end asks
 //! GitHub, what it does with the answer, and what the About section of the settings says of it.
 //!
-//! The host does no networking. A front end that can reach the network fetches
-//! [`LATEST_RELEASE_API`] (sending [`USER_AGENT`]) on a thread of its own, hands the text of the
-//! answer to [`status_for`], and shows the [`UpdateStatus`] it gets. The link the player is sent
+//! The host does no networking. A front end that can reach the network gives [`UpdateCheck`] the
+//! way to fetch [`LATEST_RELEASE_API`] (sending [`USER_AGENT`], nothing else about the player),
+//! and shows the [`UpdateStatus`] it gets back. The link the player is sent
 //! to is built here from the tag, never taken from the answer, so a changed or forged answer
 //! cannot send the player anywhere but to a page of this repository.
+
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
+
+use crate::PlayerSettings;
 
 /// The repository the About section links to.
 pub const REPOSITORY_URL: &str = "https://github.com/mysterken/EasyWolf";
@@ -14,8 +19,20 @@ pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/mysterken/EasyWolf/releases/latest";
 /// What the request calls itself (GitHub's API refuses a request with no `User-Agent`).
 pub const USER_AGENT: &str = "EasyWolf-App";
+/// The most bytes an answer may be; a longer one is refused.
+pub const MAX_ANSWER_BYTES: usize = 262_144;
+/// How long a front end waits for the answer.
+pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The version of the running app.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether `url` is a page of this project's repository, the only links a front end opens: the
+/// repository's address followed by nothing or by a path, so a longer repository name does not
+/// pass.
+pub fn is_project_link(url: &str) -> bool {
+    url.strip_prefix(REPOSITORY_URL)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 
 /// A published release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,25 +74,41 @@ pub enum UpdateStatus {
     Failed,
 }
 
-/// The status the text of GitHub's answer `json` makes for the app running `current`.
+/// The status the text of GitHub's answer `json` makes for the app running `current`. A
+/// pre-release never counts; a tag that names no version, a text that is not one whole object or
+/// is over [`MAX_ANSWER_BYTES`] is a failure.
 pub fn status_for(json: &str, current: &str) -> UpdateStatus {
-    match parse_release(json) {
-        Some(release) if is_newer(&release.tag, current) => UpdateStatus::Available(release),
+    let text = json.trim();
+    let whole = json.len() <= MAX_ANSWER_BYTES && text.starts_with('{') && text.ends_with('}');
+    match whole.then(|| parse_release(text)).flatten() {
+        Some(release) if parse_version(&release.tag).is_none() => UpdateStatus::Failed,
+        Some(release) if is_release_tag(&release.tag) && is_newer(&release.tag, current) => {
+            UpdateStatus::Available(release)
+        }
         Some(_) => UpdateStatus::UpToDate,
         None => UpdateStatus::Failed,
     }
+}
+
+/// Whether `tag` is a version with no pre-release part.
+fn is_release_tag(tag: &str) -> bool {
+    parse_version(tag).is_some_and(|version| version.stable)
+}
+
+/// Whether a link can be built from `tag`: letters, digits and `. - _ +`, not too long.
+fn is_plain_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
 /// The release the answer `json` describes: the string of its `tag_name`, when that is a tag this
 /// app can build a link from (letters, digits and `. - _ +`, not too long).
 pub fn parse_release(json: &str) -> Option<Release> {
     let tag = string_value(json, "tag_name")?;
-    let plain = !tag.is_empty()
-        && tag.len() <= 64
-        && tag
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
-    plain.then_some(Release { tag })
+    is_plain_tag(&tag).then_some(Release { tag })
 }
 
 /// The first string value of the key `key` in `json`, with its escapes read. A tolerant scan, not
@@ -160,6 +193,115 @@ pub fn is_newer(tag: &str, current: &str) -> bool {
     match (parse_version(tag), parse_version(current)) {
         (Some(tag), Some(current)) => tag > current,
         _ => false,
+    }
+}
+
+/// The release of the stored tag `tag`, when it is a release (no pre-release) newer than
+/// `current`.
+pub fn known_release(tag: &str, current: &str) -> Option<Release> {
+    let release = Release {
+        tag: tag.to_owned(),
+    };
+    (is_release_tag(tag) && is_plain_tag(tag) && is_newer(tag, current)).then_some(release)
+}
+
+/// The release the line of the library names, with the check standing at `status`: the newer one
+/// an answer of this run named, else the one remembered from an earlier run while automatic
+/// checks are on; never one the player dismissed, or an older one than it.
+pub fn line_release(
+    status: &UpdateStatus,
+    settings: &PlayerSettings,
+    current: &str,
+) -> Option<Release> {
+    let release = match status {
+        UpdateStatus::Available(release) => Some(release.clone()),
+        UpdateStatus::UpToDate => None,
+        _ if settings.auto_check_updates => known_release(&settings.known_update_tag, current),
+        _ => None,
+    };
+    release.filter(|release| {
+        let dismissed = &settings.dismissed_update_tag;
+        dismissed.is_empty() || is_newer(&release.tag, dismissed)
+    })
+}
+
+/// A check that ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    /// What to show. An automatic check that failed leaves what was shown before it.
+    pub status: UpdateStatus,
+    /// What to remember as the newer release, when an answer came: its tag, or empty when there
+    /// is none. `None` leaves what is remembered.
+    pub learned: Option<String>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    answer: Receiver<Option<String>>,
+    /// The player pressed the button, so a failure is said.
+    asked: bool,
+    before: UpdateStatus,
+}
+
+/// The check a front end runs, one at a time, on a thread of its own, so a slow or blocked
+/// network delays nothing.
+#[derive(Debug, Default)]
+pub struct UpdateCheck {
+    pending: Option<Pending>,
+}
+
+impl UpdateCheck {
+    /// Whether a check runs.
+    pub fn is_running(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Runs `fetch` (the text of GitHub's answer) beside the caller. `asked` is a press of the
+    /// button; `before` is what was shown when the check began. While a check runs nothing new
+    /// starts (false), but a press is noted, as the player now waits for the answer.
+    pub fn start(
+        &mut self,
+        asked: bool,
+        before: &UpdateStatus,
+        fetch: impl FnOnce() -> Option<String> + Send + 'static,
+    ) -> bool {
+        if let Some(pending) = &mut self.pending {
+            pending.asked |= asked;
+            return false;
+        }
+        let (sender, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // The front end may be gone when the answer comes: nobody to tell.
+            let _ = sender.send(fetch());
+        });
+        self.pending = Some(Pending {
+            answer,
+            asked,
+            before: before.clone(),
+        });
+        true
+    }
+
+    /// The outcome of the check for the app running `current`, once, when it has come.
+    pub fn poll(&mut self, current: &str) -> Option<Finished> {
+        let answer = match self.pending.as_ref()?.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let pending = self.pending.take()?;
+        let status = answer.map_or(UpdateStatus::Failed, |json| status_for(&json, current));
+        let learned = match &status {
+            UpdateStatus::Available(release) => Some(release.tag.clone()),
+            UpdateStatus::UpToDate => Some(String::new()),
+            _ => None,
+        };
+        let status = if status == UpdateStatus::Failed && !pending.asked {
+            pending.before
+        } else {
+            status
+        };
+        Some(Finished { status, learned })
     }
 }
 
@@ -275,5 +417,157 @@ mod tests {
         assert_eq!(parse_release(json), None);
         let json = r#"{ "xtag_name": "no", "tag_name" :  "v1.0.0" }"#;
         assert_eq!(parse_release(json).unwrap().tag, "v1.0.0");
+    }
+
+    fn answer(tag: &str) -> String {
+        format!("{{\"tag_name\": \"{tag}\"}}")
+    }
+
+    #[test]
+    fn a_pre_release_never_counts() {
+        for tag in ["v0.2.0-beta", "v1.0.0-rc.1", "0.1.1-alpha"] {
+            assert_eq!(
+                status_for(&answer(tag), "0.1.0"),
+                UpdateStatus::UpToDate,
+                "{tag}"
+            );
+            assert_eq!(known_release(tag, "0.1.0"), None, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_cut_off_or_oversized_answer_is_a_failure() {
+        for bad in [
+            r#"{"tag_name":"v9.9.9""#,
+            r#"<html>"tag_name":"v9.9.9"</html>"#,
+        ] {
+            assert_eq!(status_for(bad, "0.1.0"), UpdateStatus::Failed, "{bad}");
+        }
+        let huge = format!(
+            "{{\"body\":\"{}\",\"tag_name\":\"v9.9.9\"}}",
+            "x".repeat(MAX_ANSWER_BYTES)
+        );
+        assert_eq!(status_for(&huge, "0.1.0"), UpdateStatus::Failed);
+    }
+
+    #[test]
+    fn a_tag_that_is_no_version_is_a_failure() {
+        for tag in ["nightly", "v1.2.3.4"] {
+            assert_eq!(
+                status_for(&answer(tag), "0.1.0"),
+                UpdateStatus::Failed,
+                "{tag}"
+            );
+        }
+    }
+
+    fn newer(tag: &str) -> UpdateStatus {
+        UpdateStatus::Available(Release {
+            tag: tag.to_owned(),
+        })
+    }
+
+    #[test]
+    fn the_library_line_shows_a_newer_version_until_it_is_dismissed() {
+        let shown = |status: &UpdateStatus, known: &str, dismissed: &str, automatic: bool| {
+            let settings = PlayerSettings {
+                auto_check_updates: automatic,
+                known_update_tag: known.to_owned(),
+                dismissed_update_tag: dismissed.to_owned(),
+                ..PlayerSettings::default()
+            };
+            line_release(status, &settings, "0.1.0").map(|release| release.tag)
+        };
+        let v2 = Some("v0.2.0".to_owned());
+        let unknown = UpdateStatus::Unknown;
+        assert_eq!(shown(&unknown, "", "", true), None);
+        assert_eq!(shown(&newer("v0.2.0"), "", "", true), v2);
+        assert_eq!(
+            shown(&newer("v0.2.0"), "", "", false),
+            v2,
+            "a pressed check"
+        );
+        assert_eq!(shown(&unknown, "v0.2.0", "", true), v2, "remembered");
+        assert_eq!(shown(&unknown, "v0.2.0", "", false), None, "turned off");
+        assert_eq!(shown(&UpdateStatus::Failed, "v0.2.0", "", true), v2);
+        assert_eq!(shown(&UpdateStatus::UpToDate, "v0.2.0", "", true), None);
+        assert_eq!(shown(&unknown, "v0.1.0", "", true), None, "the running one");
+        assert_eq!(shown(&unknown, "v0.0.9", "", true), None, "an older one");
+        assert_eq!(shown(&unknown, "v0.2.0", "v0.2.0", true), None);
+        assert_eq!(shown(&newer("v0.2.0"), "", "v0.2.0", true), None);
+        assert_eq!(
+            shown(&newer("v0.3.0"), "", "v0.2.0", true),
+            Some("v0.3.0".to_owned())
+        );
+        assert_eq!(
+            shown(&newer("v0.2.0"), "", "v0.3.0", true),
+            None,
+            "older than dismissed"
+        );
+    }
+
+    fn finish(check: &mut UpdateCheck) -> Finished {
+        for _ in 0..2000 {
+            if let Some(finished) = check.poll("0.1.0") {
+                return finished;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the check never finished");
+    }
+
+    #[test]
+    fn a_slow_network_is_waited_for_beside_the_caller() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut check = UpdateCheck::default();
+        let started = check.start(false, &UpdateStatus::Unknown, move || {
+            wait.recv().ok()?;
+            Some(r#"{"tag_name":"v9.0.0"}"#.to_owned())
+        });
+        assert!(started);
+        assert!(check.is_running());
+        assert_eq!(check.poll("0.1.0"), None);
+        assert!(
+            !check.start(false, &UpdateStatus::Unknown, || None),
+            "one at a time"
+        );
+        go.send(()).unwrap();
+        let finished = finish(&mut check);
+        assert_eq!(finished.status, newer("v9.0.0"));
+        assert_eq!(finished.learned.as_deref(), Some("v9.0.0"));
+        assert!(!check.is_running());
+    }
+
+    #[test]
+    fn only_a_pressed_check_says_it_failed() {
+        let mut check = UpdateCheck::default();
+        let before = UpdateStatus::Unknown;
+        check.start(false, &before, || None);
+        let finished = finish(&mut check);
+        assert_eq!((finished.status, finished.learned), (before.clone(), None));
+
+        check.start(true, &before, || Some("garbage".to_owned()));
+        assert_eq!(finish(&mut check).status, UpdateStatus::Failed);
+
+        // Pressed while the automatic check runs: the player is waiting for it.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        check.start(false, &before, move || {
+            wait.recv().ok()?;
+            None
+        });
+        check.start(true, &before, || None);
+        go.send(()).unwrap();
+        assert_eq!(finish(&mut check).status, UpdateStatus::Failed);
+    }
+
+    #[test]
+    fn an_up_to_date_answer_forgets_the_version_remembered() {
+        let mut check = UpdateCheck::default();
+        check.start(false, &UpdateStatus::Unknown, || {
+            Some(r#"{"tag_name":"v0.1.0"}"#.to_owned())
+        });
+        let finished = finish(&mut check);
+        assert_eq!(finished.status, UpdateStatus::UpToDate);
+        assert_eq!(finished.learned.as_deref(), Some(""));
     }
 }

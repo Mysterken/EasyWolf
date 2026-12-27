@@ -106,8 +106,8 @@ impl SettingsStore {
         settings
             .shared_games_dir
             .clone_from(&self.settings.shared_games_dir);
-        // Likewise the time of the last update check: the app's, written when the check starts.
-        settings.last_update_check_epoch = self.settings.last_update_check_epoch;
+        // Likewise what the update checks wrote: the app's, not the modal's.
+        settings.keep_update_state_from(&self.settings);
         let saved = settings
             .save(&self.file)
             .map_err(|error| format!("The settings could not be saved: {error}"));
@@ -168,6 +168,36 @@ impl SettingsStore {
         let saved = settings
             .save(&self.file)
             .map_err(|error| format!("The update check time could not be saved: {error}"));
+        self.settings = settings;
+        saved
+    }
+
+    /// Writes down the tag of the newer release a check found (empty for none).
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written; the message is for the log.
+    pub fn set_known_update(&mut self, tag: String) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        settings.known_update_tag = tag;
+        self.keep(settings)
+    }
+
+    /// Writes down the tag of the release whose line the player dismissed.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written; the dismissal holds for this run all the same.
+    pub fn set_dismissed_update(&mut self, tag: String) -> Result<(), String> {
+        let mut settings = self.settings.clone();
+        settings.dismissed_update_tag = tag;
+        self.keep(settings)
+    }
+
+    fn keep(&mut self, settings: Settings) -> Result<(), String> {
+        let saved = settings
+            .save(&self.file)
+            .map_err(|error| format!("The settings could not be saved: {error}"));
         self.settings = settings;
         saved
     }

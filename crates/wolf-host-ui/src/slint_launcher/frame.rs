@@ -119,6 +119,8 @@ impl SlintLauncher {
         let button = PointerEventButton::Left;
         let event = match phase {
             PointerPhase::Press => {
+                // A finger or a mouse takes the keys' place off the line.
+                self.leave_update();
                 self.window
                     .dispatch_event(WindowEvent::PointerMoved { position });
                 WindowEvent::PointerPressed { position, button }
@@ -273,6 +275,8 @@ impl SlintLauncher {
             LauncherSpot::ConfirmRemovePatch => ui.get_confirm_remove_patch_spot(),
             LauncherSpot::Option(at) => ui.invoke_option_spot(index(at)),
             LauncherSpot::Message => ui.get_message_spot(),
+            LauncherSpot::UpdateView => ui.get_update_view_spot(),
+            LauncherSpot::UpdateDismiss => ui.get_update_dismiss_spot(),
             LauncherSpot::MenuPlay => ui.get_menu_play_spot(),
             LauncherSpot::MenuFavorite => ui.get_menu_favorite_spot(),
             LauncherSpot::MenuEdit => ui.get_menu_edit_spot(),
