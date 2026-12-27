@@ -279,6 +279,12 @@ docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack:lates
     --output dist/
 ```
 
+Images of releases after 0.1.0 can be checked the same way as the release files:
+
+```bash
+gh attestation verify oci://ghcr.io/mysterken/easywolf/easywolf-pack:latest --repo Mysterken/EasyWolf
+```
+
 The packager accepts `--target web`, `--target linux`, and `--target android`.
 
 ### Web Streaming Packages (`tools/zip_game.py`)

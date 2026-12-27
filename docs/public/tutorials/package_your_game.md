@@ -123,6 +123,12 @@ wolf-desktop --pack path/to/MyGame --targets android,web --template-dir ./easywo
 
 Available template filenames: `easywolf-windows-x86_64.exe` (`-x86.exe`, `-arm64.exe`), `easywolf-linux-x86_64` (`-arm64`), `easywolf-macos-universal.zip`, `easywolf-android.apk`, and `easywolf-web.zip`. Pass `--release-tag TAG` to download templates from a specific release instead of the latest one.
 
+`SHA256SUMS.txt` shows that a file arrived intact. To check that it was built by the EasyWolf repository, use the [GitHub CLI](https://cli.github.com/) (releases after 0.1.0):
+
+```bash
+gh attestation verify easywolf-release/easywolf-android.apk --repo Mysterken/EasyWolf
+```
+
 ## Troubleshooting
 
 | Problem | Fix |
