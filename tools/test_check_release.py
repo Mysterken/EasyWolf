@@ -93,6 +93,10 @@ class Version(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_the_image_build_leaves_the_actions_cache_alone(self):
+        docker = (check_release.ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(docker, r"(?m)^\s*cache-(from|to):")
+
     def test_every_windows_architecture_has_its_files_listed(self):
         arches = re.findall(r"- arch: (\w+)", jobs(RELEASE_YML)["windows"])
         listed = {n for n in check_release.expected_files() if n.startswith("easywolf-windows-")}
