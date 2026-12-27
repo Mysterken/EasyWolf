@@ -343,9 +343,28 @@ pub enum CharacterLookup<'a> {
 }
 
 impl MapInfo {
-    /// The scope a command of `running` resolves variables in: its event, on the map shown
-    /// now. A map event's self variables belong to the current map, also in an event that
-    /// transferred the hero after it started. Before the first map is published, `running`.
+    /// The scope a command resolves variables in, for a stack frame entered on `entry_map` (none
+    /// for a list started by hand) running a common event (`common`) or a map event's page.
+    ///
+    /// A map event's self variables stay those of the map it started on, also after it moved
+    /// the hero. A common event's do too below Ver 3.170, on the map shown when it was entered;
+    /// from then on they are the map shown now
+    /// ([`CompatProfile::common_events_follow_map`]).
+    pub(crate) fn frame_scope(
+        &self,
+        running: EventScope,
+        entry_map: Option<u32>,
+        common: bool,
+    ) -> EventScope {
+        match entry_map {
+            Some(map_id) if !(common && self.compat.common_events_follow_map) => {
+                EventScope { map_id, ..running }
+            }
+            _ => self.current_scope(running),
+        }
+    }
+
+    /// `running`'s event on the map shown now. Before the first map is published, `running`.
     pub(crate) fn current_scope(&self, running: EventScope) -> EventScope {
         if self.tile_size == 0 {
             return running;

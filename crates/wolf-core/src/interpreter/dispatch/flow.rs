@@ -113,9 +113,12 @@ fn call(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> bool 
     }
     let call = call_frame(command, &scope, cx.common_event, common_events);
     let found = call.is_some();
-    event
-        .frames
-        .extend(call.map(|call| call.enter(scope.common_selves, scope.vars)));
+    let entry_map = map_info.current_scope(event.scope).map_id;
+    event.frames.extend(call.map(|call| {
+        let mut frame = call.enter(scope.common_selves, scope.vars);
+        frame.entry_map = Some(entry_map);
+        frame
+    }));
     found
 }
 

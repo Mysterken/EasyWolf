@@ -8,7 +8,9 @@ use crate::character_shadow::low_byte;
 use crate::motion_history::MotionHistory;
 use crate::savestate::codec::{Persist, Reader, Writer, persist_struct};
 use crate::savestate::world as world_state;
-use crate::savestate::{FrameResolver, StateError, StateFile, read_section, tags};
+use crate::savestate::{
+    FrameResolver, StateError, StateFile, read_frame_section, read_section, tags,
+};
 use crate::system_info::SYSTEM_HERO_SHADOW;
 
 persist_struct!(KeyTracker {
@@ -215,9 +217,12 @@ impl EventRunner {
         read_section(file.required(tags::CHARACTERS)?, None, |r| {
             self.load_characters(player, r)
         })?;
-        read_section(file.required(tags::INTERPRETERS)?, Some(resolver), |r| {
-            self.load_interpreters(r)
-        })?;
+        read_frame_section(
+            file.required(tags::INTERPRETERS)?,
+            file.version,
+            resolver,
+            |r| self.load_interpreters(r),
+        )?;
         read_section(file.required(tags::VISUALS)?, None, |r| {
             world_state::load_visuals(&mut self.world, r)
         })?;
@@ -254,7 +259,7 @@ impl EventRunner {
         }
         // After the interpreters, which load with none.
         if let Some(body) = file.section(tags::LEFT_WINDOW) {
-            read_section(body, Some(resolver), |r| {
+            read_frame_section(body, file.version, resolver, |r| {
                 self.parallel.left = r.load()?;
                 self.parallel_events.left = r.load()?;
                 Ok(())

@@ -129,6 +129,14 @@ pub enum PictureBox {
     #[default]
     IntegerOffsets,
 }
+/// The adjusted version from which a common event's map event self variables follow the hero
+/// ([`CompatProfile::common_events_follow_map`]). `Game.dat` cannot tell Ver 3.11 from Ver 3.30
+/// (both ship 329), so only newer data takes the new rule without an executable.
+pub const SELF_VARS_FOLLOW_MAP_VERSION: i32 = 330;
+
+/// The first v3 executable build (3.170) with [`CompatProfile::common_events_follow_map`].
+pub const SELF_VARS_FOLLOW_MAP_FIRST_BUILD: u16 = 170;
+
 /// First `adjusted_version` whose text reads `\wE[n]` as a border width: v2.24 and v2.2961 show it
 /// as text, v3.05 reads it (measured in Game.exe).
 pub const BORDER_WIDTH_CODE_VERSION: i32 = 300;
@@ -220,6 +228,11 @@ pub const REAL_ANGLE_FULL_TURN_VERSION: i32 = FIND_PATH_LOOP_VERSION;
     reason = "a capability table: one independent confirmed gate per field"
 )]
 pub struct CompatProfile {
+    /// The map event self variables a common event reads and writes are those of the map shown
+    /// now ([`SELF_VARS_FOLLOW_MAP_VERSION`], or the executable's build from
+    /// [`SELF_VARS_FOLLOW_MAP_FIRST_BUILD`]); before, those of the map shown when that common
+    /// event was entered. A map event's always stay on the map it started on.
+    pub common_events_follow_map: bool,
     /// Command 173 (Erase Event) also stops the erased event's forced route
     /// (Ver 3.692, [`ERASE_HALTS_ROUTE_VERSION`]; below it the route plays on).
     pub erase_halts_move_route: bool,
@@ -453,6 +466,7 @@ impl CompatProfile {
         let legacy_choice_window =
             footer_byte == V2_GAME_DAT_FOOTER || adjusted_version < CHOICE_MARGIN_VERSION;
         Self {
+            common_events_follow_map: adjusted_version >= SELF_VARS_FOLLOW_MAP_VERSION,
             erase_halts_move_route: adjusted_version >= ERASE_HALTS_ROUTE_VERSION,
             erase_resets_effects: adjusted_version >= ERASE_RESETS_EFFECTS_VERSION,
             picture_move_preserves_link: adjusted_version >= PRESERVE_MOVE_LINK_VERSION,
@@ -558,6 +572,12 @@ impl CompatProfile {
             self.pre_v220_system_variables = version.is_pre_v220_game();
             self.pre_v220_ansi_fonts = version.is_pre_v220_game();
             self.v3_executable_fonts = version.major == 3;
+            // Other versions name no runtime (the engine's own executable, for one).
+            if version.major == 3 {
+                self.common_events_follow_map = version.minor >= SELF_VARS_FOLLOW_MAP_FIRST_BUILD;
+            } else if version.major == 2 || version.is_pre_v220_game() {
+                self.common_events_follow_map = false;
+            }
             self.bordered_space_zero = version.is_pre_v220_game();
             if version.is_pre_v220_game() {
                 self.bordered_space_two_px = false;

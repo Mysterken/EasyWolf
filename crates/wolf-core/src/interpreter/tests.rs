@@ -1984,20 +1984,46 @@ fn a_game_reset_without_a_tape_keeps_the_generator_running() {
     assert_eq!(world.random().state(), 5);
 }
 
-/// Runs, for an event started on map 1 with the hero now on map `shown`, a
-/// direct self variable write of event 0, an indirect one (slot 1) and one of
-/// the running event's own (slot 2); returns the world.
-fn write_self_variables_on_map(shown: u32) -> EventWorld {
-    let mut world = EventWorld::default();
-    world.map_info.map_id = shown;
+/// A world on `map_id` whose runtime is `major.minor`, with common event 1
+/// moving-then-writing (a wait stands for the move) and common event 2 writing
+/// at once. Each writes its number into slot 0 of event 5.
+fn world_on(map_id: u32, (major, minor): (u16, u16)) -> EventWorld {
+    let write = |value| command(121, &[1_000_050, value, 0, 0]);
+    let mut world = EventWorld {
+        common_events: CommonEvents::new(&[
+            crate::test_support::test_common_event(
+                1,
+                "move",
+                0,
+                0,
+                None,
+                vec![command(180, &[1]), write(1)],
+            ),
+            crate::test_support::test_common_event(2, "write", 0, 0, None, vec![write(2)]),
+        ]),
+        ..EventWorld::default()
+    };
+    world.map_info.map_id = map_id;
     world.map_info.tile_size = 40;
-    let commands = [
-        command(121, &[1_000_000, 7, 0, 0]),
-        command(121, &[2_000_000, 1_000_001, 0, 0x04]),
-        command(121, &[2_000_000, 8, 0, 0x10]),
-        command(121, &[1_100_002, 9, 0, 0]),
-    ];
-    run_to_end(&commands, world)
+    world.map_info.compat = world
+        .map_info
+        .compat
+        .with_executable(Some(wolf_parsers::ExeVersion { major, minor }));
+    world
+}
+
+/// Runs `commands` as a page of event 7 of map 1, with map 2 shown after the
+/// first wait.
+fn run_across_a_move(commands: &[EventCommand], mut world: EventWorld) -> EventWorld {
+    let mut interpreter = EventInterpreter::new();
+    interpreter.start_map_page(SCOPE, Arc::new(CommandList::from(commands)), 0);
+    for _ in 0..100 {
+        if interpreter.resume(&NONE, &mut world) == Some(InterpreterSignal::Completed) {
+            return world;
+        }
+        world.map_info.map_id = 2;
+    }
+    panic!("event did not finish");
 }
 
 fn self_variable(world: &EventWorld, map_id: u32, event_id: u32, slot: i32) -> i32 {
@@ -2005,21 +2031,51 @@ fn self_variable(world: &EventWorld, map_id: u32, event_id: u32, slot: i32) -> i
     world.variables.get_int(scope, 1_100_000 + slot)
 }
 
-#[test]
-fn self_variable_write_after_transfer_uses_the_current_map() {
-    let world = write_self_variables_on_map(2);
-    assert_eq!(self_variable(&world, 2, 0, 0), 7, "direct");
-    assert_eq!(self_variable(&world, 2, 0, 1), 8, "indirect");
-    assert_eq!(self_variable(&world, 2, SCOPE.event_id, 2), 9, "this event");
-    assert_eq!(self_variable(&world, 1, 0, 0), 0, "not the start map");
+/// Slot 0 of event 5 on maps 1 and 2.
+fn event_five(world: &EventWorld) -> [i32; 2] {
+    [self_variable(world, 1, 5, 0), self_variable(world, 2, 5, 0)]
 }
 
 #[test]
-fn a_same_map_transfer_keeps_the_self_variables() {
-    let world = write_self_variables_on_map(SCOPE.map_id);
-    assert_eq!(self_variable(&world, 1, 0, 0), 7);
-    assert_eq!(self_variable(&world, 1, 0, 1), 8);
-    assert_eq!(self_variable(&world, 1, SCOPE.event_id, 2), 9);
+fn a_map_events_self_variables_stay_on_its_map_after_a_move() {
+    for runtime in [(2, 21), (3, 691)] {
+        let world = run_across_a_move(
+            &[
+                command(180, &[1]),
+                command(121, &[1_000_050, 7, 0, 0]),
+                command(121, &[1_100_002, 9, 0, 0]),
+                command(121, &[1_100_003, 1_100_002, 1, 0]),
+            ],
+            world_on(1, runtime),
+        );
+        assert_eq!(event_five(&world), [7, 0], "{runtime:?}");
+        assert_eq!(self_variable(&world, 1, SCOPE.event_id, 2), 9);
+        assert_eq!(self_variable(&world, 1, SCOPE.event_id, 3), 10, "read too");
+    }
+}
+
+#[test]
+fn a_common_event_that_moved_keeps_its_map_below_ver_3_170() {
+    for (runtime, written) in [
+        ((2, 21), [1, 0]),
+        ((3, 113), [1, 0]),
+        ((3, 170), [0, 1]),
+        ((3, 691), [0, 1]),
+    ] {
+        let world = run_across_a_move(&[command(210, &[500_001, 0])], world_on(1, runtime));
+        assert_eq!(event_five(&world), written, "{runtime:?}");
+    }
+}
+
+#[test]
+fn a_common_event_entered_after_a_move_writes_the_new_map() {
+    for runtime in [(2, 21), (3, 691)] {
+        let world = run_across_a_move(
+            &[command(180, &[1]), command(210, &[500_002, 0])],
+            world_on(1, runtime),
+        );
+        assert_eq!(event_five(&world), [0, 2], "{runtime:?}");
+    }
 }
 
 /// Command 1000 with sub-op `op` and the string `arguments`.
@@ -2062,4 +2118,24 @@ fn system_strings_73_and_76_name_the_basic_folder_and_the_language() {
     assert_eq!(world.variables.system_string(76), "English");
     world.reset_game();
     assert_eq!(world.variables.system_string(73), "R18");
+}
+
+#[test]
+fn a_saved_frame_keeps_the_map_it_was_entered_on() {
+    use crate::savestate::codec::{Persist, Reader, Writer};
+    let commands = Arc::new(CommandList::from(vec![command(0, &[])]));
+    let mut frame = Frame::new(Arc::clone(&commands), FrameSource::CommonEvent(1));
+    frame.entry_map = Some(3);
+    let mut writer = Writer::new();
+    frame.save(&mut writer);
+    let bytes = writer.into_bytes();
+    let mut resolver = |_: FrameSource| Some(Arc::clone(&commands));
+    let mut reader = Reader::with_resolver(&bytes, &mut resolver);
+    assert_eq!(Frame::load(&mut reader).unwrap().entry_map, Some(3));
+    // Version 1 wrote everything but the map (`Some(3)`, five bytes).
+    let old = &bytes[..bytes.len() - 5];
+    let mut reader = Reader::with_resolver(old, &mut resolver);
+    reader.set_version(1);
+    assert_eq!(Frame::load(&mut reader).unwrap().entry_map, None);
+    reader.finish().unwrap();
 }

@@ -290,6 +290,9 @@ pub(super) struct Frame {
     /// The common event this frame runs, whose common self variables it
     /// uses; `None` for the map event.
     pub(super) common_event: Option<u32>,
+    /// The map shown when the frame was entered, whose map event self variables it may use
+    /// ([`crate::map_info::MapInfo::frame_scope`]); `None` for a list started by hand.
+    pub(super) entry_map: Option<u32>,
     /// The map event ID the caller ran under when this frame is a called
     /// map event's page; restored when the frame returns.
     pub(super) outer_event_id: Option<u32>,
@@ -306,6 +309,10 @@ impl Frame {
             loops: Vec::new(),
             returns: None,
             common_event: source.common_event(),
+            entry_map: match source {
+                FrameSource::MapEvent { map_id, .. } => Some(map_id),
+                FrameSource::CommonEvent(_) | FrameSource::Synthetic => None,
+            },
             outer_event_id: None,
             jumps: JumpCache::default(),
         }

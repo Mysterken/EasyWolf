@@ -1449,7 +1449,10 @@ impl EventInterpreter {
         self.run_frame(scope, frame);
     }
 
-    fn run_frame(&mut self, scope: EventScope, frame: Frame) {
+    fn run_frame(&mut self, scope: EventScope, mut frame: Frame) {
+        if frame.common_event.is_some() {
+            frame.entry_map.get_or_insert(scope.map_id);
+        }
         let mut frames = std::mem::take(&mut self.spare_frames);
         frames.clear();
         frames.push(frame);

@@ -16,7 +16,7 @@ use std::hash::{BuildHasher, Hash};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::{FrameResolver, StateError};
+use super::{FORMAT_VERSION, FrameResolver, StateError};
 use crate::command_list::CommandList;
 use crate::interpreter::FrameSource;
 
@@ -87,6 +87,8 @@ impl Writer {
 pub struct Reader<'a> {
     bytes: &'a [u8],
     resolver: Option<&'a mut dyn FrameResolver>,
+    /// The format version of the state the bytes are from.
+    version: u16,
 }
 
 impl std::fmt::Debug for Reader<'_> {
@@ -104,6 +106,7 @@ impl<'a> Reader<'a> {
         Self {
             bytes,
             resolver: None,
+            version: FORMAT_VERSION,
         }
     }
 
@@ -112,7 +115,18 @@ impl<'a> Reader<'a> {
         Self {
             bytes,
             resolver: Some(resolver),
+            version: FORMAT_VERSION,
         }
+    }
+
+    /// Reads the bytes as `version` of the format wrote them.
+    pub(crate) const fn set_version(&mut self, version: u16) {
+        self.version = version;
+    }
+
+    /// The format version of the state the bytes are from.
+    pub(crate) const fn version(&self) -> u16 {
+        self.version
     }
 
     /// The bytes not read yet.

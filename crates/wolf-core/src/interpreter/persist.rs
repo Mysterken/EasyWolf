@@ -3,8 +3,8 @@
 //! bound again from the game's data on a restore.
 
 use super::*;
-use crate::savestate::StateError;
 use crate::savestate::codec::{Persist, Reader, Writer, persist_struct};
+use crate::savestate::{ENTRY_MAP_STATE_VERSION, StateError};
 
 persist_struct!(OpenLoop {
     opener,
@@ -109,6 +109,7 @@ impl Persist for Frame {
             loops,
             returns,
             common_event,
+            entry_map,
             outer_event_id,
             jumps: _,
         } = self;
@@ -118,6 +119,7 @@ impl Persist for Frame {
         returns.save(w);
         common_event.save(w);
         outer_event_id.save(w);
+        entry_map.save(w);
     }
 
     fn load(r: &mut Reader<'_>) -> Result<Self, StateError> {
@@ -127,6 +129,16 @@ impl Persist for Frame {
         let returns = Option::<(usize, i32)>::load(r)?;
         let common_event = Option::<u32>::load(r)?;
         let outer_event_id = Option::<u32>::load(r)?;
+        let entry_map = if r.version() >= ENTRY_MAP_STATE_VERSION {
+            Option::<u32>::load(r)?
+        } else {
+            // A version 1 state kept none: a map event's own map is in its source, and its
+            // common events resolved on the map shown.
+            match source {
+                FrameSource::MapEvent { map_id, .. } => Some(map_id),
+                FrameSource::CommonEvent(_) | FrameSource::Synthetic => None,
+            }
+        };
         let commands = r.resolve(source)?;
         let len = commands.len();
         let in_list = |index: usize| index <= len;
@@ -146,6 +158,7 @@ impl Persist for Frame {
             loops,
             returns,
             common_event,
+            entry_map,
             outer_event_id,
             jumps: JumpCache::default(),
         })

@@ -579,3 +579,25 @@ fn a_ruby_at_the_end_of_a_message_loses_its_last_byte_up_to_v2_24() {
     let old_data = CompatProfile::from_adjusted_version(223, V230_GAME_DAT_FOOTER);
     assert!(old_data.ruby_drops_last_byte);
 }
+
+#[test]
+fn common_events_follow_the_map_from_build_3_170() {
+    let by_data = |version| {
+        CompatProfile::from_adjusted_version(version, V230_GAME_DAT_FOOTER).common_events_follow_map
+    };
+    assert!(!by_data(229));
+    assert!(!by_data(329), "3.06, 3.11 and 3.30 all ship this");
+    assert!(by_data(330));
+    let by_build = |data, major, minor| {
+        CompatProfile::from_adjusted_version(data, V230_GAME_DAT_FOOTER)
+            .with_executable(Some(ExeVersion { major, minor }))
+            .common_events_follow_map
+    };
+    assert!(!by_build(329, 3, 113));
+    assert!(by_build(329, 3, 170));
+    assert!(!by_build(373, 2, 21));
+    assert!(
+        by_build(373, 0, 1),
+        "the engine's own executable says nothing"
+    );
+}

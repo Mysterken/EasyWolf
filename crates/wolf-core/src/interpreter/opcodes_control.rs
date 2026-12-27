@@ -99,7 +99,7 @@ pub(super) fn return_from_frame(
         vars,
         common_selves: selves,
         current_common_event: caller.common_event,
-        event: map_info.current_scope(event.scope),
+        event: map_info.frame_scope(event.scope, caller.entry_map, caller.common_event.is_some()),
         dbs,
         party,
         trace: Some(trace),

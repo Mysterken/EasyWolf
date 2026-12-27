@@ -87,7 +87,7 @@ A state taken in another game (the titles differ) is refused unless it is restor
 
 - **Outer wrapper:** `b"EWSTZ\0\x01\0"`, the inflated length (`u64` LE), then a zlib stream. A raw
   `EWSTATE` state is accepted too.
-- **Header:** `b"EWSTATE\0"`, format version `u16` (1), flags `u16`, then the length-prefixed meta
+- **Header:** `b"EWSTATE\0"`, format version `u16` (2; version 1 states still load), flags `u16`, then the length-prefixed meta
   (game title, `Game.dat` version and footer byte, tick count, play time, map ID, hero tile). The
   meta can be read without decoding the rest (`EngineHost::peek_state_meta`).
 - **Sections:** `tag: u16`, `len: u32`, body. The core's tags are 1 to 10 (variables and RNG,

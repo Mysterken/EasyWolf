@@ -56,7 +56,10 @@ pub use codec::{Persist, PersistInPlace, Reader, Writer};
 pub const MAGIC: &[u8; 8] = b"EWSTATE\0";
 
 /// The format version this build writes and reads.
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
+
+/// The first format version whose interpreter frames keep the map they were entered on.
+pub(crate) const ENTRY_MAP_STATE_VERSION: u16 = 2;
 
 /// The tags of the sections of a savestate.
 pub mod tags {
@@ -196,17 +199,17 @@ impl StateMeta {
     /// The bytes are not a savestate of a version this build reads, or end within the meta.
     pub fn peek(bytes: &[u8]) -> Result<Self, StateError> {
         let mut r = Reader::new(bytes);
-        read_header(&mut r)
+        read_header(&mut r).map(|(_, meta)| meta)
     }
 }
 
-/// Checks the magic and version and reads the meta.
-fn read_header(r: &mut Reader<'_>) -> Result<StateMeta, StateError> {
+/// Checks the magic and version and reads the version and the meta.
+fn read_header(r: &mut Reader<'_>) -> Result<(u16, StateMeta), StateError> {
     if r.take(MAGIC.len()).map_err(|_| StateError::InvalidMagic)? != MAGIC {
         return Err(StateError::InvalidMagic);
     }
     let version = r.u16()?;
-    if version != FORMAT_VERSION {
+    if !(1..=FORMAT_VERSION).contains(&version) {
         return Err(StateError::UnsupportedVersion(version));
     }
     let _flags = r.u16()?;
@@ -214,7 +217,7 @@ fn read_header(r: &mut Reader<'_>) -> Result<StateMeta, StateError> {
     let mut meta = Reader::new(r.take(len)?);
     let parsed = StateMeta::load(&mut meta)?;
     meta.finish()?;
-    Ok(parsed)
+    Ok((version, parsed))
 }
 
 /// A savestate being written: the header and meta, then the core's and the host's sections.
@@ -259,6 +262,8 @@ impl StateBuilder {
 pub struct StateFile<'a> {
     /// What the state says about itself.
     pub meta: StateMeta,
+    /// The format version the state was written in.
+    pub(crate) version: u16,
     sections: BTreeMap<u16, &'a [u8]>,
 }
 
@@ -271,7 +276,7 @@ impl<'a> StateFile<'a> {
     /// a section.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, StateError> {
         let mut r = Reader::new(bytes);
-        let meta = read_header(&mut r)?;
+        let (version, meta) = read_header(&mut r)?;
         let mut sections = BTreeMap::new();
         while r.remaining() > 0 {
             let tag = r.u16()?;
@@ -280,7 +285,11 @@ impl<'a> StateFile<'a> {
                 return Err(StateError::Corrupt("a section is repeated"));
             }
         }
-        Ok(Self { meta, sections })
+        Ok(Self {
+            meta,
+            version,
+            sections,
+        })
     }
 
     /// The body of section `tag`, if the state has one.
@@ -318,6 +327,21 @@ impl<'a> StateFile<'a> {
         *player = new_player;
         Ok(())
     }
+}
+
+/// [`read_section`] for a section holding interpreter frames, read as format `version` wrote
+/// them.
+pub(crate) fn read_frame_section<T>(
+    body: &[u8],
+    version: u16,
+    resolver: &mut dyn FrameResolver,
+    read: impl FnOnce(&mut Reader<'_>) -> Result<T, StateError>,
+) -> Result<T, StateError> {
+    let mut r = Reader::with_resolver(body, resolver);
+    r.set_version(version);
+    let value = read(&mut r)?;
+    r.finish()?;
+    Ok(value)
 }
 
 /// Reads a whole section with `read`, which must consume it to the end.

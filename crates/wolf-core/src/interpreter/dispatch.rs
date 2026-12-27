@@ -19,7 +19,11 @@ mod world_events;
 /// `$cx` names) and `&mut` bindings of the other fields named.
 macro_rules! split_world {
     ($world:expr, $cx:expr => $scope:ident $(, $field:ident)* $(,)?) => {
-        let self_scope = $world.map_info.current_scope($cx.event_scope);
+        let self_scope = $world.map_info.frame_scope(
+            $cx.event_scope,
+            $cx.entry_map,
+            $cx.common_event.is_some(),
+        );
         let EventWorld {
             variables,
             common_selves,
@@ -73,6 +77,8 @@ struct Cmd<'c> {
     carried: Option<ShownMessage>,
     /// The common event the frame runs (none for a map event).
     common_event: Option<u32>,
+    /// The map shown when the running frame was entered.
+    entry_map: Option<u32>,
     /// The event's scope as the command began.
     event_scope: EventScope,
     input: &'c ControlInput,
@@ -190,6 +196,7 @@ impl EventInterpreter {
                     depth,
                     carried: dismissed.take(),
                     common_event: frame.common_event,
+                    entry_map: frame.entry_map,
                     event_scope: event.scope,
                     input: &input,
                     random: &mut random,
@@ -353,7 +360,7 @@ fn answer_key_wait(
     let Some(frame) = event.frames.last() else {
         return;
     };
-    let cx = FrameAt::from((frame.common_event, event.scope));
+    let cx = FrameAt::from((frame, event.scope));
     split_world!(world, cx => scope);
     scope.set_int(key.dest, code);
     event.key_wait = None;
@@ -376,7 +383,7 @@ fn answer_text_wait(event: &mut RunningEvent, world: &mut EventWorld) -> bool {
     let Some(frame) = event.frames.last() else {
         return false;
     };
-    let cx = FrameAt::from((frame.common_event, event.scope));
+    let cx = FrameAt::from((frame, event.scope));
     let Some(wait) = event.text_wait.take() else {
         return false;
     };
@@ -393,13 +400,15 @@ fn answer_text_wait(event: &mut RunningEvent, world: &mut EventWorld) -> bool {
 /// The frame and event a scope is made for, outside a command's run.
 struct FrameAt {
     common_event: Option<u32>,
+    entry_map: Option<u32>,
     event_scope: EventScope,
 }
 
-impl From<(Option<u32>, EventScope)> for FrameAt {
-    fn from((common_event, event_scope): (Option<u32>, EventScope)) -> Self {
+impl From<(&Frame, EventScope)> for FrameAt {
+    fn from((frame, event_scope): (&Frame, EventScope)) -> Self {
         Self {
-            common_event,
+            common_event: frame.common_event,
+            entry_map: frame.entry_map,
             event_scope,
         }
     }
