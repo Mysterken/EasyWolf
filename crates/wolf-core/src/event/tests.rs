@@ -7661,3 +7661,32 @@ fn parallel_ce_turning_self_off_and_waiting_is_purged_next_tick() {
     }
     assert_eq!((v(&runner, 20), v(&runner, 21)), (1, 0));
 }
+
+#[test]
+fn an_event_shifted_off_the_top_row_is_also_listed_at_the_bottom_before_ver_3_73_9() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut shifted = test_event(3, 2, 0, 0, Vec::new());
+    shifted.pages[0].flags |= page_options::HALF_TILE_UP;
+    let events = [shifted];
+    for (version, expected) in [
+        (
+            372,
+            vec![HalfPoint { x: 4, y: -1 }, HalfPoint { x: 4, y: 17 }],
+        ),
+        (373, vec![HalfPoint { x: 4, y: -1 }]),
+    ] {
+        let mut runner = runner_with(&[]);
+        runner.compat = CompatProfile::from_adjusted_version(version, 0xC4);
+        runner.step_unit = StepUnit::Half;
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let at: Vec<HalfPoint> = runner
+            .unit_occupants(&events, None, None)
+            .iter()
+            .map(|occupant| occupant.at)
+            .collect();
+        assert_eq!(at, expected, "version {version}");
+    }
+}

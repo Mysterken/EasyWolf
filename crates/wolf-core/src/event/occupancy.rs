@@ -166,6 +166,23 @@ impl EventRunner {
                 });
             }
         }
+        self.add_edge_occupants(occupants);
+    }
+
+    /// For a game whose map edges wrap on every side, lists each of `occupants` again where
+    /// it is also in the way across the map ([`crate::collision::edge_places`]).
+    fn add_edge_occupants(&self, occupants: &mut Vec<Occupant>) {
+        if !self.compat.event_edges_wrap_every_side {
+            return;
+        }
+        let size = self.world.map_info.size;
+        for index in 0..occupants.len() {
+            let Some(held) = occupants.get(index).copied() else {
+                break;
+            };
+            let across = crate::collision::edge_places(held.at, size, self.map_loop, true).skip(1);
+            occupants.extend(across.map(|at| Occupant { at, ..held }));
+        }
     }
 
     /// Runs `step` with the occupants [`Self::unit_occupants_into`] lists, held in the runner's

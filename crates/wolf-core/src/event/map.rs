@@ -250,6 +250,10 @@ impl EventRunner {
             shadow: 0,
             tile_tag: i32::from(collision.tile_tag(hero_position.x, hero_position.y)),
             solid: false,
+            shake: self.hero.effects.offset(),
+            opacity: self.hero.opacity,
+            opacity_offset: self.hero.effects.opacity_offset(),
+            sheet: party_sheet(self.world.party.leader(), self.character_settings),
         };
         refresh_route(&mut info.hero_route, self.hero.saved_route());
         info.followers.clear();
@@ -264,28 +268,40 @@ impl EventRunner {
             }));
         info.follower_characters.clear();
         let move_speed = self.hero.move_speed;
-        info.follower_characters
-            .extend(player.followers.iter().map(|follower| {
-                let position = if follower.is_moving {
-                    follower.target_position()
-                } else {
-                    follower.position()
-                };
-                CharacterInfo {
-                    position,
-                    quarter_pixel: quarter_pixels(follower.render_position(tile_px)),
-                    direction: numpad_digit(follower.facing),
-                    event: None,
-                    lift: 0,
-                    pattern: i32::try_from(follower.animation_column()).unwrap_or(1),
-                    moving: follower.is_moving,
-                    motion: follower.motion,
-                    move_speed,
-                    shadow: 0,
-                    tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
-                    solid: false,
-                }
-            }));
+        let settings = self.character_settings;
+        let party = &self.world.party;
+        info.follower_characters.extend(
+            player
+                .followers
+                .iter()
+                .zip(&self.follower_actors)
+                .enumerate()
+                .map(|(k, (follower, actor))| {
+                    let position = if follower.is_moving {
+                        follower.target_position()
+                    } else {
+                        follower.position()
+                    };
+                    CharacterInfo {
+                        position,
+                        quarter_pixel: quarter_pixels(follower.render_position(tile_px)),
+                        direction: numpad_digit(follower.facing),
+                        event: None,
+                        lift: 0,
+                        pattern: i32::try_from(follower.animation_column()).unwrap_or(1),
+                        moving: follower.is_moving,
+                        motion: follower.motion,
+                        move_speed,
+                        shadow: 0,
+                        tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
+                        solid: false,
+                        shake: actor.effects.offset(),
+                        opacity: actor.opacity,
+                        opacity_offset: actor.effects.opacity_offset(),
+                        sheet: party_sheet(party.sprite(k.saturating_add(1)), settings),
+                    }
+                }),
+        );
         self.refresh_event_lists(events, collision, (tile_size, tile_px));
         let info = &mut self.world.map_info;
         info.map_id = self.map_id;
@@ -314,6 +330,7 @@ impl EventRunner {
         collision: &MapCollision<'_>,
         (tile_size, tile_px): (i32, f32),
     ) {
+        let eight_directions = self.character_settings.diagonal_sprites;
         let info = &mut self.world.map_info;
         let characters = self.actors.len().min(events.len());
         info.graphics.resize_with(characters, String::new);
@@ -341,7 +358,13 @@ impl EventRunner {
         info.events.clear();
         info.events
             .extend(self.actors.iter().zip(events).map(|(actor, event)| {
-                event_character_info(actor, event, collision, tile_size, tile_px)
+                event_character_info(
+                    actor,
+                    event,
+                    collision,
+                    (tile_size, tile_px),
+                    eight_directions,
+                )
             }));
         info.event_routes.resize_with(self.actors.len(), || None);
         for (kept, actor) in info.event_routes.iter_mut().zip(&self.actors) {
@@ -539,6 +562,18 @@ fn refresh_route(
                 route: route.clone(),
                 index,
             });
+        }
+    }
+}
+
+/// What a party character with sheet file `file` is drawn from.
+fn party_sheet(file: &str, settings: CharacterSettings) -> DrawnSheet {
+    if file.is_empty() {
+        DrawnSheet::None
+    } else {
+        DrawnSheet::Sheet {
+            patterns: settings.pattern_count,
+            eight_directions: settings.diagonal_sprites,
         }
     }
 }

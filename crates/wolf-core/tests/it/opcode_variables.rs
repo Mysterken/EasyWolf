@@ -2118,3 +2118,65 @@ fn commands_121_and_124_see_one_hero_shadow_under_both_its_names() {
         assert_eq!(i32::from(world.variables.drawn_hero_shadow()), shown);
     }
 }
+
+#[test]
+fn a_real_result_next_to_a_whole_number_is_that_number_from_ver_3_69() {
+    let at = |version| wolf_core::CompatProfile::from_adjusted_version(version, 0xC4);
+    // `100000 *= 115 / 100` in real numbers (combine `/`, assign `*=`, literal operands).
+    let scaled = |version| operate_at(at(version), 100_000, 115, 100, 0x330E);
+    assert_eq!(scaled(368), 114_999);
+    assert_eq!(scaled(369), 115_000);
+    assert_eq!(scaled(373), 115_000);
+    // A 3.691 runtime reading such data does not snap.
+    let older = wolf_parsers::ExeVersion {
+        major: 3,
+        minor: 691,
+    };
+    let older = at(373).with_executable(Some(older));
+    assert_eq!(operate_at(older, 100_000, 115, 100, 0x330E), 114_999);
+}
+
+#[test]
+fn a_huge_real_result_changes_sign_only_on_builds_3_694_to_3_739() {
+    use wolf_parsers::ExeVersion;
+    let data = wolf_core::CompatProfile::from_adjusted_version(373, 0xC4);
+    let build = |minor| data.with_executable(Some(ExeVersion { major: 3, minor }));
+    // `2,000,000,000 += 2,000,000,000` and its negative.
+    let add = |compat, sign: i32| {
+        let limit = sign * 2_000_000_000;
+        operate_at(compat, limit, limit, 0, 0x010E)
+    };
+    assert_eq!(add(build(736), 1), -2_000_000_000);
+    assert_eq!(add(build(736), -1), 2_000_000_000);
+    for compat in [data, build(740)] {
+        assert_eq!(add(compat, 1), 2_000_000_000);
+        assert_eq!(add(compat, -1), -2_000_000_000);
+    }
+}
+
+#[test]
+fn command_124_reads_the_effect_option_from_3_739() {
+    use wolf_parsers::ExeVersion;
+    let mut map = info_map();
+    map.hero.opacity = 200;
+    map.hero.opacity_offset = -50;
+    map.hero.shake = (3, 0);
+    map.tile_size = 32;
+    let read = |i: i32, header: i32, field| command(124, &[2_000_000 + i, header, -2, field]);
+    let commands = [
+        read(0, 0x1000, 26),
+        read(1, 0x1080, 26),
+        read(2, 0x1008, 26),
+        read(3, 0x1000, 6),
+        read(4, 0x1080, 6),
+        read(5, 0x1008, 6),
+    ];
+    let (values, _) = read_info_on(map.clone(), &commands, 6);
+    assert_eq!(values, [200, 150, 200, 19, 19, 16]);
+    map.compat = map.compat.with_executable(Some(ExeVersion {
+        major: 3,
+        minor: 736,
+    }));
+    let (values, _) = read_info_on(map, &commands, 6);
+    assert_eq!(values, [200, 200, 200, 19, 19, 19]);
+}

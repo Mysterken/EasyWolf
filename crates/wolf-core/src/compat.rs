@@ -83,6 +83,21 @@ pub const SPEED_SAVED_POSITION_VERSION: i32 = 360;
 /// The first v3 executable build (3.273) that drops part of a `\sp[n]`'s overshoot.
 pub const SPEED_DELTA_CLAMP_FIRST_BUILD: u16 = 273;
 
+/// The first v3 executable build (3.739) that wraps a map edge only on a looping axis and
+/// reads command 124's effect option.
+pub const EVENT_EDGE_FIX_BUILD: u16 = 739;
+/// Data saved by an editor before this word may run on a build older than
+/// [`EVENT_EDGE_FIX_BUILD`]; 3.736 and 3.740 both write it, so without a readable executable
+/// it counts as the newer one.
+pub const EVENT_EDGE_FIX_VERSION: i32 = 373;
+/// `Game.dat` version from which real-number results snap to the next whole number.
+pub const REAL_SNAP_VERSION: i32 = 369;
+/// The v3 executable builds whose real-number results can flip their sign: 3.694 up to
+/// 3.739.
+pub const REAL_SNAP_FIRST_BUILD: u16 = 694;
+/// The build (3.740) that limits a real-number result before snapping it.
+pub const REAL_FLIP_FIX_BUILD: u16 = 740;
+
 /// The first v3 executable build (3.600) that drops all of it.
 pub const SPEED_SAVED_POSITION_FIRST_BUILD: u16 = 600;
 
@@ -228,6 +243,18 @@ pub const REAL_ANGLE_FULL_TURN_VERSION: i32 = FIND_PATH_LOOP_VERSION;
     reason = "a capability table: one independent confirmed gate per field"
 )]
 pub struct CompatProfile {
+    /// An event half a step off the edge of a map is also in the way across it on a side
+    /// that does not loop: every 3.x build before [`EVENT_EDGE_FIX_VERSION`].
+    pub event_edges_wrap_every_side: bool,
+    /// Command 124 reads "get the value without effect correction" (3.739); a runtime known
+    /// to be older ignores it.
+    pub info_effect_option: bool,
+    /// A real-number result within a billionth of the next whole number is that number
+    /// ([`REAL_SNAP_VERSION`]).
+    pub real_results_snap: bool,
+    /// Such a result beyond the 32-bit range comes out with its sign flipped, as 3.694 to
+    /// 3.739 compute it.
+    pub real_results_flip: bool,
     /// The map event self variables a common event reads and writes are those of the map shown
     /// now ([`SELF_VARS_FOLLOW_MAP_VERSION`], or the executable's build from
     /// [`SELF_VARS_FOLLOW_MAP_FIRST_BUILD`]); before, those of the map shown when that common
@@ -465,7 +492,12 @@ impl CompatProfile {
     pub const fn from_adjusted_version(adjusted_version: i32, footer_byte: u8) -> Self {
         let legacy_choice_window =
             footer_byte == V2_GAME_DAT_FOOTER || adjusted_version < CHOICE_MARGIN_VERSION;
+        let before_3739 = adjusted_version < EVENT_EDGE_FIX_VERSION;
         Self {
+            event_edges_wrap_every_side: adjusted_version >= 300 && before_3739,
+            info_effect_option: true,
+            real_results_snap: adjusted_version >= REAL_SNAP_VERSION,
+            real_results_flip: adjusted_version >= REAL_SNAP_VERSION && before_3739,
             common_events_follow_map: adjusted_version >= SELF_VARS_FOLLOW_MAP_VERSION,
             erase_halts_move_route: adjusted_version >= ERASE_HALTS_ROUTE_VERSION,
             erase_resets_effects: adjusted_version >= ERASE_RESETS_EFFECTS_VERSION,
@@ -572,6 +604,17 @@ impl CompatProfile {
             self.pre_v220_system_variables = version.is_pre_v220_game();
             self.pre_v220_ansi_fonts = version.is_pre_v220_game();
             self.v3_executable_fonts = version.major == 3;
+            if version.major == 3 {
+                self.event_edges_wrap_every_side = version.minor < EVENT_EDGE_FIX_BUILD;
+                self.info_effect_option = version.minor >= EVENT_EDGE_FIX_BUILD;
+                self.real_results_snap &= version.minor >= REAL_SNAP_FIRST_BUILD;
+                self.real_results_flip =
+                    self.real_results_snap && version.minor < REAL_FLIP_FIX_BUILD;
+            } else if version.major == 2 || version.is_pre_v220_game() {
+                self.event_edges_wrap_every_side = false;
+                self.info_effect_option = false;
+                self.real_results_flip = false;
+            }
             // Other versions name no runtime (the engine's own executable, for one).
             if version.major == 3 {
                 self.common_events_follow_map = version.minor >= SELF_VARS_FOLLOW_MAP_FIRST_BUILD;
