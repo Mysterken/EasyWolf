@@ -31,11 +31,11 @@ use crate::native_stream::{
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
     MapTiles, PLAY_FRAMES_PER_SECOND, SYSTEM_PLAY_TIME, SaveData, SavedEvent, SavedRoute,
-    StateLayout, global_number, numpad, saved_bgs,
+    StateLayout, V200_MAGIC, global_number, numpad, saved_bgs,
 };
 use crate::screen::ScreenTone;
 use crate::system_info::{SYSTEM_FOLLOWER_SPACING, SYSTEM_HERO_SHADOW};
-use crate::text_codes::expand;
+use crate::text_codes::{ExpandedText, expand, stored_markers};
 use crate::variables::{
     COMMON_SELF_COUNT, COMMON_SELF_STRINGS, CommonSelves, SELF_VARIABLE_COUNT, SYSTEM_BGM_PITCH,
     SYSTEM_BGM_VOLUME, VariableStore,
@@ -413,13 +413,15 @@ impl NativeStream {
         commons: &CommonSelves,
         text: Text,
     ) -> Vec<UnwrittenNumber> {
+        let short_font_size = self.version_magic <= V200_MAGIC;
         let block = &mut self.variables;
         block.map_selves = map_selves(&block.map_selves, variables);
         let unwritten = unwritten_numbers(&block.banks, variables);
         block.banks = banks(&block.banks, variables);
-        block.strings = strings(&block.strings, variables, text);
+        block.strings = strings(&block.strings, variables, text, short_font_size);
         block.common_ints = common_ints(&block.common_ints, commons);
-        block.common_strings = common_strings(&block.common_strings, commons, text);
+        block.common_strings =
+            common_strings(&block.common_strings, commons, text, short_font_size);
         unwritten
     }
 
@@ -537,6 +539,7 @@ impl NativeStream {
     }
 
     fn patch_pictures(&mut self, data: &SaveData, text: Text) {
+        let short_font_size = self.version_magic <= V200_MAGIC;
         let Some(shown) = &data.pictures else {
             return;
         };
@@ -558,7 +561,13 @@ impl NativeStream {
                     .cloned()
                     .or_else(|| owner_template(layout))
                     .or_else(|| base.first().cloned())?;
-                Some(write_picture(picture, &template, layout, text))
+                Some(write_picture(
+                    picture,
+                    &template,
+                    layout,
+                    text,
+                    short_font_size,
+                ))
             })
             .collect();
     }
@@ -765,7 +774,12 @@ fn banks(base: &[Vec<i32>], variables: &VariableStore) -> Vec<Vec<i32>> {
 }
 
 /// The global strings: as many as the base has, or up to the last one set.
-fn strings(base: &[RawText], variables: &VariableStore, text: Text) -> Vec<RawText> {
+fn strings(
+    base: &[RawText],
+    variables: &VariableStore,
+    text: Text,
+    short_font_size: bool,
+) -> Vec<RawText> {
     let count = variables
         .strings
         .iter()
@@ -778,7 +792,7 @@ fn strings(base: &[RawText], variables: &VariableStore, text: Text) -> Vec<RawTe
                 .ok()
                 .and_then(|n| variables.strings.get(&n))
                 .map_or("", String::as_str);
-            text.kept(base.get(n), value)
+            text.kept(base.get(n), &stored_markers(value, false, short_font_size))
         })
         .collect()
 }
@@ -812,7 +826,12 @@ fn common_ints(base: &[Vec<i32>], commons: &CommonSelves) -> Vec<Vec<i32>> {
 }
 
 /// The common events' self strings: five for each id.
-fn common_strings(base: &[Vec<RawText>], commons: &CommonSelves, text: Text) -> Vec<Vec<RawText>> {
+fn common_strings(
+    base: &[Vec<RawText>],
+    commons: &CommonSelves,
+    text: Text,
+    short_font_size: bool,
+) -> Vec<Vec<RawText>> {
     let count = commons
         .iter()
         .filter(|(_, cself)| {
@@ -832,7 +851,8 @@ fn common_strings(base: &[Vec<RawText>], commons: &CommonSelves, text: Text) -> 
                     let value = cself.map_or("", |cself| {
                         cself.string(COMMON_SELF_STRINGS.start.saturating_add(slot))
                     });
-                    text.kept(stored.and_then(|s| s.get(slot)), value)
+                    let value = stored_markers(value, false, short_font_size);
+                    text.kept(stored.and_then(|s| s.get(slot)), &value)
                 })
                 .collect()
         })
@@ -966,6 +986,20 @@ fn write_shape(out: &mut Picture, picture: &RestoredPicture, layout: StateLayout
     }
 }
 
+/// The text of a text picture over `stored`. The stream holds it with its codes, which the
+/// engine has already expanded: the base's text stays while it expands the same, else the
+/// engine's is written back with its codes. Either way they go in as markers: Game.exe draws
+/// this text as it stands, so a typed code would show as letters.
+fn write_text(stored: &mut RawText, shown: &ExpandedText, text: Text, short_font_size: bool) {
+    let base = stored.text(text.0);
+    let written = if expand(&base, |_, _| None) == *shown {
+        base
+    } else {
+        shown.to_wolf_markup()
+    };
+    text.keep(stored, &stored_markers(&written, true, short_font_size));
+}
+
 /// A picture from the engine's, over `template` (the base's picture of the
 /// same id, or the layout's owner picture): the rows the spec names are the
 /// engine's, a picture at rest at its target; the rest is the template's.
@@ -974,6 +1008,7 @@ fn write_picture(
     template: &Picture,
     layout: StateLayout,
     text: Text,
+    short_font_size: bool,
 ) -> Picture {
     let mut out = template.clone();
     out.clear_erased();
@@ -1001,15 +1036,7 @@ fn write_picture(
         }
         PictureSource::Text(shown) => {
             (out.is_text, out.is_window) = (1, 0);
-            // The stream holds the text with its codes, which the engine has
-            // already expanded: the base's text stays while it expands the
-            // same. Otherwise the engine's text is written back with its codes
-            // (`\f[n]`, `\c[n]`, `\i[n]`, ...), as Game.exe stores it, so it
-            // loads back with its sizes, colors and icons.
-            let stored = out.text.text(text.0);
-            if PictureSource::Text(expand(&stored, |_, _| None)) != picture.source {
-                out.text = RawText::from_text(&shown.to_wolf_markup(), text.0);
-            }
+            write_text(&mut out.text, shown, text, short_font_size);
         }
     }
     write_shape(&mut out, picture, layout);
@@ -1949,11 +1976,11 @@ mod tests {
         let mut base = owner_template(layout).unwrap();
         base.frames_remaining = IDLE_FRAMES;
         let restored = NativePicture::from_stream(&base, encoding).restored();
-        let written = write_picture(&restored, &base, layout, Text(encoding));
+        let written = write_picture(&restored, &base, layout, Text(encoding), false);
         assert_eq!(written, base);
         assert_eq!(written.record(layout), base.record(layout));
         base.frames_remaining = 12;
-        let moving = write_picture(&restored, &base, layout, Text(encoding));
+        let moving = write_picture(&restored, &base, layout, Text(encoding), false);
         assert_eq!(moving.frames_remaining, 0);
     }
 
@@ -1969,13 +1996,43 @@ mod tests {
         for idle in [0, IDLE_FRAMES] {
             base.frames_remaining = idle;
             let restored = NativePicture::from_stream(&base, encoding).restored();
-            let written = write_picture(&restored, &base, layout, Text(encoding));
+            let written = write_picture(&restored, &base, layout, Text(encoding), false);
             assert_eq!(written.frames_remaining, idle);
         }
         base.frames_remaining = 3;
         let restored = NativePicture::from_stream(&base, encoding).restored();
-        let moving = write_picture(&restored, &base, layout, Text(encoding));
+        let moving = write_picture(&restored, &base, layout, Text(encoding), false);
         assert_eq!(moving.frames_remaining, IDLE_FRAMES);
+    }
+
+    /// A text picture a game saved is written again byte for byte; one an earlier version
+    /// wrote with its codes as typed goes out with the original's markers.
+    #[test]
+    fn the_codes_of_a_text_picture_are_saved_as_markers() {
+        use crate::save::NativePicture;
+        let encoding = WolfEncoding::ShiftJis;
+        for (layout, short, size) in [
+            (StateLayout::Version200, true, "\x01\x04\x03\x17\x01"),
+            (StateLayout::Version200, false, "\x01\x05\x03\x0e\x17\x01"),
+            (StateLayout::Version224, false, "\x01\x05\x03\x0e\x17\x01"),
+        ] {
+            let stored = format!("{size}\x01\x05\x16\x0e\x0e\x0f Hall");
+            let mut base = owner_template(layout).unwrap();
+            (base.is_text, base.is_window) = (1, 0);
+            base.text = RawText::from_text(&stored, encoding);
+            let restored = NativePicture::from_stream(&base, encoding).restored();
+            let written = write_picture(&restored, &base, layout, Text(encoding), short);
+            assert_eq!(written.text, base.text, "{layout:?}");
+            // The engine's text alone gives the same bytes.
+            let mut empty = base.clone();
+            empty.text = RawText::from_text("", encoding);
+            let fresh = write_picture(&restored, &empty, layout, Text(encoding), short);
+            assert_eq!(fresh.text, base.text, "{layout:?}");
+            let mut typed = base.clone();
+            typed.text = RawText::from_text("\\f[9]\\i[1] Hall", encoding);
+            let repaired = write_picture(&restored, &typed, layout, Text(encoding), short);
+            assert_eq!(repaired.text, base.text, "{layout:?}");
+        }
     }
 
     /// Blend and anchor survive a patch and a reread in every picture layout

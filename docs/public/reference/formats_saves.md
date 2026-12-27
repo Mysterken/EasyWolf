@@ -4,7 +4,7 @@ What WOLF RPG Editor native save state files (`Save*.sav`) hold, and how EasyWol
 
 ## Container Architecture & Crate Boundaries
 
-Saves are stored in an obfuscated, versioned container. EasyWolf reads and writes it. Original programs of v2.0x and v2.2x games have loaded saves EasyWolf wrote. For some games, mostly v3, EasyWolf writes its own format when there is no original save to build on, and the original program cannot read that. Text on screen when the game was saved may show its codes in the original program until the game redraws it. The container is handled by `NativeSaveCipher` in [`crates/wolf-parsers/src/save_cipher.rs`](https://github.com/Mysterken/EasyWolf/blob/master/crates/wolf-parsers/src/save_cipher.rs); what is inside it is handled by `wolf-core`, in two tiers:
+Saves are stored in an obfuscated, versioned container. EasyWolf reads and writes it. Original programs of v2.0x and v2.2x games have loaded saves EasyWolf wrote. For some games, mostly v3, EasyWolf writes its own format when there is no original save to build on, and the original program cannot read that. The container is handled by `NativeSaveCipher` in [`crates/wolf-parsers/src/save_cipher.rs`](https://github.com/Mysterken/EasyWolf/blob/master/crates/wolf-parsers/src/save_cipher.rs); what is inside it is handled by `wolf-core`, in two tiers:
 
 ```mermaid
 flowchart TD

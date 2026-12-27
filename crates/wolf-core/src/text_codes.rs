@@ -882,6 +882,9 @@ pub fn expand_regex_values(pattern: &str, value: impl Fn(&str, &str) -> Option<S
         .into_owned()
 }
 
+mod stored;
+pub(crate) use self::stored::stored_markers;
+
 /// The byte every compiled marker starts with.
 const MARKER_START: char = '\u{1}';
 /// A marker's digits are 6-bit values biased by 14, so each lies in `0x0e..=0x4d`.
@@ -2560,5 +2563,89 @@ mod tests {
                 TextSpan::Format(FormatCode::Shadow(false)),
             ]
         );
+    }
+
+    #[test]
+    fn a_save_holds_each_code_as_the_original_s_marker() {
+        // The typed code, and the marker a save holds for it.
+        let cases: [(&str, &str); 31] = [
+            (r"\\", "\x01\x02\x01"),
+            (r"\c[2]", "\x01\x06\x02\x0e\x0e\x10\x01"),
+            (r"\f[9]", "\x01\x05\x03\x0e\x17\x01"),
+            (r"\f[100]", "\x01\x05\x03\x0f\x32\x01"),
+            (r"\m[30]", "\x01\x05\x04\x0e\x2c\x01"),
+            (r"\E", "\x01\x02\x05"),
+            (r"\N", "\x01\x02\x06"),
+            (r"\-[-2]", "\x01\x03\x07\x76"),
+            (r"\sp[25]", "\x01\x06\x0c\x0e\x0e\x27\x01"),
+            (r"\font[1]", "\x01\x04\x11\x0f\x01"),
+            (r"\space[0]", "\x01\x04\x12\x1d\x36"),
+            (r"\i[1]", "\x01\x05\x16\x0e\x0e\x0f"),
+            (r"\iS[91]", "\x01\x05\x1f\x0e\x0f\x29"),
+            (r"\mx[30]", "\x01\x05\x18\x5c\x34\x01"),
+            (r"\my[-15]", "\x01\x05\x19\x5b\x47\x01"),
+            (r"\ax[280]", "\x01\x05\x1d\x60\x2e\x01"),
+            (r"\ay[0]", "\x01\x05\x1e\x5c\x16\x01"),
+            (r"\cE[0]", "\x01\x06\x21\x0e\x0e\x0f\x01"),
+            (r"\wE[2]", "\x01\x05\x23\x0e\x10\x01"),
+            (r"\cS[3]", "\x01\x06\x24\x0e\x0e\x12\x01"),
+            (r"\isize[24]", "\x01\x06\x25\x0e\x0e\x26\x01"),
+            (r"\bx[-4]", "\x01\x05\x26\x5c\x12\x01"),
+            (r"\f+[-4]", "\x01\x05\x27\x5c\x12\x01"),
+            (r"\>", "\x01\x02\x20"),
+            (r"\<", "\x01\x02\x0b"),
+            (r"\.", "\x01\x02\x0e"),
+            (r"\!", "\x01\x02\x0f"),
+            (r"\^", "\x01\x02\x10"),
+            (r"\A-", "\x01\x02\x1b"),
+            (r"\sh+", "\x01\x02\x28"),
+            ("<C>", "\x01\x02\x13"),
+        ];
+        for (typed, stored) in cases {
+            assert_eq!(stored_markers(typed, true, false), stored, "{typed}");
+            // The original's marker stays as it is, and reads as the typed code does.
+            assert_eq!(stored_markers(stored, true, false), stored, "{typed}");
+            let text = format!("{typed}a");
+            assert_eq!(
+                expand(&format!("{stored}a"), values),
+                expand(&text, values),
+                "{typed}"
+            );
+            // What `encode_markers` compiles is written again in the same form.
+            if !typed.starts_with(r"\sp[") {
+                let compiled = encode_markers(typed, values);
+                assert_eq!(stored_markers(&compiled, false, false), stored, "{typed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_font_size_takes_one_digit_in_a_v2_0x_save() {
+        assert_eq!(stored_markers(r"\f[9]", true, true), "\x01\x04\x03\x17\x01");
+        assert_eq!(
+            stored_markers(r"\f[64]", true, true),
+            "\x01\x05\x03\x0f\x0e\x01"
+        );
+        let wide = "\x01\x05\x03\x0e\x17\x01";
+        assert_eq!(stored_markers(wide, true, true), wide);
+    }
+
+    #[test]
+    fn a_code_without_a_marker_is_saved_as_typed() {
+        for typed in [
+            r"\cdb[0:1:2]",
+            r"\w[20]",
+            r"\r[base,ruby]",
+            r"\img[a.png]",
+            r"\cR[2]",
+            // A letter spacing whose byte text cannot hold.
+            r"\-[8]",
+            r"\c[-1]",
+            "a<b",
+        ] {
+            assert_eq!(stored_markers(typed, true, false), typed);
+        }
+        // A string keeps its typed codes: only picture text has them compiled.
+        assert_eq!(stored_markers(r"\c[2]", false, false), r"\c[2]");
     }
 }

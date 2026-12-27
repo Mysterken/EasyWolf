@@ -1388,7 +1388,7 @@ fn the_map_zoom_round_trips_through_the_map_record_of_every_layout() {
 }
 
 /// A text picture is written with its codes (font size, color, sub-font, pen position, line
-/// spacing, icon, alignment), not as its bare text, and loads back as it was shown: a HUD keeps its
+/// spacing, icon, alignment) as the original's markers, not as its bare text, and loads back as it was shown: a HUD keeps its
 /// small font and an icon-only picture its icon.
 #[test]
 fn a_text_picture_keeps_its_codes_through_a_native_save() {
@@ -1440,18 +1440,26 @@ fn a_text_picture_keeps_its_codes_through_a_native_save() {
                 .map(|p| p.text.text(encoding))
         };
         let hud = stored(1).expect("the HUD picture was written");
-        for code in [
-            "\\f[12]",
-            "\\c[3]",
-            "\\font[1]",
-            "\\ax[40]",
-            "\\ay[2]",
-            "\\space[4]",
-            "\\i[5]",
+        // `\f[12]`, `\c[3]`, `\font[1]`, `\ax[40]`, `\ay[2]`, `\space[4]`, `\i[5]`.
+        for marker in [
+            "\x01\x05\x03\x0e\x1a\x01",
+            "\x01\x06\x02\x0e\x0e\x11\x01",
+            "\x01\x04\x11\x0f\x01",
+            "\x01\x05\x1d\x5c\x3e\x01",
+            "\x01\x05\x1e\x5c\x18\x01",
+            "\x01\x04\x12\x1d\x3a",
+            "\x01\x05\x16\x0e\x0e\x13",
         ] {
-            assert!(hud.contains(code), "{name}: {code} missing from {hud:?}");
+            assert!(
+                hud.contains(marker),
+                "{name}: {marker:?} missing from {hud:?}"
+            );
         }
-        assert_eq!(stored(2).as_deref(), Some("\\i[9]"), "{name}");
+        assert_eq!(
+            stored(2).as_deref(),
+            Some("\x01\x05\x16\x0e\x0e\x17"),
+            "{name}"
+        );
         let loaded = saves.load(1, DEFAULT_SAVE_PATH).expect("the slot loads");
         let sources: Vec<_> = loaded
             .pictures

@@ -73,6 +73,7 @@ use self::native::*;
 mod vars_patch;
 use self::vars_patch::*;
 mod native_state;
+pub(crate) use self::native_state::V200_MAGIC;
 pub use self::native_state::*;
 mod ewsave;
 use self::ewsave::*;
