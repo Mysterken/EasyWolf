@@ -44,6 +44,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import release_files  # noqa: E402
 DEFAULT_GAME = Path("/game")
 DEFAULT_OUTPUT = Path("dist")
 TARGETS = ("web", "linux", "android")
@@ -103,7 +106,7 @@ def image_version(root: Path = ROOT) -> str:
 
 def android_plan(game: Path, data: Path, output: Path, soundfont: Path | None, root: Path,
                  android_key: Path | None, release_tag: str | None, template_dir: Path | None,
-                 env: dict[str, str]) -> Plan:
+                 env: dict[str, str], include_saves: bool = False) -> Plan:
     """The steps for `--target android`: `wolf-desktop --pack` on the released app."""
     android_key = android_key or (Path(env["EASYWOLF_ANDROID_KEY"]) if env.get("EASYWOLF_ANDROID_KEY") else None)
     if android_key is None and env.get("CARGO_APK_RELEASE_KEYSTORE"):
@@ -147,6 +150,8 @@ def android_plan(game: Path, data: Path, output: Path, soundfont: Path | None, r
                      "a later build installs over this one only with the same key")
     if soundfont is not None:
         command += ["--soundfont", str(soundfont)]
+    if include_saves:
+        command.append("--include-saves")
     return Plan(commands=(tuple(command),), copy_from=None, copy_to=None, result=out,
                 env=variables, link=link, collect=(out / ".building", out / f"{name}.apk"),
                 key_dir=key_dir, notes=tuple(notes))
@@ -154,7 +159,8 @@ def android_plan(game: Path, data: Path, output: Path, soundfont: Path | None, r
 
 def plan(target: str, game: Path, output: Path, soundfont: Path | None = None, root: Path = ROOT,
          android_key: Path | None = None, release_tag: str | None = None,
-         template_dir: Path | None = None, env: dict[str, str] | None = None) -> Plan:
+         template_dir: Path | None = None, env: dict[str, str] | None = None,
+         include_saves: bool = False) -> Plan:
     """The steps for `target`. `output` is already absolute."""
     if target in NOT_HERE:
         raise PackError(f"--target {target}: {NOT_HERE[target]}")
@@ -162,10 +168,11 @@ def plan(target: str, game: Path, output: Path, soundfont: Path | None = None, r
         raise PackError(f"unknown target {target!r}; one of {', '.join(TARGETS)}")
     data = game_data(game)
     py = sys.executable or "python3"
+    saves = ("--include-saves",) if include_saves else ()
     if target == "web":
         build = str(root / "crates" / "wolf-web" / "build.sh")
         return Plan(
-            commands=(("sh", build, str(data)),),
+            commands=(("sh", build, str(data), *saves),),
             copy_from=root / "crates" / "wolf-web" / "dist",
             copy_to=output / "web",
             result=output / "web",
@@ -174,11 +181,11 @@ def plan(target: str, game: Path, output: Path, soundfont: Path | None = None, r
         out = output / "linux"
         return Plan(
             commands=((py, str(root / "tools" / "package_desktop.py"), "--game", str(game),
-                       "--platform", "linux", "--out-dir", str(out)),),
+                       "--platform", "linux", "--out-dir", str(out), *saves),),
             copy_from=None, copy_to=None, result=out,
         )
     return android_plan(game, data, output, soundfont, root, android_key, release_tag,
-                        template_dir, dict(os.environ) if env is None else env)
+                        template_dir, dict(os.environ) if env is None else env, include_saves)
 
 
 def hand_over(path: Path, like: Path) -> None:
@@ -250,6 +257,9 @@ def parse_args(argv=None):
                         help="the EasyWolf release the Android app comes from (default: the image's)")
     source.add_argument("--template-dir", type=Path,
                         help="a folder holding easywolf-android.apk, instead of downloading (android)")
+    parser.add_argument("--include-saves", action="store_true",
+                        help="pack the save (.sav) files too, which are otherwise left out "
+                             "(env: EASYWOLF_PACK_INCLUDE_SAVES)")
     return parser.parse_args(argv)
 
 
@@ -262,7 +272,8 @@ def main(argv=None):
     try:
         steps = plan(args.target, args.game, output, beside_game(args.soundfont),
                      android_key=beside_game(args.android_key), release_tag=args.release_tag,
-                     template_dir=beside_game(args.template_dir))
+                     template_dir=beside_game(args.template_dir),
+                     include_saves=args.include_saves or release_files.asked())
         run(steps, args.game)
     except PackError as error:
         print(f"error: {error}", file=sys.stderr)

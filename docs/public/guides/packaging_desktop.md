@@ -77,10 +77,9 @@ python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux
 
 ### Save files and private files
 
-`wolf-desktop --pack` and the Export sheet treat every `.sav` file in the game folder as a save, so your own playthrough does not ship with your game. Other files that sit in a save folder, such as pictures or data, are packed as usual. The run prints one line naming the saves it left out.
+Every way of packaging (`wolf-desktop --pack`, the Export sheet, the [packager image](packaging_and_compression.md#headless-docker-packaging), the scripts in `tools/` and `crates/wolf-web/build.sh`) treats every `.sav` file in the game folder as a save, so your own playthrough does not ship with your game. Other files that sit in a save folder, such as pictures or data, are packed as usual. The run prints one line naming the saves it left out.
 
-- If your game ships a save on purpose, such as a starter save, add `--include-saves` or turn on **Include Save Files** on the Export sheet. This packs all `.sav` files, so delete your own saves first. Android and Web builds take only the saves inside `Data/`.
-- `tools/package_desktop.py` without `--prebuilt` copies `Data/` as it is, saves included.
+- If your game ships a save on purpose, such as a starter save, add `--include-saves` or turn on **Include Save Files** (under **Distribution Profile** on the Export sheet). This packs all `.sav` files, so delete your own saves first. Android and Web builds take only the saves inside `Data/`.
 - EasyWolf's signing key folder, save backups and settings files are never packed, with or without `--include-saves`.
 - A save that your game writes under a name not ending in `.sav` is not recognised, and saves inside `.wolf` archives are packed as part of the archive. Check for both before you share a build.
 

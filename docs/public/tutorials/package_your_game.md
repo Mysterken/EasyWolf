@@ -44,7 +44,7 @@ The **Export / Package** sheet shows your game's icon, file count, total size, a
 | **Platforms** | Toggle each target you want: Windows, Linux, macOS, Android, and Web. |
 | **Output Folder** | Where the builds are written. Defaults to `EasyWolf-Exports/<your game>` on your Desktop (or beside the game folder if there is no Desktop). |
 | **Android Signing Key** | Leave empty to sign with EasyWolf's automatic creator key (see [Keep Your Android Signing Key](#keep-your-android-signing-key)), or enter the path to your own PEM key file. |
-| **Include Save Files** | Off by default, so your own saves do not ship with the game. Turn it on only for a game that ships a save on purpose. |
+| **Include Save Files** | Inside **Distribution Profile**, at the bottom. Off by default, so your own saves do not ship with the game. Turn it on only for a game that ships a save on purpose. |
 | **Distribution Profile** | Optionally pick a built-in preset (`full`, `commercial`, `minimal`, `kiosk`) or edit and save an `easywolf.toml` manifest to control branding, visible settings, and default controls. |
 
 Click **Package**. Progress updates for each step (first-time runtime download, then packaging per platform). When finished, click **Open Output Folder** to view your builds.

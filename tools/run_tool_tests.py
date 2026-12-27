@@ -31,6 +31,7 @@ TEST_FILES = [
     "tools/test_samples_cache.py",
     "tools/test_samples_skips.py",
     "tools/test_docker_pack.py",
+    "tools/test_release_files.py",
     "tools/test_format_coverage_report.py",
     "tools/test_format_play_portal.py",
     "tools/test_build_docs.py",

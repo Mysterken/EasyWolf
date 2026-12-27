@@ -295,7 +295,7 @@ docker run --rm -v "$(pwd):/game" -v easywolf-cache:/cache \
 - `--release-tag v0.1.0` takes the Android app from another release, and the packager says that it is not its own version.
 - `--template-dir DIR` reads `easywolf-android.apk` from a folder instead of downloading it.
 - `--soundfont FILE.sf2` gives a SoundFont to a game whose folder holds none.
-- `--include-saves` packs the save files too. In the image, only the `android` target leaves saves out: the `web` and `linux` targets copy `Data/` as it is, so remove your saves from it first.
+- `--include-saves` packs the save files too. Without it, every target leaves them out and lists them.
 - A game's `easywolf.toml` is applied to the APK, as by `wolf-desktop --pack`.
 
 Paths are relative to the game's folder. The APK is `dist/android/game.apk`.

@@ -85,6 +85,7 @@ import compress_release  # noqa: E402
 import icon_image  # noqa: E402
 import package_apk  # noqa: E402
 import pe_icon  # noqa: E402
+import release_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -204,9 +205,10 @@ def prepare_release_dir(release, game_dir):
     return game_dir
 
 
-def copy_game_files(game_dir, data_dir, destination):
+def copy_game_files(game_dir, data_dir, destination, include_saves=False):
     """Copies what is the game's into `destination`: Game.ini (else the default one), the Data
-    folder without junk, the .wolf archives and the documents beside the game."""
+    folder without junk, the .wolf archives and the documents beside the game. Save files are
+    left out and named unless `include_saves`; EasyWolf's own files and keys always are."""
     ini = child(game_dir, "Game.ini")
     if ini is not None and ini.is_file():
         shutil.copy2(ini, destination / "Game.ini")
@@ -214,13 +216,15 @@ def copy_game_files(game_dir, data_dir, destination):
         (destination / "Game.ini").write_bytes(DEFAULT_GAME_INI.replace("\n", "\r\n").encode("ascii"))
 
     if data_dir is not None:
-        shutil.copytree(data_dir, destination / "Data", ignore=ignore_junk)
+        private = release_files.ignore(data_dir, include_saves)
+        shutil.copytree(data_dir, destination / "Data",
+                        ignore=lambda folder, names: ignore_junk(folder, names) + private(folder, names))
     for archive in sorted(game_dir.iterdir()):
         if archive.is_file() and archive.suffix.lower() == ".wolf":
             shutil.copy2(archive, destination / archive.name)
 
     for doc in sorted(game_dir.iterdir()):
-        if is_doc(doc):
+        if is_doc(doc) and not release_files.is_private_file(doc.name, doc):
             shutil.copy2(doc, destination / doc.name)
 
     for asset in sorted(game_dir.iterdir()):
@@ -232,6 +236,20 @@ def copy_game_files(game_dir, data_dir, destination):
         folder = destination / "Data" if data_dir is not None else destination
         (folder / package_apk.EXE_VERSION_RECORD).write_bytes(record)
 
+    # Saves beside the Data folder: named when left out, else copied to their own places. The
+    # folder the releases are written to may lie in the game's.
+    made = Path(destination).resolve()
+    out_dir = next((path for path in (made, *made.parents) if path.parent == Path(game_dir).resolve()), made)
+    if include_saves:
+        skip = [out_dir] + ([data_dir] if data_dir is not None else [])
+        for relative, save in release_files.saves_in(game_dir, skip=skip):
+            (destination / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(save, destination / relative)
+    else:
+        saves = [relative for relative, _ in release_files.saves_in(game_dir, skip=[out_dir])]
+        if saves:
+            print(release_files.left_out_line(saves))
+
 
 def copy_executable(exe, destination):
     """Copies the engine executable to `destination` and makes it runnable."""
@@ -239,14 +257,14 @@ def copy_executable(exe, destination):
     destination.chmod(destination.stat().st_mode | 0o111)
 
 
-def assemble_release(game_dir, data_dir, release, exe, compress="none"):
+def assemble_release(game_dir, data_dir, release, exe, compress="none", include_saves=False):
     """Builds the release folder `release` from the game in `game_dir` (its Data folder is
     `data_dir`, or None for a game with archives only) and the engine executable `exe`.
     An earlier folder of the same name is replaced. Returns `release`."""
     release = Path(release)
     game_dir = prepare_release_dir(release, game_dir)
     shutil.copy2(exe, release / "Game.exe")
-    copy_game_files(game_dir, data_dir, release)
+    copy_game_files(game_dir, data_dir, release, include_saves)
     if compress != "none" and (release / "Data").is_dir():
         compress_release.optimize_assets(release / "Data", profile=compress)
     check_clean(release)
@@ -290,14 +308,14 @@ def info_plist(title):
     )
 
 
-def assemble_linux(game_dir, data_dir, release, exe, title, icon, compress="none"):
+def assemble_linux(game_dir, data_dir, release, exe, title, icon, compress="none", include_saves=False):
     """Builds the standalone Linux folder `release`: the engine as Game, Game.ini, Data (or the
     archives), `icon` (PNG bytes) as icon.png, the launcher entry and the documents. An earlier
     folder of the same name is replaced. Returns `release`."""
     release = Path(release)
     game_dir = prepare_release_dir(release, game_dir)
     copy_executable(exe, release / "Game")
-    copy_game_files(game_dir, data_dir, release)
+    copy_game_files(game_dir, data_dir, release, include_saves)
     if compress != "none" and (release / "Data").is_dir():
         compress_release.optimize_assets(release / "Data", profile=compress)
     (release / "icon.png").write_bytes(icon)
@@ -308,7 +326,7 @@ def assemble_linux(game_dir, data_dir, release, exe, title, icon, compress="none
     return release
 
 
-def assemble_macos(game_dir, data_dir, app, exe, title, icon, compress="none"):
+def assemble_macos(game_dir, data_dir, app, exe, title, icon, compress="none", include_saves=False):
     """Builds the macOS bundle `app` (<title>.app): Contents/Info.plist, Contents/MacOS/Game and
     Contents/Resources with Game.ini, Data (or the archives), icon.png and the documents. An
     earlier bundle of the same name is replaced. Returns `app`."""
@@ -319,7 +337,7 @@ def assemble_macos(game_dir, data_dir, app, exe, title, icon, compress="none"):
     resources = contents / "Resources"
     resources.mkdir()
     copy_executable(exe, contents / "MacOS" / "Game")
-    copy_game_files(game_dir, data_dir, resources)
+    copy_game_files(game_dir, data_dir, resources, include_saves)
     if compress != "none" and (resources / "Data").is_dir():
         compress_release.optimize_assets(resources / "Data", profile=compress)
     (resources / "icon.png").write_bytes(icon)
@@ -375,7 +393,8 @@ def read_title(game_dir, data_dir):
     return package_apk.read_game_title(data_dir if data_dir is not None else game_dir)
 
 
-def package(game, out_dir, target_dir, build=None, title_of=read_title, platform="windows", compress="none"):
+def package(game, out_dir, target_dir, build=None, title_of=read_title, platform="windows", compress="none",
+            include_saves=False):
     """Packages the game at `game` for `platform`; returns the release folder (the .app
     bundle for macos). `build(target_dir, icon=<.ico>)` makes the Windows executable,
     `build(target_dir)` the others'; by default `default_build(platform)`."""
@@ -397,15 +416,18 @@ def package(game, out_dir, target_dir, build=None, title_of=read_title, platform
             found = pe_icon.save_ico(game_exe, ico)
             print_icon(found)
             exe = build(target_dir, icon=ico)
-        release = assemble_release(game_dir, data_dir, Path(out_dir) / name, exe, compress=compress)
+        release = assemble_release(game_dir, data_dir, Path(out_dir) / name, exe, compress=compress,
+                                   include_saves=include_saves)
     else:
         png, found = icon_png(game_exe)
         print_icon(found)
         exe = build(target_dir)
         if platform == "linux":
-            release = assemble_linux(game_dir, data_dir, Path(out_dir) / name, exe, name, png, compress=compress)
+            release = assemble_linux(game_dir, data_dir, Path(out_dir) / name, exe, name, png, compress=compress,
+                                     include_saves=include_saves)
         else:
-            release = assemble_macos(game_dir, data_dir, Path(out_dir) / f"{name}.app", exe, name, png, compress=compress)
+            release = assemble_macos(game_dir, data_dir, Path(out_dir) / f"{name}.app", exe, name, png,
+                                     compress=compress, include_saves=include_saves)
 
     print(f"\nRelease: {release}")
     for entry in sorted(release.iterdir()):
@@ -451,7 +473,7 @@ def check_template(template):
 
 
 def package_prebuilt(game, out_dir, platform="windows", template=None, wolf_desktop=None,
-                     compress="none", title_of=read_title, run=subprocess.run):
+                     compress="none", title_of=read_title, run=subprocess.run, include_saves=False):
     """Packages the game at `game` for `platform` from a released template; nothing is built.
     With wolf-desktop and a template folder (or none) `wolf-desktop --pack` does it; with a
     template file the folder is assembled here. Returns the release folder (or `out_dir` when
@@ -471,7 +493,8 @@ def package_prebuilt(game, out_dir, platform="windows", template=None, wolf_desk
             print(f"Platform:    {platform}")
             print(f"Template:    {template if template is not None else 'wolf-desktop template cache'}")
             out_dir.mkdir(parents=True, exist_ok=True)
-            command = package_apk.pack_command(found, game_dir, platform, out_dir, template, compress)
+            command = package_apk.pack_command(found, game_dir, platform, out_dir, template, compress,
+                                               include_saves)
             package_apk.run_pack(command, run=run)
             return out_dir
         if template is None:
@@ -493,15 +516,18 @@ def package_prebuilt(game, out_dir, platform="windows", template=None, wolf_desk
     with tempfile.TemporaryDirectory(prefix="easywolf-template-") as work:
         if platform == "windows":
             print("Icon:        the template's own (the game's is injected by wolf-desktop --pack)")
-            release = assemble_release(game_dir, data_dir, out_dir / name, template_file, compress=compress)
+            release = assemble_release(game_dir, data_dir, out_dir / name, template_file, compress=compress,
+                                       include_saves=include_saves)
         else:
             png, found_icon = icon_png(game_exe)
             print_icon(found_icon)
             if platform == "linux":
-                release = assemble_linux(game_dir, data_dir, out_dir / name, template_file, name, png, compress=compress)
+                release = assemble_linux(game_dir, data_dir, out_dir / name, template_file, name, png,
+                                         compress=compress, include_saves=include_saves)
             else:
                 exe = macos_engine(template_file, work)
-                release = assemble_macos(game_dir, data_dir, out_dir / f"{name}.app", exe, name, png, compress=compress)
+                release = assemble_macos(game_dir, data_dir, out_dir / f"{name}.app", exe, name, png,
+                                         compress=compress, include_saves=include_saves)
     print(f"\nRelease: {release}")
     return release
 
@@ -533,6 +559,8 @@ def main(argv=None):
     parser.add_argument("--wolf-desktop", type=Path,
                         help="the wolf-desktop executable that repacks the template (default: the "
                              "PATH's, else target/release/wolf-desktop)")
+    parser.add_argument("--include-saves", action="store_true", default=release_files.asked(),
+                        help=release_files.HELP)
     args = parser.parse_args(argv)
     out_dir = args.out_dir if args.out_dir.is_absolute() else ROOT / args.out_dir
     if not str(args.game):
@@ -541,14 +569,16 @@ def main(argv=None):
     if args.prebuilt or args.template:
         try:
             package_prebuilt(args.game, out_dir, platform=args.platform, template=args.template,
-                             wolf_desktop=args.wolf_desktop, compress=args.compress)
+                             wolf_desktop=args.wolf_desktop, compress=args.compress,
+                             include_saves=args.include_saves)
         except (ValueError, OSError, zipfile.BadZipFile) as error:
             print(f"error: {error}", file=sys.stderr)
             return 1
         return 0
     target_dir = args.target_dir or (ROOT / "target" / "windows" if args.platform == "windows" else ROOT / "target")
     try:
-        package(args.game, out_dir, target_dir, platform=args.platform, compress=args.compress)
+        package(args.game, out_dir, target_dir, platform=args.platform, compress=args.compress,
+                include_saves=args.include_saves)
     except (ValueError, build_windows.BuildError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

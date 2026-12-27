@@ -292,6 +292,34 @@ pub fn package_id(folder_name: &str, label: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The table `tools/release_files.py` is tested with too, so that both rules agree.
+    #[test]
+    fn saves_and_private_files_are_those_of_the_shared_table() {
+        let dir = tempfile::tempdir().unwrap();
+        for line in include_str!("../testdata/release_files.txt").lines() {
+            let Some((kind, path)) = line.split_once(' ').filter(|_| !line.starts_with('#')) else {
+                continue;
+            };
+            let source = dir.path().join(path);
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            let name = path.rsplit('/').next().unwrap();
+            let content: &[u8] = match (kind, extension(name).as_str()) {
+                ("private", "ini") => b"# EasyWolf Player Settings\npad_layout=0\n",
+                ("private", "pem") => b"-----BEGIN PRIVATE\x20KEY-----\nAA\n",
+                _ => b"x",
+            };
+            std::fs::write(&source, content).unwrap();
+            let found = if is_private_file(path, &source) {
+                "private"
+            } else if is_save_file(name) {
+                "save"
+            } else {
+                "kept"
+            };
+            assert_eq!(found, kind, "{path}");
+        }
+    }
+
     #[test]
     fn junk_and_forbidden_files_are_rejected() {
         for bad in [

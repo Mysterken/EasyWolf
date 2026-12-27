@@ -18,7 +18,11 @@
 # EASYWOLF_SITE_URL (https://example.com/play) makes the preview image an
 # absolute URL, which most scrapers need.
 #
-# Usage: crates/wolf-web/build.sh [DATA_DIR]
+# Save files are left out of the folder and of its manifest, and named, unless
+# --include-saves (or EASYWOLF_PACK_INCLUDE_SAVES) asks for them; EasyWolf's
+# own files and keys always are (tools/release_files.py, which needs python3).
+#
+# Usage: crates/wolf-web/build.sh [DATA_DIR [--include-saves]]
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the
 # version of the wasm-bindgen crate in Cargo.lock.
 set -eu
@@ -55,6 +59,10 @@ echo "built $here/pkg (version $version)"
 if [ $# -eq 0 ]; then
     exit 0
 fi
+include_saves=
+if [ "${2:-}" = --include-saves ]; then
+    include_saves=$2
+fi
 data=$(cd "$1" && pwd)
 mkdir -p "$here/game"
 if [ -e "$here/game/Data" ] && [ ! -L "$here/game/Data" ]; then
@@ -62,10 +70,16 @@ if [ -e "$here/game/Data" ] && [ ! -L "$here/game/Data" ]; then
     exit 1
 fi
 rm -f "$here/game/Data"
-ln -s "$data" "$here/game/Data"
+# A folder holding saves or private files is served through links to the other
+# files, so that neither the page nor its manifest has them.
+mkdir -p "$target_dir"
+served=$(cd "$target_dir" && pwd)/easywolf-web-data
+python3 "$root/tools/release_files.py" "$data" "$served" $include_saves
+[ -d "$served" ] || served=$data
+ln -s "$served" "$here/game/Data"
 # The Data-relative paths as JSON strings, sorted, with \ and " escaped.
 paths=$(
-    cd "$data" && find -L . -type f \
+    cd "$served" && find -L . -type f \
         ! -iname '*.wav' ! -iname '*.mp3' ! -iname '*.sf2' \
         ! -path '*/AutoBackup*' \
         | sed 's|^\./||' | LC_ALL=C sort \
