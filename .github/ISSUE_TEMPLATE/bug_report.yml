@@ -86,14 +86,14 @@ body:
   - type: textarea
     id: save
     attributes:
-      label: Save file (Save*.sav)
-      description: Drag the save from just before the problem here. If GitHub refuses the `.sav` extension, zip it first. If the bug happens before any save exists, write "no save yet" and say where in the game it happens.
+      label: Save file (Save*.sav, optional)
+      description: This helps a lot. Drag the save from just before the problem here. If GitHub refuses the `.sav` extension, zip it first. If the bug happens before any save exists, leave this empty and say above where in the game it happens.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: log
     attributes:
-      label: easywolf.log
-      description: Drag `easywolf.log` here (Settings > System > Export Logs), or paste its first and last 50 lines. After a crash, `crash.log` is added to the export. Personal paths are already removed.
+      label: easywolf.log (optional)
+      description: This helps a lot. Drag `easywolf.log` here (Settings > System > Export Logs), or paste its first and last 50 lines. After a crash, `crash.log` is added to the export. Personal paths are already removed.
     validations:
-      required: true
+      required: false

@@ -1,0 +1,17 @@
+name: Question or something else
+description: A question, a mistake in the guides, a translation problem, or anything the other forms do not cover.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a problem in a game or in EasyWolf itself, please use one of the other forms: they ask
+        for what is needed to investigate it. Please do **not** attach game files, artwork, audio
+        or keys.
+  - type: textarea
+    id: about
+    attributes:
+      label: What is it about?
+      description: If it is about a page of the guides, please add its link.
+    validations:
+      required: true
