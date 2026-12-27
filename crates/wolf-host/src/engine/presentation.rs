@@ -5,6 +5,8 @@
 //! that the drawn camera may ease behind the game's ([`SmoothCamera`]). All of it is only what is
 //! drawn: the camera, the characters and the pictures the game holds are never written.
 
+mod repeated_frames;
+
 use super::*;
 use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, Pictures};
 
@@ -161,6 +163,9 @@ struct ShownFrame {
 /// The host's memory of the last two ticks and of the drawn camera.
 #[derive(Debug, Default)]
 pub(super) struct MotionState {
+    /// Tells repeated CPU frames ([`EngineHost::set_repeated_frames_detected`]); `None` when
+    /// off.
+    pub(super) repeated: Option<repeated_frames::RepeatedFrames>,
     previous: TickSnapshot,
     current: TickSnapshot,
     /// [`Self::current`] holds a tick.

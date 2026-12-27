@@ -23,6 +23,7 @@ use wolf_host::{
     composite_onto,
 };
 use wolf_host_ui::SettingsSession;
+use wolf_render::FrameBuffer;
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{
@@ -49,6 +50,8 @@ mod debug_tools;
 mod input;
 mod present_gate;
 mod redraw;
+#[cfg(test)]
+mod repeated_frame_tests;
 mod startup;
 
 /// How long `--tick-source auto` spins before a tick's deadline on a sharpened timer.
@@ -82,6 +85,25 @@ struct SoftbufferPresenter {
     _context: softbuffer::Context<Arc<Window>>,
     window: Arc<Window>,
     size: PhysicalSize<u32>,
+}
+
+/// Puts what a window of `size` shows into `buffer`: the game's `frame` scaled into it, with the
+/// overlay `layer` over it.
+fn compose_window(
+    buffer: &mut [u32],
+    size: PhysicalSize<u32>,
+    frame: &FrameBuffer,
+    layer: &OverlayLayer,
+) {
+    blit_framebuffer_integer(frame, buffer, size.width, size.height);
+    composite_onto(
+        layer,
+        buffer,
+        size.width,
+        size.height,
+        from_surface_pixel,
+        to_surface_pixel,
+    );
 }
 
 impl SoftbufferPresenter {
@@ -124,20 +146,7 @@ impl SoftbufferPresenter {
         };
         let acquire = acquiring.elapsed();
         let presenting = Instant::now();
-        blit_framebuffer_integer(
-            host.shown_frame(),
-            &mut buffer,
-            self.size.width,
-            self.size.height,
-        );
-        composite_onto(
-            layer,
-            &mut buffer,
-            self.size.width,
-            self.size.height,
-            from_surface_pixel,
-            to_surface_pixel,
-        );
+        compose_window(&mut buffer, self.size, host.shown_frame(), layer);
         // Lets winit request a frame callback, so RedrawRequested follows the
         // compositor's pace. Without it, Wayland stops releasing buffers and
         // softbuffer blocks in buffer_mut(), freezing the event loop.
@@ -522,6 +531,8 @@ impl DesktopApp {
             game_file,
         } = preferences;
         host.interactive_text_input = true;
+        // A frame identical to the one on screen is not presented again ([`present_gate`]).
+        host.set_repeated_frames_detected(!crate::options::presents_every_frame());
         // One game per process: there is no library to return to, so the modal offers to quit.
         session.set_has_launcher(false);
         // The mouse and touch screens drive menus as a finger does on a phone: a click is a

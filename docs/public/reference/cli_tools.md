@@ -278,6 +278,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |
+| *(None)* | `EASYWOLF_PRESENT_ALL` | `1` | off | For developers, to find faults: the software renderer puts every frame on the window, also one identical to the frame shown. |
 | *(None)* | `EASYWOLF_WHOLE_TILE_STEP` | `0`, `1` | `0` | Debug override: move full tiles instead of half tiles. |
 
 ### Archive Key File (`keys.toml`)

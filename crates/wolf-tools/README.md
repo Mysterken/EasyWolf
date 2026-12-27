@@ -2,7 +2,7 @@
 
 > **Headless verification, corpus audit, rendering diagnostics, benchmark, and packaging CLI suite.**
 
-`wolf-tools` separates EasyWolf's 21 offline QA and developer CLI binaries (formerly `crates/wolf-host/examples/`) from the runtime [`wolf-host`](../wolf-host/) crate, keeping runtime builds and inner-loop `wolf-host` tests lean.
+`wolf-tools` separates EasyWolf's 22 offline QA and developer CLI binaries (formerly `crates/wolf-host/examples/`) from the runtime [`wolf-host`](../wolf-host/) crate, keeping runtime builds and inner-loop `wolf-host` tests lean.
 
 ---
 
@@ -25,6 +25,7 @@ Run any tool via `cargo run -p wolf-tools --bin <name> -- ...` (or its `just` re
 | :--- | :--- |
 | `golden_compare` | Compares headless rendered frames against native `Game.exe` burst captures. |
 | `audit_v200` | End-to-end headless walkthrough and golden audit for the v2.08 reference game. |
+| `repeat_check` | Plays a game twice, with and without leaving repeated frames out, and compares every frame (`repeat_check DATA_DIR [--ticks N]`). |
 | `replay_state` | Replays a `.ewstate` savestate or `.ewbug.zip` bug bundle headlessly (`--pre`). |
 | `run_scenario` | Replays scripted input scenarios and emits `engine.trace.jsonl`. |
 | `generate_save_goldens` | Generates native `SaveDataNN.sav` checkpoint catalogs for `golden_compare --save-goldens`. |

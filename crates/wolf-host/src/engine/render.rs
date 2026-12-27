@@ -567,14 +567,14 @@ impl EngineHost {
         self.phase_work.scene_prep_us = 0;
         self.phase_work.ui_us = 0;
         if !self.render_on_gpu() {
-            self.render_frame();
+            self.render_cpu_frame();
         }
         self.finish_presentation();
         self.publish_phases(watch.elapsed_us());
     }
 
     /// The frame of [`Self::render`].
-    fn render_frame(&mut self) {
+    pub(super) fn render_frame(&mut self) {
         self.sync_text_variables();
         if self.boot_veil {
             // A load on the first tick restores a scene the player never saw, and the game
@@ -627,8 +627,8 @@ impl EngineHost {
     /// that uploaded the frame of this generation (at the size it still has) shows the same pixels
     /// again without uploading them again. Changes too when the frame shown changes without a
     /// render (the UI scale, "Extend Map", the scene renderer attached or detached). A CPU frame
-    /// advances it at every render; a GPU frame only when the renderer drew one, so it stays
-    /// while the scene stands still.
+    /// advances it at every render (but see [`Self::set_repeated_frames_detected`]); a GPU frame
+    /// only when the renderer drew one, so it stays while the scene stands still.
     pub fn frame_generation(&self) -> u64 {
         self.frame_generation
     }

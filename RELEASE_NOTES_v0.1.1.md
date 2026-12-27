@@ -48,6 +48,9 @@ changes on every system.
 
 ## New on computers
 
+- With software drawing, a screen that does not change is no longer copied to
+  the window again. In a maximised window, a still scene can use about half as
+  much processor time.
 - Right-click a game for its menu.
 - Cards and buttons light up under the pointer.
 - Cards keep their size: a wider window shows more of them.

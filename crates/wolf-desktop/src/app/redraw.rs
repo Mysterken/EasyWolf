@@ -41,6 +41,25 @@ const fn between_ticks(moving: bool, minimized: bool, waits: bool) -> BetweenTic
     }
 }
 
+/// What a present of the host's frame and the session's overlay would put on a `window`.
+pub(super) fn present_state(
+    host: &EngineHost,
+    session: &SettingsSession,
+    window: (u32, u32),
+    look: ScaleLook,
+    vsync: VsyncMode,
+) -> PresentState {
+    let layer = session.layer();
+    PresentState {
+        scene: host.frame_generation(),
+        gpu: host.gpu_frame().is_some(),
+        window,
+        look,
+        vsync,
+        overlay: (layer.revision(), layer.size()),
+    }
+}
+
 impl DesktopApp {
     /// The window asked for a frame.
     pub(super) fn on_redraw(&mut self) {
@@ -228,7 +247,7 @@ impl DesktopApp {
     /// Draws the game's frame; `None` when it was not drawn. The settings stand the game
     /// still: the frame shown is the one it froze on, drawn once, not again at every frame
     /// of a drag on the modal.
-    fn draw_frame(&mut self) -> Option<Duration> {
+    pub(super) fn draw_frame(&mut self) -> Option<Duration> {
         // The developer pause stands the game still too: a frame step changes the frame
         // generation, which draws the stepped frame once.
         let frozen = self.session.freezes_game() || self.debug_paused || self.runtime.paused();
@@ -270,15 +289,14 @@ impl DesktopApp {
         self.session
             .compose_with_host(size.width, size.height, &stats, Some(&self.host));
         self.host.record_ui_overlay(composed.elapsed());
-        let layer = self.session.layer();
-        let state = PresentState {
-            scene: self.host.frame_generation(),
-            gpu: self.host.gpu_frame().is_some(),
-            window: (size.width, size.height),
+        let state = present_state(
+            &self.host,
+            &self.session,
+            (size.width, size.height),
             look,
             vsync,
-            overlay: (layer.revision(), layer.size()),
-        };
+        );
+        let layer = self.session.layer();
         // While start-up work is left, every frame is presented.
         if self.after_first_frame.is_done() && self.present_gate.skips(&state, locked) {
             self.pacing.frame_skipped(Instant::now());

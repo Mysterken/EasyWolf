@@ -457,6 +457,16 @@ pub struct DebugLaunch {
 /// The environment variable that starts the game paused, as `--paused`: `1`, `true`, `on` or
 /// `yes`.
 pub const PAUSED_ENV: &str = "EASYWOLF_PAUSED";
+
+/// The environment variable a developer sets to `1` to have every frame presented, also one
+/// identical to the frame on screen.
+pub const PRESENT_ALL_ENV: &str = "EASYWOLF_PRESENT_ALL";
+
+/// Whether [`PRESENT_ALL_ENV`] is set to `1`.
+#[must_use]
+pub fn presents_every_frame() -> bool {
+    std::env::var_os(PRESENT_ALL_ENV).is_some_and(|value| value == "1")
+}
 /// The switch that starts the game paused.
 const PAUSED: &str = "--paused";
 

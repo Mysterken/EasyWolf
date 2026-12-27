@@ -2294,7 +2294,7 @@
       'wolf-tools': {
         name: 'wolf-tools',
         cat: 'tooling',
-        desc: '21 offline QA, corpus audit, bot fuzzing, visual golden comparison, typography, and benchmark CLI binaries',
+        desc: '22 offline QA, corpus audit, bot fuzzing, visual golden comparison, typography, and benchmark CLI binaries',
         entry: 'audit_game_static, sweep_maps, explore_game, replay_state, golden_compare, inspect_typography, bench',
         bounds: 'Depends on wolf-host without wolf-host-ui or slint for fast headless execution.',
         inv: 'Deterministic trace output (trace.jsonl); automated zero-fault and typography parity gates.',
