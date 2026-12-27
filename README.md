@@ -106,6 +106,8 @@ gh attestation verify easywolf-windows-x86_64.exe --repo Mysterken/EasyWolf
 ./wolf-desktop path/to/game_folder/
 ```
 
+In the library, **Add Game** opens your system's file picker, a right-click on a game opens its menu (details, favorite, game settings, remove), and `Ctrl+F` (`Cmd+F`) searches.
+
 Default desktop controls:
 
 - **Move:** Arrow keys or numpad `8`, `4`, `2`, `6`

@@ -57,11 +57,25 @@ The default `--renderer auto` mode also switches to CPU rendering automatically 
 
 Launching `wolf-desktop` without a game path opens the **Console Shelf** launcher:
 
-- **Find a game:** Search by title, or change the sort order (for example by title or most recently played).
-- **Add a game:** Copy its folder, `.zip`, or `Data.wolf` into the `Games/` folder, or drop it onto the window. The **Add Game** button shows where that folder is.
-- **Game card menu:** Open the menu icon (or right-click a card) for **Play**, **Export / Package...** (builds versions of that game for other platforms), and **Remove from Library**.
+- **Find a game:** Search by title (`Ctrl+F`, `Cmd+F` on macOS), or change the sort order (for example by title or most recently played).
+- **Add a game:** Press **Add Game** and pick the game's folder, or a `.zip`, `.7z`, `.rar` or `Data.wolf` file, in your system's file picker. You can also drop it onto the window, or copy it into the `Games/` folder.
+- **Game menu:** Right-click a card or a list row (or hold the left button, or use the menu icon of a list row) for **Play**, **Favorite**, **Edit Details...**, **Game Settings...**, **Export / Package...** (builds versions of that game for other platforms) and **Remove...**. A click outside the menu, or `Escape`, closes it.
+- **Favorites:** Mark a game from its menu. The **FAVORITES** chip above the games shows only those.
+- **Edit details:** Change the title, the version label and the icon that the library shows; the game itself is not changed.
+- **Game settings:** Settings for one game, kept apart from the others and used when you play it from the library.
 
-The desktop library does not keep favorites yet. The **Saves Manager** and **Patch Manager** are in the [Android app](quickstart_android.md) only.
+Keyboard shortcuts of the library:
+
+| Key | Action |
+| :--- | :--- |
+| Arrow keys, `Tab` | Pick a game |
+| `Enter` | Play the picked game |
+| `Ctrl+F` (`Cmd+F` on macOS) | Search |
+| `F2` | Edit the details of the picked game (with none picked, open Settings) |
+| `Delete` | Remove the picked game, after asking |
+| `Escape` | Close the menu or sheet |
+
+The **Saves Manager** and **Patch Manager** are in the [Android app](quickstart_android.md) only.
 
 ## Step 3: Controls, Settings, and Hotkeys
 
