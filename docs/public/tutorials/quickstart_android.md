@@ -102,7 +102,7 @@ USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir,
 
 ## Step 4: Backing Up and Moving Saves
 
-EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Android, on desktop, and in the Web Player. Keep a copy of important saves before moving them.
+EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Android, on desktop, and in the Web Player. For some games, mostly v3, a save from a game you started in EasyWolf opens only in EasyWolf, not in `Game.exe`. Keep a copy of important saves before moving them.
 
 - **Exporting and importing saves:** Open any game's card in the EasyWolf library and use **Export ZIP** to save a backup of its `.sav` files, **Import Saves** to bring in `.sav` files from your PC or browser, or **Undo Last Import** to restore the automatic backup made before an import.
 

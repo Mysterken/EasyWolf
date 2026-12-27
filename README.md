@@ -82,7 +82,7 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/
 
 - **Native cross-platform execution:** Runs directly on Windows, Linux, macOS, Android, and WebAssembly with a low memory footprint (under 115 MiB RAM in software mode) and hardware GPU rendering where available.
 
-- **The original save files:** Reads and writes standard WOLF RPG `.sav` files. Moving saves between Windows `Game.exe` and EasyWolf has not been proven over long play, so keep a copy first.
+- **The original save files:** Reads and writes standard WOLF RPG `.sav` files. Moving saves between Windows `Game.exe` and EasyWolf has not been proven over long play, so keep a copy first. For some games, mostly v3, a save from a game you started in EasyWolf opens only in EasyWolf.
 
 - **Non-destructive patches:** Place a `Patch/` folder beside your game to apply translations, custom fonts, or asset mods without modifying original archives.
 

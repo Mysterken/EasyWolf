@@ -62,7 +62,8 @@ Keys: arrows to move, `Z` or `Enter` to confirm, `X` or `Escape` to cancel,
 - **Whole playthroughs are mostly untested.** A game can stop, lock up or
   behave wrongly later on.
 - **Keep copies of your saves.** Saving and loading have not been proven over
-  long play.
+  long play. For some games, mostly v3, a save from a game you started in
+  EasyWolf opens only in EasyWolf, not in the original program.
 - Text can look a little different: some letters are wider, narrower or bolder
   than in the original, and some older games type ruby (furigana) text where
   the original shows it at once.
