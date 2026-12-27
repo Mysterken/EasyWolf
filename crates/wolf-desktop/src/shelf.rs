@@ -50,8 +50,11 @@ use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::templates::{self, Source};
 use crate::ui_feedback::UiFeedback;
-use crate::unpack;
 use crate::window_scale::keep_size_across_scale_change;
+
+mod actions;
+
+pub use actions::{FilePicker, PickKind};
 
 /// The window's size, in logical pixels, when it opens.
 const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
@@ -116,8 +119,13 @@ fn saves_of(game: &GameDescriptor, names: ArchiveNames<'_>, data_home: Option<&P
 /// How the shelf ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
-    /// The player chose the game at this path.
-    Game(PathBuf),
+    /// The player chose a game.
+    Game {
+        /// Where the game is.
+        path: PathBuf,
+        /// The file of the game's own settings, when it has some.
+        settings: Option<PathBuf>,
+    },
     /// The window was closed.
     Quit,
 }
@@ -153,6 +161,14 @@ pub struct Shelf {
     /// What the cues of the launcher and the modal are heard and felt as; silent until
     /// [`Self::with_feedback`].
     feedback: UiFeedback,
+    /// What opens the file dialogs.
+    picker: FilePicker,
+    /// The dialog and the copies that run beside the window.
+    work: actions::Work,
+    /// The game whose own settings the modal shows.
+    game_scope: Option<actions::GameScope>,
+    /// The settings file of the game chosen, when it has one.
+    chosen_settings: Option<PathBuf>,
 }
 
 impl Shelf {
@@ -189,6 +205,10 @@ impl Shelf {
             pack_out: None,
             profile: ProfileSheet::default(),
             feedback: UiFeedback::silent(),
+            picker: actions::no_picker(),
+            work: actions::Work::default(),
+            game_scope: None,
+            chosen_settings: None,
         };
         shelf.screen.set_package_available(true);
         shelf.refresh();
@@ -431,6 +451,10 @@ impl Shelf {
     /// Lists the games that are in the library now.
     pub fn refresh(&mut self) {
         self.games = self.library.scan();
+        let kept = self.store.load();
+        for game in &mut self.games {
+            game.is_favorite = kept.is_favorite(&game.slug);
+        }
         self.screen.set_games(&self.games, Vec::new());
         let names = wolf_host::ArchiveNames::of(&self.library.registry);
         let data_home = launch::data_home();
@@ -442,108 +466,101 @@ impl Shelf {
         self.screen.set_counts(&saves, &[]);
     }
 
-    /// Tells the player where the games go, for "Add Game".
-    fn say_where_games_go(&mut self) {
-        let message = match &self.games_dir {
-            Some(dir) => format!(
-                "Copy a game's folder, .zip or Data.wolf into {}, or drop it onto this window.",
-                dir.display()
-            ),
-            None => "This library takes no new games.".to_owned(),
-        };
-        self.screen.set_message(Some(&message), false);
-    }
-
-    /// Copies what the player dropped onto the window into the games folder.
-    pub fn add_dropped(&mut self, path: &Path) {
-        let Some(dir) = self.games_dir.clone() else {
-            self.screen
-                .set_message(Some("This library takes no new games."), false);
-            return;
-        };
-        match copy_into(&dir, path) {
-            Ok(name) => {
-                self.refresh();
-                self.screen
-                    .set_message(Some(&format!("Added {name}.")), true);
-                self.offer_dropped(&dir.join(&name));
-            }
-            Err(error) => self.screen.set_message(Some(&error), false),
-        }
-    }
-
-    /// A game folder, or a `.zip`, `.7z` or `.rar` archive, was added by a drop: offers to play it
-    /// or to package it. Other single files are only added.
-    fn offer_dropped(&mut self, added: &Path) {
-        let archive = unpack::is_archive(added);
-        if !added.is_dir() && !archive {
-            return;
-        }
-        // The games of a dropped folder are folders; a dropped archive is itself the game.
-        let Some(at) = self.games.iter().position(|game| {
-            (archive || (!game.is_archive && !game.is_installable))
-                && game.source_path.starts_with(added)
-        }) else {
-            return;
-        };
-        let text = format!(
-            "{} is on the shelf. Play it now, or build Windows, Linux, macOS, Android and Web versions of it.",
-            self.games[at].title
-        );
-        self.screen.show_drop_offer(at, &text);
-    }
-
     /// Answers what the player pressed. `Some` is the game chosen.
     pub fn handle(&mut self, event: LauncherUiEvent) -> Option<PathBuf> {
+        // Every event is named: a new one does not compile until the shelf says what it does.
         match event {
-            LauncherUiEvent::Launch(at) => {
-                let game = self.games.get(at)?;
-                if game.is_installable {
-                    let message = format!(
-                        "{} is an archive: unpack it into the Games folder to play it.",
-                        game.title
-                    );
-                    self.screen.set_message(Some(&message), false);
-                    return None;
-                }
-                return Some(game.source_path.clone());
+            LauncherUiEvent::Launch(at) | LauncherUiEvent::InstallGame(at) => {
+                return self.launch(at);
             }
-            LauncherUiEvent::Remove(at) => {
-                let game = self.games.get(at)?.clone();
-                match self.library.remove(&game) {
-                    Ok(()) => {
-                        self.refresh();
-                        let message = format!("Removed {}.", game.title);
-                        self.screen.set_message(Some(&message), true);
-                    }
-                    Err(error) => self.screen.set_message(Some(&error), false),
-                }
-            }
-            LauncherUiEvent::AddGameFolder | LauncherUiEvent::AddGameFile => {
-                self.say_where_games_go();
-            }
+            LauncherUiEvent::Remove(at) => self.remove(at),
+            LauncherUiEvent::AddGameFolder => self.pick(PickKind::GameFolder),
+            LauncherUiEvent::AddGameFile => self.pick(PickKind::GameFile),
             LauncherUiEvent::OpenSettings => self.open_settings(),
+            LauncherUiEvent::OpenGameSettings(at) => self.open_game_settings(at),
+            LauncherUiEvent::ToggleFavorite(at) => self.toggle_favorite(at),
+            LauncherUiEvent::ChangeIcon => self.pick(PickKind::Image),
+            LauncherUiEvent::SaveDetails(at) => self.save_details(at),
             LauncherUiEvent::OpenPackage(at) => self.open_package(at),
             LauncherUiEvent::RunPackage(_) => self.run_package(),
             LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
             LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
             LauncherUiEvent::SavePackageProfile => self.save_profile(),
-            LauncherUiEvent::ToggleFavorite(_) => self.screen.set_message(
-                Some("Favorites are not kept by the desktop shelf yet."),
-                false,
-            ),
             LauncherUiEvent::DismissMessage => self.screen.set_message(None, false),
-            // The sheets that need a platform picker or a worker are the phone's; the shelf shows
-            // none of their buttons' results.
-            _ => {}
+            // Says that the details sheet came up; the desktop adds nothing to it.
+            LauncherUiEvent::OpenDetails(_) => {}
+            // The buttons of these are not on the desktop shelf. One that shows all the same
+            // says so instead of doing nothing.
+            LauncherUiEvent::ExtractGame(_)
+            | LauncherUiEvent::DuplicateCancel
+            | LauncherUiEvent::DuplicateKeepBoth
+            | LauncherUiEvent::DuplicateReplace
+            | LauncherUiEvent::KeepArchive
+            | LauncherUiEvent::DeleteArchive
+            | LauncherUiEvent::CancelImport
+            | LauncherUiEvent::OpenSaves(_)
+            | LauncherUiEvent::OpenPatches(_)
+            | LauncherUiEvent::ExportSaves
+            | LauncherUiEvent::ImportSavesFolder
+            | LauncherUiEvent::ImportSavesFile
+            | LauncherUiEvent::UndoSaves
+            | LauncherUiEvent::AddPatchFolder
+            | LauncherUiEvent::AddPatchFile
+            | LauncherUiEvent::TogglePatch(_)
+            | LauncherUiEvent::MovePatchUp(_)
+            | LauncherUiEvent::MovePatchDown(_)
+            | LauncherUiEvent::RemovePatch(_)
+            | LauncherUiEvent::ResetPatches
+            | LauncherUiEvent::ConfirmSavesImport
+            | LauncherUiEvent::DeclineSavesImport
+            | LauncherUiEvent::AllowSharedFolder
+            | LauncherUiEvent::SkipSharedFolder
+            | LauncherUiEvent::Option(_) => {
+                log::warn!("the shelf has no action for {event:?}");
+                self.screen
+                    .set_message(Some("That is not available on this computer."), false);
+            }
         }
         None
+    }
+
+    /// Starts game `at`: the answer is its path.
+    fn launch(&mut self, at: usize) -> Option<PathBuf> {
+        let game = self.games.get(at)?;
+        if game.is_installable {
+            let message = format!(
+                "{} is an archive: unpack it into the Games folder to play it.",
+                game.title
+            );
+            self.screen.set_message(Some(&message), false);
+            return None;
+        }
+        self.chosen_settings = self
+            .library
+            .settings_file(game)
+            .filter(|file| file.is_file());
+        Some(game.source_path.clone())
+    }
+
+    fn remove(&mut self, at: usize) {
+        let Some(game) = self.games.get(at).cloned() else {
+            return;
+        };
+        match self.library.remove(&game) {
+            Ok(()) => {
+                self.refresh();
+                let message = format!("Removed {}.", game.title);
+                self.screen.set_message(Some(&message), true);
+            }
+            Err(error) => self.screen.set_message(Some(&error), false),
+        }
     }
 
     /// Answers every press the screen has seen. `Some` is the game chosen.
     pub fn pump(&mut self) -> Option<PathBuf> {
         let mut chosen = None;
         self.poll_pack();
+        self.poll_work();
         for event in self.screen.take_events() {
             chosen = chosen.or(self.handle(event));
         }
@@ -576,9 +593,7 @@ impl Shelf {
     /// What has to follow a change the player made in the modal: the file is written (a held
     /// button defers it, so a slider drag saves once) and "Export Logs" is answered.
     fn settings_touched(&mut self, held: bool) {
-        if self.session.take_save(held) {
-            self.store.save(self.session.settings());
-        }
+        self.keep_settings(held);
         if self.session.take_log_export() {
             let status = (self.export_logs)();
             self.session.set_export_status(status);
@@ -772,8 +787,9 @@ impl ShelfApp {
     }
 
     fn finish(&mut self, event_loop: &ActiveEventLoop, choice: Choice) {
+        self.shelf.finish_work();
         self.shelf.flush_settings();
-        if matches!(choice, Choice::Game(_)) {
+        if matches!(choice, Choice::Game { .. }) {
             // The launch chime is the last thing the shelf says.
             self.shelf.settle();
         }
@@ -784,10 +800,15 @@ impl ShelfApp {
     /// Answers what the player pressed, and ends the shelf if a game was chosen.
     fn answer(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(path) = self.shelf.pump() {
-            self.finish(event_loop, Choice::Game(path));
+            self.play(event_loop, path);
         } else {
             self.redraw();
         }
+    }
+
+    fn play(&mut self, event_loop: &ActiveEventLoop, path: PathBuf) {
+        let settings = self.shelf.chosen_settings.take();
+        self.finish(event_loop, Choice::Game { path, settings });
     }
 
     fn draw(&mut self) {
@@ -936,6 +957,10 @@ impl ApplicationHandler for ShelfApp {
                 return;
             }
         }
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        {
+            self.shelf.picker = actions::system_picker(window.clone());
+        }
         window.request_redraw();
         self.window = Some(window);
     }
@@ -1014,7 +1039,8 @@ impl ApplicationHandler for ShelfApp {
         if self.shelf.screen.is_animating() || self.shelf.settings_are_animating() {
             self.redraw();
         }
-        if self.shelf.poll_pack() {
+        let packed = self.shelf.poll_pack();
+        if self.shelf.poll_work() || packed {
             self.redraw();
         }
         self.answer_timers(event_loop);
@@ -1026,7 +1052,7 @@ impl ShelfApp {
     /// What a timer of the screen put (a long press opens a sheet).
     fn answer_timers(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(path) = self.shelf.pump() {
-            self.finish(event_loop, Choice::Game(path));
+            self.play(event_loop, path);
         }
     }
 }
@@ -1063,6 +1089,9 @@ pub fn run(
         None => Ok(app.choice),
     }
 }
+
+#[cfg(test)]
+mod pc_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1139,6 +1168,7 @@ mod tests {
         std::fs::write(dropped.join("Data/BasicData/Game.dat"), b"").unwrap();
         let mut shelf = shelf_in(&root);
         shelf.add_dropped(&dropped);
+        shelf.finish_work();
         assert!(root.join("Games/My Game/Data/BasicData/Game.dat").is_file());
         // What the library lists is what the player can choose; if the fixture is a game to it.
         if let Some(game) = shelf.games.first() {

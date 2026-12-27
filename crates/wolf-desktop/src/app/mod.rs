@@ -447,6 +447,8 @@ pub struct DesktopApp {
     session: SettingsSession,
     /// Where the settings are kept.
     store: SettingsStore,
+    /// The file of the game's own settings, when it has one ([`Preferences::game_file`]).
+    game_file: Option<std::path::PathBuf>,
     /// The no-clip chord (`Alt+Ctrl`): while held, no-clip besides the developer setting.
     no_clip_chord: NoClipChord,
     /// A developer fast-forward key (`F5`, backquote) is held.
@@ -494,6 +496,8 @@ pub struct PacingSetup {
 pub struct Preferences {
     pub session: SettingsSession,
     pub store: SettingsStore,
+    /// The file of this game's own settings, which the player's edits go to when it has one.
+    pub game_file: Option<std::path::PathBuf>,
 }
 
 impl DesktopApp {
@@ -512,7 +516,11 @@ impl DesktopApp {
             options,
             timer_note,
         } = pacing;
-        let Preferences { mut session, store } = preferences;
+        let Preferences {
+            mut session,
+            store,
+            game_file,
+        } = preferences;
         host.interactive_text_input = true;
         // One game per process: there is no library to return to, so the modal offers to quit.
         session.set_has_launcher(false);
@@ -570,6 +578,7 @@ impl DesktopApp {
             timer_note,
             session,
             store,
+            game_file,
             no_clip_chord: NoClipChord::default(),
             fast_forward_held: false,
             debug_paused: false,
@@ -916,7 +925,7 @@ impl DesktopApp {
         // whatever is left.
         let held = self.modal_mouse || !self.modal_touches.is_empty();
         if self.session.take_save(held && is_open) {
-            self.store.save(self.session.settings());
+            self.save_settings();
         }
         // "Export Logs": easywolf.log goes to the game's folder and the modal says where.
         if self.session.take_log_export() {
@@ -928,12 +937,28 @@ impl DesktopApp {
         // The edits are written first, whatever a held button deferred.
         if self.session.take_return_to_launcher() {
             if self.session.take_save(false) {
-                self.store.save(self.session.settings());
+                self.save_settings();
             }
             self.host.should_exit = true;
         }
         if let Some(presenter) = &self.presenter {
             presenter.window().request_redraw();
+        }
+    }
+
+    /// Writes the settings: to the game's own file when it has one, as what differs from the
+    /// player's, else to the player's file.
+    fn save_settings(&mut self) {
+        let Some(file) = &self.game_file else {
+            self.store.save(self.session.settings());
+            return;
+        };
+        if let Err(error) = self
+            .session
+            .settings()
+            .save_override(&self.store.load(), file)
+        {
+            log::warn!("cannot save {}: {error}", file.display());
         }
     }
 
@@ -972,7 +997,7 @@ impl ApplicationHandler for DesktopApp {
     /// `run_app` returns), the surface talks to a closed connection.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if self.session.has_unsaved() {
-            self.store.save(self.session.settings());
+            self.save_settings();
         }
         // Dropping the presenter waits for the cache file to be written.
         if let Some(presenter) = &mut self.presenter {
@@ -1493,7 +1518,11 @@ mod tests {
                 options: PacingOptions::default(),
                 timer_note: String::new(),
             },
-            Preferences { session, store },
+            Preferences {
+                session,
+                store,
+                game_file: None,
+            },
         );
         let mut app = app;
         // A test writes no savestate or bundle to disk; the tool tests put memory in its place.
@@ -1507,6 +1536,23 @@ mod tests {
 
     pub(super) fn rig(tag: &str) -> Rig {
         rig_with(tag, PlayerSettings::default())
+    }
+
+    #[test]
+    fn a_game_with_its_own_settings_keeps_the_edits_in_its_file() {
+        let mut rig = rig("own-file");
+        let file = rig.path.with_file_name("alpha.ini");
+        rig.app.game_file = Some(file.clone());
+        rig.app.session.adopt(PlayerSettings {
+            master_volume: 30,
+            ..Default::default()
+        });
+        rig.app.save_settings();
+        assert!(!rig.path.exists(), "the player's own file is not written");
+        assert_eq!(
+            PlayerSettings::load_override(&PlayerSettings::default(), &file).master_volume,
+            30
+        );
     }
 
     #[test]

@@ -296,7 +296,9 @@ pub fn run(
         command.game.as_deref(),
     )?;
     let registry = std::rc::Rc::new(registry);
-    let Some((argument, shelf_loop)) = choose_game(command.game, pack_ui, &registry)? else {
+    let Some((argument, game_settings, shelf_loop)) =
+        choose_game(command.game, pack_ui, &registry)?
+    else {
         return Ok(());
     };
     let game = load_game_with(
@@ -343,7 +345,7 @@ pub fn run(
     );
     attach_saves_and_fonts(&mut host, archive.as_ref(), data_dir.as_deref());
     configure_play(&mut host);
-    let (store, mut session) = settings_of(&profile);
+    let (store, mut session) = settings_of(&profile, game_settings.as_deref(), &title);
     // `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
     // Developer HUD.
     if command.boot.opens_debug_window() && session.hud_allowed() {
@@ -375,7 +377,11 @@ pub fn run(
             options: command.pacing,
             timer_note,
         },
-        Preferences { session, store },
+        Preferences {
+            session,
+            store,
+            game_file: game_settings,
+        },
     );
     app.set_audio_links(audio_links);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
@@ -389,8 +395,11 @@ pub fn run(
 
 /// The player's settings of the game of `profile`: the file they are kept in and the session that
 /// edits them under the manifest's policy, set up for a desktop. Says where both come from.
+/// `game_file` holds the game's own settings, laid over the player's.
 fn settings_of(
     profile: &manifest::GameProfile,
+    game_file: Option<&std::path::Path>,
+    title: &str,
 ) -> (
     wolf_host::preferences::SettingsStore,
     wolf_host_ui::SettingsSession,
@@ -404,8 +413,24 @@ fn settings_of(
         );
     }
     println!("  Settings:    {}", store.path().display());
-    let mut session =
-        wolf_host_ui::SettingsSession::with_policy(profile.load_settings(), profile.policy.clone());
+    let mut settings = profile.load_settings();
+    if let Some(file) = game_file {
+        println!("  Game's own:  {}", file.display());
+        settings = wolf_host::PlayerSettings::load_override(&settings, file);
+    }
+    let mut session = wolf_host_ui::SettingsSession::with_policy(settings, profile.policy.clone());
+    if let Some(file) = game_file {
+        let game_id = file
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        session.set_context(
+            wolf_host_ui::SettingsContext::Game {
+                title: title.to_owned(),
+                game_id,
+            },
+            true,
+        );
+    }
     // A keyboard is behind the window: the header of the modal hints at its Back key.
     session.set_show_key_hints(true);
     // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
@@ -454,9 +479,9 @@ fn run_pack_cli(
     Ok(Some(pack))
 }
 
-/// The game to boot (its path, `None` for the one to be found) and the event loop of the
-/// shelf it was chosen on, if any.
-type ChosenGame = (Option<PathBuf>, Option<EventLoop<()>>);
+/// The game to boot (its path, `None` for the one to be found), the file of its own settings
+/// when the shelf has one, and the event loop of the shelf it was chosen on, if any.
+type ChosenGame = (Option<PathBuf>, Option<PathBuf>, Option<EventLoop<()>>);
 
 /// The game to boot and the event loop of the shelf it was chosen on. With no game named
 /// and none to be found, the console shelf is shown and the player chooses one: its path is
@@ -490,11 +515,13 @@ fn choose_game(
                 store,
                 pack_ui,
             )? {
-                shelf::Choice::Game(path) => Ok(Some((Some(path), Some(event_loop)))),
+                shelf::Choice::Game { path, settings } => {
+                    Ok(Some((Some(path), settings, Some(event_loop))))
+                }
                 shelf::Choice::Quit => Ok(None),
             }
         }
-        argument => Ok(Some((argument, None))),
+        argument => Ok(Some((argument, None, None))),
     }
 }
 
