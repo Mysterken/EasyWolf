@@ -1,0 +1,134 @@
+//
+// The menu of a game at the pointer, as a desktop has it: what the game's sheet offers, in a
+// column. A press outside it closes it.
+
+import { UserText } from "../user_text.slint";
+import { Pal, Spot } from "../palette.slint";
+
+// One line of the menu.
+component MenuEntry inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    in property <bool> shown: true;
+    callback clicked();
+    out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+    visible: root.shown;
+    height: root.shown ? 34px : 0px;
+    border-radius: 6px;
+    background: touch.has-hover ? Pal.surface-hi : transparent;
+    UserText {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.text;
+        color: root.danger ? Pal.danger : Pal.text;
+        font-size: 13px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component ContextMenu inherits Rectangle {
+    in property <bool> open: false;
+    // Where the pointer was, in the window.
+    in property <length> at-x;
+    in property <length> at-y;
+    // The game is one to unpack and not yet one to play.
+    in property <bool> installable: false;
+    in property <bool> favorite: false;
+    in property <bool> package-available: false;
+    callback dismiss();
+    callback play();
+    callback toggle-favorite();
+    callback edit();
+    callback game-settings();
+    callback export();
+    callback remove();
+
+    out property <Spot> play-spot <=> play-entry.spot;
+    out property <Spot> favorite-spot <=> favorite-entry.spot;
+    out property <Spot> edit-spot <=> edit-entry.spot;
+    out property <Spot> settings-spot <=> settings-entry.spot;
+    out property <Spot> export-spot <=> export-entry.spot;
+    out property <Spot> remove-spot <=> remove-entry.spot;
+    // The panel, in the window: x, y, width and height, kept inside it.
+    out property <length> panel-w: 220px;
+    out property <length> panel-h: entries.preferred-height;
+    out property <length> panel-x: Math.max(4px, Math.min(root.at-x, root.width - root.panel-w - 4px));
+    out property <length> panel-y: Math.max(4px, Math.min(root.at-y, root.height - root.panel-h - 4px));
+
+    visible: root.open;
+    // Outside the panel: a press closes the menu and goes no further.
+    TouchArea {
+        enabled: root.open;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.dismiss();
+            }
+        }
+    }
+    Rectangle {
+        x: root.panel-x;
+        y: root.panel-y;
+        width: root.panel-w;
+        height: root.panel-h;
+        background: Pal.surface-raised;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Pal.outline-hover;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000080;
+        // The panel's own ground takes its presses.
+        TouchArea { }
+        entries := VerticalLayout {
+            padding: 6px;
+            spacing: 0px;
+            play-entry := MenuEntry {
+                text: root.installable ? "Install Game" : "Play";
+                clicked => {
+                    root.play();
+                }
+            }
+            favorite-entry := MenuEntry {
+                shown: !root.installable;
+                text: root.favorite ? "Unfavorite" : "Favorite";
+                clicked => {
+                    root.toggle-favorite();
+                }
+            }
+            edit-entry := MenuEntry {
+                shown: !root.installable;
+                text: "Edit Details...";
+                clicked => {
+                    root.edit();
+                }
+            }
+            settings-entry := MenuEntry {
+                shown: !root.installable;
+                text: "Game Settings...";
+                clicked => {
+                    root.game-settings();
+                }
+            }
+            export-entry := MenuEntry {
+                shown: root.package-available && !root.installable;
+                text: "Export / Package...";
+                clicked => {
+                    root.export();
+                }
+            }
+            remove-entry := MenuEntry {
+                text: "Remove...";
+                danger: true;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+    }
+}

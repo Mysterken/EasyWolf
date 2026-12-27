@@ -113,6 +113,80 @@ impl SlintLauncher {
         self.ui.set_focused_index(at);
     }
 
+    /// Whether the menu of a right click is up.
+    pub fn menu_is_open(&self) -> bool {
+        self.ui.get_menu_open()
+    }
+
+    /// The panel of the menu in window pixels: `(x, y, width, height)`.
+    pub fn menu_rect(&self) -> (i32, i32, i32, i32) {
+        let ui = &self.ui;
+        // Window coordinates are far inside an `i32`.
+        #[allow(clippy::cast_possible_truncation)]
+        let px = |logical: f32| (logical * self.scale).round() as i32;
+        (
+            px(ui.get_menu_x()),
+            px(ui.get_menu_y()),
+            px(ui.get_menu_w()),
+            px(ui.get_menu_h()),
+        )
+    }
+
+    /// Opens the details sheet of the game under the focus. False when there is none, or it is
+    /// an archive to unpack first, or something is already up or being typed.
+    pub fn open_focused_details(&mut self) -> bool {
+        let Some(at) = self.focused_for_key() else {
+            return false;
+        };
+        if self.games.get(at).is_none_or(|game| game.installable) {
+            return false;
+        }
+        self.set_action_game(at);
+        self.ui.invoke_open_edit();
+        self.fresh = true;
+        true
+    }
+
+    /// Asks whether to remove the game under the focus. False as [`Self::open_focused_details`].
+    pub fn ask_focused_remove(&mut self) -> bool {
+        let Some(at) = self.focused_for_key() else {
+            return false;
+        };
+        self.set_action_game(at);
+        self.ui.set_confirm_item(self.ui.get_action_item());
+        self.ui.set_confirm_remove_open(true);
+        self.fresh = true;
+        true
+    }
+
+    fn focused_for_key(&self) -> Option<usize> {
+        if self.has_dialog() || self.wants_text_input() {
+            return None;
+        }
+        self.activate_focused()
+    }
+
+    /// Opens the search and puts the cursor in it. False with no game to search, or with
+    /// something up or being typed.
+    pub fn open_search(&mut self) -> bool {
+        if self.has_dialog() || self.wants_text_input() || self.ui.get_library_count() == 0 {
+            return false;
+        }
+        self.ui.invoke_open_search();
+        self.fresh = true;
+        true
+    }
+
+    /// Whether the game sheet offers the Saves Manager.
+    pub fn saves_row_shown(&self) -> bool {
+        self.ui.get_saves_row_shown()
+    }
+
+    /// Whether the game sheet offers the Patch Manager.
+    pub fn patches_row_shown(&self) -> bool {
+        self.ui.get_patches_row_shown()
+    }
+
     /// Says whether the work shown can be cancelled: its cancel button shows only then. Taking
     /// the work off the screen ([`Self::set_import`] with `None`) makes the next work
     /// cancellable again.
@@ -309,6 +383,7 @@ impl SlintLauncher {
     pub fn has_dialog(&self) -> bool {
         let ui = &self.ui;
         ui.get_action_open()
+            || ui.get_menu_open()
             || ui.get_confirm_remove_open()
             || ui.get_add_open()
             || ui.get_options_open()
@@ -396,7 +471,9 @@ impl SlintLauncher {
     pub fn back(&mut self) -> bool {
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
-        if ui.get_duplicate_open() {
+        if ui.get_menu_open() {
+            ui.set_menu_open(false);
+        } else if ui.get_duplicate_open() {
             ui.set_duplicate_open(false);
             events.push(LauncherUiEvent::DuplicateCancel);
         } else if ui.get_confirm_saves_open() {

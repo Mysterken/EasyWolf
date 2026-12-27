@@ -225,6 +225,18 @@ pub enum LauncherSpot {
     /// The dots of card `n` in the list; on the shelf a tile has none, and this is the tile's
     /// well, which a long press turns into the actions.
     CardMenu(usize),
+    /// "Play" of the menu of a right click.
+    MenuPlay,
+    /// "Favorite" of that menu.
+    MenuFavorite,
+    /// "Edit Details..." of that menu.
+    MenuEdit,
+    /// "Game Settings..." of that menu.
+    MenuSettings,
+    /// "Export / Package..." of that menu.
+    MenuExport,
+    /// "Remove..." of that menu.
+    MenuRemove,
     /// "Play Game" of the action sheet.
     Play,
     /// "Game Settings" of the action sheet.
@@ -618,6 +630,8 @@ pub struct SlintLauncher {
     /// no message and for an error, which stays until it is dismissed.
     notice_expires_at: Option<Duration>,
     font: Option<Arc<wolf_render::FontFace>>,
+    /// The scale a desktop draws at, whatever the window's size ([`Self::set_pixel_scale`]).
+    pixel_scale: Option<f32>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
     buffer: Vec<PremultipliedRgbaColor>,
     size: (u32, u32),
@@ -683,6 +697,7 @@ impl SlintLauncher {
             message_is_notice: false,
             notice_expires_at: None,
             font: None,
+            pixel_scale: None,
             buffer: Vec::new(),
             size: (0, 0),
             scale: 1.0,

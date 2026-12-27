@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use pretty_assertions::assert_eq;
+use winit::keyboard::{KeyCode, NamedKey};
 use wolf_host::ContainerRegistry;
 use wolf_host::preferences::SettingsStore;
 use wolf_host_ui::{LauncherSpot, PointerPhase};
@@ -242,4 +243,230 @@ fn change_icon_picks_an_image_that_the_shelf_keeps() {
     tap(&mut shelf, LauncherSpot::SaveDetails);
     assert_eq!(*asked.borrow(), [PickKind::Image]);
     assert!(rig.shelf().games[0].icon.is_some());
+}
+
+/// Presses and lifts the right button on `spot`, and answers what that raised.
+fn right_click(shelf: &mut Shelf, spot: LauncherSpot) {
+    draw(shelf);
+    let (x, y) = shelf.screen.spot(spot);
+    #[allow(clippy::cast_precision_loss)]
+    shelf.screen.dispatch_secondary(x as f32, y as f32);
+    draw(shelf);
+    shelf.pump();
+}
+
+#[test]
+fn a_right_click_opens_that_games_menu_inside_the_window() {
+    let rig = Rig::new(
+        "menu",
+        &["Alpha", "Beta", "Gamma", "Delta", "Eps", "Zeta", "Eta"],
+    );
+    let mut shelf = rig.shelf();
+    right_click(&mut shelf, LauncherSpot::Card(6));
+    assert!(shelf.screen.menu_is_open());
+    let (x, y, width, height) = shelf.screen.menu_rect();
+    assert!(x >= 0 && y >= 0, "{x} {y}");
+    assert!(
+        x + width <= 1280 && y + height <= 720,
+        "{x} {y} {width} {height}"
+    );
+    tap(&mut shelf, LauncherSpot::MenuFavorite);
+    assert!(!shelf.screen.menu_is_open(), "a choice closes the menu");
+    assert!(shelf.games[6].is_favorite, "the menu is the clicked game's");
+}
+
+#[test]
+fn escape_and_a_click_outside_close_the_menu() {
+    let rig = Rig::new("menu-close", &["Alpha"]);
+    let mut shelf = rig.shelf();
+    right_click(&mut shelf, LauncherSpot::Card(0));
+    assert!(shelf.screen.back());
+    assert!(!shelf.screen.menu_is_open());
+    right_click(&mut shelf, LauncherSpot::Card(0));
+    shelf
+        .screen
+        .dispatch_pointer(1270.0, 710.0, PointerPhase::Press);
+    shelf
+        .screen
+        .dispatch_pointer(1270.0, 710.0, PointerPhase::Release);
+    assert!(!shelf.screen.menu_is_open());
+    assert_eq!(shelf.pump(), None, "the click only closes the menu");
+}
+
+#[test]
+fn hover_draws_the_window_again_only_when_something_changes() {
+    let rig = Rig::new("hover", &["Alpha", "Beta"]);
+    let mut shelf = rig.shelf();
+    let plain = draw(&mut shelf);
+    let (x, y) = shelf.screen.spot(LauncherSpot::Card(0));
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y) = (x as f32, y as f32);
+    assert!(shelf.hover(x, y), "a card under the pointer is highlighted");
+    assert_ne!(draw(&mut shelf), plain);
+    assert!(
+        !shelf.hover(x + 1.0, y + 1.0),
+        "the same card draws nothing"
+    );
+}
+
+#[test]
+fn cards_keep_their_size_and_a_wider_window_has_more_columns() {
+    let names: Vec<String> = (0..20).map(|at| format!("Game {at:02}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let rig = Rig::new("columns", &names);
+    let mut shelf = rig.shelf();
+    let mut seen = Vec::new();
+    for width in [800_u32, 1280, 2560] {
+        let mut buffer = vec![0; (width * 720) as usize];
+        shelf.render(&mut buffer, width, 720);
+        let columns = shelf.screen.columns();
+        let pitch =
+            shelf.screen.spot(LauncherSpot::Card(1)).0 - shelf.screen.spot(LauncherSpot::Card(0)).0;
+        // A card is about 150 pixels, with a gap of 16.
+        assert!(
+            (150..=185).contains(&pitch),
+            "{width}: {columns} of {pitch}"
+        );
+        seen.push(columns);
+    }
+    assert!(seen[0] < seen[1] && seen[1] < seen[2], "{seen:?}");
+    assert!(seen[2] > 7);
+}
+
+#[test]
+fn ctrl_f_opens_the_search_and_types_in_it() {
+    let rig = Rig::new("ctrl-f", &["Alpha"]);
+    let mut shelf = rig.shelf();
+    assert!(shelf.shortcut(KeyCode::KeyF, true));
+    draw(&mut shelf);
+    assert!(shelf.screen.is_search_open());
+    assert!(shelf.screen.wants_text_input());
+}
+
+#[test]
+fn f2_edits_the_focused_game_and_delete_asks_before_removing_it() {
+    let rig = Rig::new("keys", &["Alpha", "Beta"]);
+    let mut shelf = rig.shelf();
+    // Until the keys pick a game, F2 is the settings' and Delete nobody's.
+    assert!(!shelf.shortcut(KeyCode::Delete, false));
+    assert!(shelf.settings_key(KeyCode::F2, false));
+    assert!(shelf.settings_are_open());
+    assert!(shelf.settings_key(KeyCode::F2, false));
+    shelf.focus_key(NamedKey::ArrowRight);
+    assert!(shelf.settings_key(KeyCode::F2, false));
+    draw(&mut shelf);
+    assert!(shelf.screen.has_dialog());
+    assert!(!shelf.settings_are_open(), "the details, not the settings");
+    shelf.screen.back();
+    assert!(shelf.shortcut(KeyCode::Delete, false));
+    assert!(shelf.screen.has_dialog());
+    assert_eq!(shelf.games.len(), 2, "nothing is removed yet");
+    tap(&mut shelf, LauncherSpot::ConfirmRemove);
+    assert_eq!(shelf.games.len(), 1);
+    assert!(!rig.root.join("Games/Beta").exists());
+}
+
+#[test]
+fn a_key_of_the_shelf_does_nothing_while_text_is_typed_or_a_sheet_is_up() {
+    let rig = Rig::new("keys-busy", &["Alpha"]);
+    let mut shelf = rig.shelf();
+    shelf.focus_key(NamedKey::ArrowLeft);
+    assert!(shelf.shortcut(KeyCode::KeyF, true));
+    draw(&mut shelf);
+    assert!(
+        !shelf.shortcut(KeyCode::Delete, false),
+        "the field has the key"
+    );
+    assert!(shelf.settings_key(KeyCode::F2, false));
+    assert!(!shelf.screen.has_dialog() && !shelf.settings_are_open());
+    shelf.screen.back();
+    open_sheet(&mut shelf);
+    assert!(!shelf.shortcut(KeyCode::Delete, false));
+    assert!(!shelf.shortcut(KeyCode::KeyF, true));
+    assert!(shelf.settings_key(KeyCode::F2, false));
+    assert!(!shelf.settings_are_open());
+}
+
+/// The shelf has no dialog to wait for, so what a button asks is counted.
+fn counting(shelf: &mut Shelf) -> Rc<std::cell::RefCell<Vec<PickKind>>> {
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = Rc::clone(&asked);
+    shelf.picker = Box::new(move |kind| {
+        seen.borrow_mut().push(kind);
+        std::sync::mpsc::channel().1
+    });
+    asked
+}
+
+#[test]
+fn every_button_the_desktop_shows_does_something() {
+    use LauncherSpot as S;
+    // Where the button is (the sheet of the first game, its menu, or the window), the button,
+    // and what tells that it did something.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum At {
+        Window,
+        Sheet,
+        Menu,
+    }
+    type Did = fn(&Shelf, Option<PathBuf>, &[PickKind]) -> bool;
+    let chosen: Did = |_, chosen, _| chosen.is_some();
+    let sheet: Did = |shelf, _, _| shelf.screen.has_dialog();
+    let settings: Did = |shelf, _, _| shelf.settings_are_open();
+    let starred: Did = |shelf, _, _| shelf.games[0].is_favorite;
+    let table: [(At, S, Did); 14] = [
+        (At::Window, S::Settings, settings),
+        (At::Window, S::Add, sheet),
+        (At::Window, S::Card(0), chosen),
+        (At::Sheet, S::Play, chosen),
+        (At::Sheet, S::GameSettings, settings),
+        (At::Sheet, S::FavoriteRow, starred),
+        (At::Sheet, S::EditRow, sheet),
+        (At::Sheet, S::PackageRow, sheet),
+        (At::Sheet, S::RemoveRow, sheet),
+        (At::Menu, S::MenuPlay, chosen),
+        (At::Menu, S::MenuFavorite, starred),
+        (At::Menu, S::MenuSettings, settings),
+        (At::Menu, S::MenuEdit, sheet),
+        (At::Menu, S::MenuExport, sheet),
+    ];
+    for (at, spot, did) in table {
+        let rig = Rig::new("guard", &["Alpha"]);
+        let mut shelf = rig.shelf();
+        match at {
+            At::Window => {}
+            At::Sheet => open_sheet(&mut shelf),
+            At::Menu => right_click(&mut shelf, S::Card(0)),
+        }
+        let asked = counting(&mut shelf);
+        let chosen = tap(&mut shelf, spot);
+        assert!(did(&shelf, chosen, &asked.borrow()), "{at:?} {spot:?}");
+        assert!(!shelf.screen.has_message(), "{at:?} {spot:?}");
+    }
+    // The rows the desktop keeps no button for.
+    let rig = Rig::new("guard-rows", &["Alpha"]);
+    let mut shelf = rig.shelf();
+    open_sheet(&mut shelf);
+    assert!(!shelf.screen.saves_row_shown() && !shelf.screen.patches_row_shown());
+}
+
+#[test]
+fn the_add_sheet_opens_the_right_dialog_and_the_menu_asks_before_removing() {
+    let rig = Rig::new("guard-add", &["Alpha"]);
+    for (spot, kind) in [
+        (LauncherSpot::AddFolder, PickKind::GameFolder),
+        (LauncherSpot::AddFile, PickKind::GameFile),
+    ] {
+        let mut shelf = rig.shelf();
+        let asked = counting(&mut shelf);
+        tap(&mut shelf, LauncherSpot::Add);
+        tap(&mut shelf, spot);
+        assert_eq!(*asked.borrow(), [kind]);
+    }
+    let mut shelf = rig.shelf();
+    right_click(&mut shelf, LauncherSpot::Card(0));
+    tap(&mut shelf, LauncherSpot::MenuRemove);
+    assert_eq!(shelf.games.len(), 1);
+    tap(&mut shelf, LauncherSpot::ConfirmRemove);
+    assert!(shelf.games.is_empty());
 }

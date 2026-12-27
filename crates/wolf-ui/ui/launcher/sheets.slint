@@ -35,6 +35,7 @@ export component ActionSheet inherits Sheet {
     callback launch-game(int);
     callback move-patch-down(int, int);
     callback move-patch-up(int, int);
+    callback edit-details();
     callback open-game-settings(int);
     callback open-package(int);
     callback open-patches(int);
@@ -360,13 +361,7 @@ export component ActionSheet inherits Sheet {
                 visible: !root.focus-patches && !root.action-item.is-installable;
                 height: (root.focus-patches || root.action-item.is-installable) ? 0px : root.head-h;
                 clicked => {
-                    root.edit-title = root.action-item.title.text;
-                    root.edit-version = root.action-item.version-label;
-                    root.edit-icon-state = 0;
-                    root.action-open = false;
-                    root.saves-game = -1;
-                    root.patches-game = -1;
-                    root.edit-open = true;
+                    root.edit-details();
                 }
                 VerticalLayout {
                     alignment: center;

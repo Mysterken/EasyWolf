@@ -345,27 +345,20 @@ pub fn run(
     );
     attach_saves_and_fonts(&mut host, archive.as_ref(), data_dir.as_deref());
     configure_play(&mut host);
-    let (store, mut session) = settings_of(&profile, game_settings.as_deref(), &title);
+    let mut preferences = settings_of(&profile, game_settings, &title);
     // `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
     // Developer HUD.
-    if command.boot.opens_debug_window() && session.hud_allowed() {
+    if command.boot.opens_debug_window() && preferences.session.hud_allowed() {
         host.hud_key(wolf_render::HudKey::Engine);
     }
     let audio = desktop_audio(data_dir, audio_files);
     // The device opens on its own thread while the window and the GPU come up: the probe and the
     // UI voice reach the window through these links once it is open.
     let audio_links = audio.links();
-    host.set_audio(session.wrap_audio(Box::new(audio)));
-    host.set_speech_engine(session.wrap_speech(engine::system_speech()));
+    host.set_audio(preferences.session.wrap_audio(Box::new(audio)));
+    host.set_speech_engine(preferences.session.wrap_speech(engine::system_speech()));
     println!("  Pacing:      {}", command.pacing.summary());
-    // Held until the window closes: the resolution goes back when it drops.
-    let timer = timer::TimerResolution::raise(command.pacing.timer_mode());
-    let timer_note = if command.pacing.auto_sharpens_timer() {
-        // The window raises it, once it knows the ticks are on the timer.
-        "settled with the tick source".to_owned()
-    } else {
-        timer.describe(command.pacing.timer_mode())
-    };
+    let (_timer, timer_note) = raise_timer(&command.pacing);
     println!("  Timer:       {timer_note}");
     let mut app = DesktopApp::new(
         host,
@@ -377,11 +370,7 @@ pub fn run(
             options: command.pacing,
             timer_note,
         },
-        Preferences {
-            session,
-            store,
-            game_file: game_settings,
-        },
+        preferences,
     );
     app.set_audio_links(audio_links);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
@@ -393,17 +382,27 @@ pub fn run(
     Ok(())
 }
 
+/// Raises the timer resolution as `pacing` asks, and says how it stands. The first value is held
+/// until the window closes: the resolution goes back when it drops.
+fn raise_timer(pacing: &options::PacingOptions) -> (timer::TimerResolution, String) {
+    let timer = timer::TimerResolution::raise(pacing.timer_mode());
+    let note = if pacing.auto_sharpens_timer() {
+        // The window raises it, once it knows the ticks are on the timer.
+        "settled with the tick source".to_owned()
+    } else {
+        timer.describe(pacing.timer_mode())
+    };
+    (timer, note)
+}
+
 /// The player's settings of the game of `profile`: the file they are kept in and the session that
 /// edits them under the manifest's policy, set up for a desktop. Says where both come from.
 /// `game_file` holds the game's own settings, laid over the player's.
 fn settings_of(
     profile: &manifest::GameProfile,
-    game_file: Option<&std::path::Path>,
+    game_file: Option<PathBuf>,
     title: &str,
-) -> (
-    wolf_host::preferences::SettingsStore,
-    wolf_host_ui::SettingsSession,
-) {
+) -> Preferences {
     let store = wolf_host::preferences::SettingsStore::new(profile.settings_path.clone());
     if let Some(manifest) = &profile.manifest {
         println!(
@@ -414,12 +413,12 @@ fn settings_of(
     }
     println!("  Settings:    {}", store.path().display());
     let mut settings = profile.load_settings();
-    if let Some(file) = game_file {
+    if let Some(file) = &game_file {
         println!("  Game's own:  {}", file.display());
         settings = wolf_host::PlayerSettings::load_override(&settings, file);
     }
     let mut session = wolf_host_ui::SettingsSession::with_policy(settings, profile.policy.clone());
-    if let Some(file) = game_file {
+    if let Some(file) = &game_file {
         let game_id = file
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -435,7 +434,11 @@ fn settings_of(
     session.set_show_key_hints(true);
     // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
     session.set_font(wolf_host::FontLibrary::system_ui_font());
-    (store, session)
+    Preferences {
+        session,
+        store,
+        game_file,
+    }
 }
 
 /// The pack manifest of the game being launched and what it decides ([`manifest::GameProfile`]):

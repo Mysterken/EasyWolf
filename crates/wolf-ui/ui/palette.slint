@@ -169,6 +169,8 @@ export global GameText {
 export global Env {
     // Physical pixels per logical pixel, to show a `Label`'s image at its true size.
     in-out property <float> px-scale: 1.0;
+    // A desktop with a mouse: cards keep their size, and what is under the pointer lights up.
+    in-out property <bool> desktop: false;
 }
 
 // What of the in-game settings exists: the host sets these from the game's pack policy (all of it

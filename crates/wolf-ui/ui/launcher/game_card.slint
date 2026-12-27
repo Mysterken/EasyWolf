@@ -3,7 +3,7 @@
 
 import { UserText } from "../user_text.slint";
 import { ArchiveBoxIcon, DotsIcon, GamepadGlyph, StarIcon } from "../icons.slint";
-import { GameItem, GameText, Pal, Spot } from "../palette.slint";
+import { Env, GameItem, GameText, Pal, Spot } from "../palette.slint";
 import { Dot, LabelView, NewDot, ZipBadge } from "../widgets.slint";
 
 // The thumbnail of a game in the list: its icon, or a small controller on a recessed well.
@@ -50,9 +50,12 @@ export component GameCard inherits Rectangle {
     in property <length> title-h: 46px;
     callback launch();
     callback actions();
+    // A right click, at a place in the window.
+    callback context(length, length);
     // The middle of the tile; the tile has no button of its own for the actions.
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     property <bool> long-fired: false;
+    property <bool> hovered: Env.desktop && touch.has-hover;
     property <bool> has-activity: root.game.saves-count > 0 || root.game.patches-count > 0;
     // A game played out of a `.zip` file: its pill sits in the bottom right of the well.
     property <bool> zipped: root.game.source-label == "Archive" && !root.game.is-installable;
@@ -74,7 +77,7 @@ export component GameCard inherits Rectangle {
         height: parent.width - 2 * root.press-inset;
         border-radius: 16px;
         // Instant, like the rest of the console: the sinking is the motion, not a fade.
-        background: touch.pressed ? Pal.surface-hi : Pal.surface-raised;
+        background: touch.pressed || root.hovered ? Pal.surface-hi : Pal.surface-raised;
         clip: true;
         if root.game.has-icon: Image {
             source: root.game.icon;
@@ -194,6 +197,9 @@ export component GameCard inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 root.long-fired = false;
             }
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
         }
         clicked => {
             if (!root.long-fired) {
@@ -209,8 +215,8 @@ export component GameCard inherits Rectangle {
         width: parent.width - 2 * root.press-inset;
         height: parent.width - 2 * root.press-inset;
         border-radius: 16px;
-        border-width: (touch.pressed || root.is-focused) ? 3px : 1px;
-        border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : Pal.outline;
+        border-width: (touch.pressed || root.is-focused) ? 3px : root.hovered ? 2px : 1px;
+        border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : root.hovered ? Pal.outline-hover : Pal.outline;
     }
 }
 
@@ -222,6 +228,8 @@ export component GameListRow inherits Rectangle {
     in property <bool> is-focused: false;
     callback launch();
     callback actions();
+    callback context(length, length);
+    property <bool> hovered: Env.desktop && (touch.has-hover || menu-touch.has-hover);
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     out property <Spot> menu-spot: { x: menu.absolute-position.x + menu.width / 2, y: menu.absolute-position.y + menu.height / 2 };
     property <bool> long-fired: false;
@@ -230,7 +238,7 @@ export component GameListRow inherits Rectangle {
     // Every row says "X Saves", a drawn dot, "Y Patches": never where the game is.
     property <string> saves-part: GameText.saves(root.game.saves-count);
     property <string> patches-part: GameText.patches(root.game.patches-count);
-    background: (touch.pressed || root.is-focused) ? Pal.surface-hi : Pal.surface;
+    background: (touch.pressed || root.is-focused) ? Pal.surface-hi : root.hovered ? Pal.surface-raised : Pal.surface;
     border-radius: 10px;
     HorizontalLayout {
         padding-left: 10px;
@@ -357,6 +365,9 @@ export component GameListRow inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 root.long-fired = false;
             }
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
         }
         clicked => {
             if (!root.long-fired) {
@@ -376,7 +387,7 @@ export component GameListRow inherits Rectangle {
         width: 36px;
         height: 36px;
         border-radius: 8px;
-        background: menu-touch.pressed ? Pal.surface-hi : transparent;
+        background: menu-touch.pressed || (Env.desktop && menu-touch.has-hover) ? Pal.surface-hi : transparent;
         animate background { duration: 120ms; }
         DotsIcon {
             fg: Pal.muted;
@@ -392,6 +403,6 @@ export component GameListRow inherits Rectangle {
     Rectangle {
         border-radius: 10px;
         border-width: (touch.pressed || root.is-focused) ? 2px : 1px;
-        border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : Pal.outline;
+        border-color: (touch.pressed || root.is-focused) ? Pal.focus-ring : root.hovered ? Pal.outline-hover : Pal.outline;
     }
 }

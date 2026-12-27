@@ -77,7 +77,8 @@ export component Btn inherits Rectangle {
     border-radius: root.radius;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
+    property <bool> lit: touch.pressed || (Env.desktop && touch.has-hover);
+    background: !root.enabled ? Pal.surface : root.primary ? (root.lit ? Pal.primary-pressed : Pal.primary) : root.danger ? (root.lit ? Pal.danger-tint : Pal.danger-faint) : (root.lit ? Pal.outline-hover : Pal.surface-hi);
     animate background { duration: 120ms; }
     UserText {
         text: root.text;
@@ -110,7 +111,8 @@ export component ActionRow inherits Rectangle {
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed && root.enabled ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    property <bool> lit: root.enabled && (touch.pressed || (Env.desktop && touch.has-hover));
+    background: root.primary ? (root.lit ? Pal.primary-pressed : Pal.primary) : root.danger ? (root.lit ? Pal.danger-tint : Pal.danger-faint) : (root.lit ? Pal.surface-hi : Pal.surface);
     animate background { duration: 120ms; }
     HorizontalLayout {
         padding-left: 16px;
@@ -153,7 +155,7 @@ export component IconButton inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: root.active || touch.has-hover ? Pal.outline-hover : Pal.outline;
-    background: touch.pressed ? Pal.surface-hi : root.active ? Pal.primary-container : Pal.surface;
+    background: touch.pressed || (Env.desktop && touch.has-hover && !root.active) ? Pal.surface-hi : root.active ? Pal.primary-container : Pal.surface;
     animate background { duration: 120ms; }
     @children
     touch := TouchArea {
@@ -237,7 +239,8 @@ export component RowBox inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    property <bool> lit: root.enabled && (touch.pressed || (Env.desktop && touch.has-hover));
+    background: root.danger ? (root.lit ? Pal.danger-tint : Pal.danger-faint) : (root.lit ? Pal.surface-hi : Pal.surface);
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;

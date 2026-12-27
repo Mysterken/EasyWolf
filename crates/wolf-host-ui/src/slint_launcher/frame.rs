@@ -14,7 +14,9 @@ impl SlintLauncher {
         let count = (width as usize).saturating_mul(height as usize);
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
-        let scale = scale_for(width, height, self.ui_scale);
+        let scale = self
+            .pixel_scale
+            .unwrap_or_else(|| scale_for(width, height, self.ui_scale));
         self.scale = scale;
         self.ui.global::<Env>().set_px_scale(scale);
         // The scale first: the size is turned into logical pixels with the scale the window has.
@@ -31,6 +33,37 @@ impl SlintLauncher {
     /// The window size the launcher was last given.
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Lays the launcher out for a desktop with a mouse: cards of a steady size with as many
+    /// columns as fit, what is under the pointer lit, and `search_key` as the key of the search.
+    pub fn set_desktop(&mut self, search_key: &str) {
+        self.ui.global::<Env>().set_desktop(true);
+        self.ui.set_search_key(SharedString::from(search_key));
+        self.fresh = true;
+    }
+
+    /// Draws at `scale` physical pixels per logical one (the desktop's own scale of the
+    /// window), whatever the window's size.
+    pub fn set_pixel_scale(&mut self, scale: f32) {
+        if self.pixel_scale != Some(scale) {
+            self.pixel_scale = Some(scale);
+            // The next frame lays everything out again.
+            self.buffer.clear();
+        }
+    }
+
+    /// A press and release of the right button at window pixel `(x, y)`.
+    pub fn dispatch_secondary(&mut self, x: f32, y: f32) {
+        update_timers_and_animations();
+        let position = LogicalPosition::new(x / self.scale, y / self.scale);
+        let button = PointerEventButton::Right;
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.window
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.window
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
     }
 
     /// Lets Slint's animations and timers (a long press, a flick) catch up with the clock.
@@ -240,6 +273,12 @@ impl SlintLauncher {
             LauncherSpot::ConfirmRemovePatch => ui.get_confirm_remove_patch_spot(),
             LauncherSpot::Option(at) => ui.invoke_option_spot(index(at)),
             LauncherSpot::Message => ui.get_message_spot(),
+            LauncherSpot::MenuPlay => ui.get_menu_play_spot(),
+            LauncherSpot::MenuFavorite => ui.get_menu_favorite_spot(),
+            LauncherSpot::MenuEdit => ui.get_menu_edit_spot(),
+            LauncherSpot::MenuSettings => ui.get_menu_settings_spot(),
+            LauncherSpot::MenuExport => ui.get_menu_export_spot(),
+            LauncherSpot::MenuRemove => ui.get_menu_remove_spot(),
         };
         #[allow(clippy::cast_possible_truncation)]
         let at = |logical: f32| (logical * self.scale).round() as i32;

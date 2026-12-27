@@ -93,13 +93,6 @@ pub(super) struct Work {
 }
 
 impl Shelf {
-    /// The shelf whose dialogs `picker` opens.
-    #[must_use]
-    pub fn with_picker(mut self, picker: FilePicker) -> Self {
-        self.picker = picker;
-        self
-    }
-
     /// Opens a dialog for `kind`; while one is open, another is not.
     pub(super) fn pick(&mut self, kind: PickKind) {
         if self.work.picking.is_none() {
@@ -222,12 +215,6 @@ impl Shelf {
                 .unwrap_or_else(|_| Err("The game could not be copied.".to_owned()));
             self.finish_add(outcome);
         }
-    }
-
-    /// Whether a game is being copied in.
-    #[cfg(test)]
-    pub(super) fn is_adding(&self) -> bool {
-        self.work.adding.is_some()
     }
 
     /// A game folder, or a `.zip`, `.7z` or `.rar` archive, was added: offers to play it or to

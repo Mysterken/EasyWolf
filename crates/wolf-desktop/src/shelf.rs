@@ -37,7 +37,8 @@ use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::{ArchiveNames, ContainerRegistry, composite_onto, resolve_ignoring_case};
 use wolf_host_ui::{
-    About, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession, SlintLauncher,
+    About, InputHintMode, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession,
+    SlintLauncher,
 };
 use wolf_render::overlay::HudStats;
 
@@ -61,6 +62,15 @@ const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
 
 /// How many pixels one line of a mouse wheel scrolls.
 const WHEEL_LINE_PIXELS: f32 = 56.0;
+
+/// The keys of the search, as the keyboard of this computer names them.
+fn search_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd+F"
+    } else {
+        "Ctrl+F"
+    }
+}
 
 /// How often the shelf looks at timers (a long press) and animations (a flick) while it waits.
 const TICK: Duration = Duration::from_millis(33);
@@ -177,6 +187,8 @@ impl Shelf {
         library.location.prepare();
         let games_dir = library.location.game_dirs().into_iter().next();
         let mut screen = SlintLauncher::new();
+        screen.set_desktop(search_key());
+        screen.set_pixel_scale(1.0);
         let font = wolf_host::FontLibrary::system_ui_font();
         screen.set_font(font.clone());
         let mut session = SettingsSession::new(store.load());
@@ -606,6 +618,47 @@ impl Shelf {
         self.settings_touched(false);
     }
 
+    /// Whether the ring of the focus is drawn: the keys have picked a game.
+    fn focus_is_shown(&self) -> bool {
+        self.screen.input_hint_mode() == InputHintMode::Keyboard
+    }
+
+    /// An arrow or Tab: the focus moves, and its ring shows.
+    pub fn focus_key(&mut self, key: NamedKey) {
+        self.screen.set_input_hint_mode(InputHintMode::Keyboard);
+        let columns = self.screen.columns();
+        match key {
+            NamedKey::ArrowLeft => self.screen.focus_prev(),
+            NamedKey::ArrowRight | NamedKey::Tab => self.screen.focus_next(),
+            NamedKey::ArrowUp => self.screen.focus_up(columns),
+            NamedKey::ArrowDown => self.screen.focus_down(columns),
+            _ => {}
+        }
+    }
+
+    /// A shortcut of the shelf: Ctrl+F (Cmd+F on a Mac) searches, Delete asks to remove the
+    /// game picked. `command` is the platform's command key. True when it did something.
+    pub fn shortcut(&mut self, code: KeyCode, command: bool) -> bool {
+        if self.session.is_open() {
+            return false;
+        }
+        match code {
+            KeyCode::KeyF if command => self.screen.open_search(),
+            KeyCode::Delete if self.focus_is_shown() => self.screen.ask_focused_remove(),
+            KeyCode::Backspace if command && cfg!(target_os = "macos") => {
+                self.focus_is_shown() && self.screen.ask_focused_remove()
+            }
+            _ => false,
+        }
+    }
+
+    /// The pointer is at window pixel `(x, y)` with no button held: what is under it lights up.
+    /// True when the window must be drawn again.
+    pub fn hover(&mut self, x: f32, y: f32) -> bool {
+        self.screen.dispatch_pointer(x, y, PointerPhase::Move);
+        self.screen.refresh()
+    }
+
     /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes every
     /// key. True when the key was taken.
     pub fn settings_key(&mut self, code: KeyCode, repeat: bool) -> bool {
@@ -614,7 +667,10 @@ impl Shelf {
             if !repeat {
                 if was_open {
                     self.session.toggle();
-                } else {
+                } else if self.screen.has_dialog() || self.screen.wants_text_input() {
+                    return true;
+                } else if !self.focus_is_shown() || !self.screen.open_focused_details() {
+                    // Without a game picked by the keys, the key opens the settings.
                     self.open_settings();
                 }
                 self.settings_touched(false);
@@ -765,6 +821,14 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A window's scale factor as the launcher takes it.
+fn narrowed(scale: f64) -> f32 {
+    // Scale factors are small numbers.
+    #[allow(clippy::cast_possible_truncation)]
+    let scale = scale as f32;
+    scale
+}
+
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 
 /// The shelf in a window.
@@ -775,6 +839,8 @@ struct ShelfApp {
     surface: Option<Surface>,
     pointer: (f32, f32),
     pressed: bool,
+    /// The keys held besides the one pressed.
+    modifiers: winit::keyboard::ModifiersState,
     choice: Choice,
     failure: Option<String>,
 }
@@ -851,13 +917,19 @@ impl ShelfApp {
     }
 
     fn key(&mut self, key: &Key, text: Option<&str>) {
+        if let Key::Named(
+            named @ (NamedKey::ArrowLeft
+            | NamedKey::ArrowRight
+            | NamedKey::Tab
+            | NamedKey::ArrowUp
+            | NamedKey::ArrowDown),
+        ) = key
+        {
+            self.shelf.focus_key(*named);
+            return;
+        }
         let screen = &mut self.shelf.screen;
-        let columns = screen.columns();
         match key {
-            Key::Named(NamedKey::ArrowLeft) => screen.focus_prev(),
-            Key::Named(NamedKey::ArrowRight | NamedKey::Tab) => screen.focus_next(),
-            Key::Named(NamedKey::ArrowUp) => screen.focus_up(columns),
-            Key::Named(NamedKey::ArrowDown) => screen.focus_down(columns),
             Key::Named(NamedKey::Enter) => {
                 screen.press_primary();
             }
@@ -876,6 +948,36 @@ impl ShelfApp {
 }
 
 impl ShelfApp {
+    /// A key went down: the settings modal and the shortcuts first, then the shelf.
+    fn keyboard(&mut self, event_loop: &ActiveEventLoop, event: &winit::event::KeyEvent) {
+        let command = if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
+        };
+        let taken = match event.physical_key {
+            PhysicalKey::Code(code) => {
+                self.shelf.settings_key(code, event.repeat)
+                    || (!event.repeat && self.shelf.shortcut(code, command))
+            }
+            PhysicalKey::Unidentified(_) => false,
+        };
+        if !taken {
+            self.key(&event.logical_key, event.text.as_deref());
+        }
+        self.answer(event_loop);
+    }
+
+    /// The pointer left the window with no button held: nothing stays lit.
+    fn pointer_left(&mut self) {
+        self.shelf
+            .screen
+            .dispatch_pointer(self.pointer.0, self.pointer.1, PointerPhase::Cancel);
+        if self.shelf.screen.refresh() {
+            self.redraw();
+        }
+    }
+
     /// The pointer moved to `spot`: a drag on the settings modal, or a move of a press on the
     /// shelf.
     fn cursor_moved(&mut self, spot: (f32, f32)) {
@@ -888,6 +990,8 @@ impl ShelfApp {
             self.shelf
                 .screen
                 .dispatch_pointer(spot.0, spot.1, PointerPhase::Move);
+            self.redraw();
+        } else if self.shelf.hover(spot.0, spot.1) {
             self.redraw();
         }
     }
@@ -961,6 +1065,9 @@ impl ApplicationHandler for ShelfApp {
         {
             self.shelf.picker = actions::system_picker(window.clone());
         }
+        self.shelf
+            .screen
+            .set_pixel_scale(narrowed(window.scale_factor()));
         window.request_redraw();
         self.window = Some(window);
     }
@@ -971,8 +1078,8 @@ impl ApplicationHandler for ShelfApp {
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(_) => self.redraw(),
             WindowEvent::ScaleFactorChanged {
+                scale_factor,
                 mut inner_size_writer,
-                ..
             } => {
                 if let Some(window) = &self.window {
                     keep_size_across_scale_change(
@@ -981,6 +1088,7 @@ impl ApplicationHandler for ShelfApp {
                         &mut inner_size_writer,
                     );
                 }
+                self.shelf.screen.set_pixel_scale(narrowed(scale_factor));
                 self.redraw();
             }
             // A game copied in while the shelf was behind another window is there on return.
@@ -999,6 +1107,18 @@ impl ApplicationHandler for ShelfApp {
             WindowEvent::CursorLeft { .. } if self.shelf.settings_have_the_pointer() => {
                 self.shelf.modal_cancel();
                 self.redraw();
+            }
+            WindowEvent::CursorLeft { .. } if !self.pressed => self.pointer_left(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } if !self.shelf.settings_have_the_pointer() => {
+                self.shelf
+                    .screen
+                    .dispatch_secondary(self.pointer.0, self.pointer.1);
+                self.answer(event_loop);
             }
             WindowEvent::CursorLeft { .. } if self.pressed => {
                 self.pressed = false;
@@ -1019,14 +1139,7 @@ impl ApplicationHandler for ShelfApp {
             }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let taken = match event.physical_key {
-                    PhysicalKey::Code(code) => self.shelf.settings_key(code, event.repeat),
-                    PhysicalKey::Unidentified(_) => false,
-                };
-                if !taken {
-                    self.key(&event.logical_key, event.text.as_deref());
-                }
-                self.answer(event_loop);
+                self.keyboard(event_loop, &event);
             }
             _ => {}
         }
@@ -1080,6 +1193,7 @@ pub fn run(
         surface: None,
         pointer: (0.0, 0.0),
         pressed: false,
+        modifiers: winit::keyboard::ModifiersState::empty(),
         choice: Choice::Quit,
         failure: None,
     };
