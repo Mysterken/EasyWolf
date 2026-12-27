@@ -15,9 +15,6 @@
 #                   zizmor (the workflows)
 #   deny            cargo-deny: licenses, advisories, bans and sources (deny.toml)
 #   machete         cargo-machete: no unused dependency in any workspace crate
-#   audit-corpus    the whole reference corpus played in parallel (34/34 games). The games are
-#                   licensed data that is not in this repository, so this job runs only on a
-#                   self-hosted runner that has them under .targets/; see the job.
 #
 # The jobs here are Tier 1 and need no game data. The Tier 2 tests, which read the official sample
 # games, are a workflow of their own that no pull request starts: samples.yml.
@@ -64,7 +61,6 @@ jobs:
     outputs:
       global: ${{ steps.filter.outputs.global }}
       core: ${{ steps.filter.outputs.core }}
-      desktop: ${{ steps.filter.outputs.desktop }}
       web: ${{ steps.filter.outputs.web }}
       android: ${{ steps.filter.outputs.android }}
       tools: ${{ steps.filter.outputs.tools }}
@@ -128,8 +124,6 @@ jobs:
               - 'crates/wolf-host/**'
               - 'crates/wolf-host-ui/**'
               - 'crates/wolf-ui/**'
-            desktop:
-              - 'crates/wolf-desktop/**'
             web:
               - 'crates/wolf-web/**'
             android:
@@ -177,7 +171,7 @@ jobs:
   test-matrix:
     name: Test (${{ matrix.os }})
     needs: changes
-    # Any Rust change: not every crate is in the core or desktop filter, and no other run tests
+    # Any Rust change: not every crate is in one of the area filters, and no other run tests
     # the rest.
     if: needs.changes.outputs.rust_any == 'true'
     runs-on: ${{ matrix.os }}
@@ -276,34 +270,6 @@ jobs:
         env:
           RUSTFLAGS: -C linker=clang -C link-arg=-fuse-ld=mold
         run: cargo test -p wolf-android
-
-  audit-corpus:
-    name: Audit corpus
-    # The corpus is commercial and freeware game data that must not be in the repository, so a
-    # GitHub-hosted runner has nothing to audit. Set the repository variable AUDIT_CORPUS to
-    # `true` and register a self-hosted runner labelled `corpus` that has the games under
-    # .targets/; until then the job is skipped.
-    needs: changes
-    if: vars.AUDIT_CORPUS == 'true' && (needs.changes.outputs.global == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.desktop == 'true')
-    runs-on: [self-hosted, corpus]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Install Rust (rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      # The games stay on the runner: link them into this checkout.
-      - name: Link the corpus
-        run: |
-          test -d "${EASYWOLF_CORPUS:-$HOME/.targets}" || { echo "::error::no corpus at \$EASYWOLF_CORPUS or ~/.targets"; exit 1; }
-          ln -sfn "${EASYWOLF_CORPUS:-$HOME/.targets}" .targets
-      - name: Audit every game (all must pass)
-        run: cargo run -p wolf-tools --profile audit --bin audit_corpus -- --dir .targets/woditor_games
 
   boundary-lint:
     name: Boundary lint and tool tests

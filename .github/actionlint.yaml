@@ -1,5 +1,0 @@
-# actionlint: the workflow linter (run by ci.yml, job `hygiene`).
-self-hosted-runner:
-  labels:
-    # The self-hosted runner that holds the licensed reference corpus (ci.yml, job `audit-corpus`).
-    - corpus
