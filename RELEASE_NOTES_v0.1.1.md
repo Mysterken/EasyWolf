@@ -1,7 +1,8 @@
 # EasyWolf 0.1.1
 
-A fix release for the game library on Windows, Linux and macOS. Android keeps
-its look and behaviour.
+A fix release: the game library now behaves like a computer program on Windows,
+Linux and macOS, and games made with WOLF RPG Editor 3.740 play with its
+changes on every system.
 
 ## Fixed
 
@@ -12,6 +13,15 @@ its look and behaviour.
 - **Favorites** are kept, and the Favorites filter shows them.
 - **Add Game** opens your system's file picker for a game folder or a game
   archive, and the window stays usable while the game is copied.
+- Calculations with real numbers give the same result as the editor's own
+  player: 115% of 100000 is 115000, not 114999.
+- **Variable Operation+** reads the right screen position of a shaking
+  character, and the right columns, rows, picture number and opacity.
+
+## Games made with editor 3.740
+
+- The option "get the value without effect correction" works.
+- An event half a step off a map edge no longer blocks the opposite edge.
 
 ## New on computers
 
