@@ -420,6 +420,7 @@ impl Shelf {
                 .then(|| PathBuf::from(key))
                 .or_else(|| self.pack_defaults.android_key.clone()),
             creator_key: pack::creator_key_path(crate::launch::data_home().as_deref()),
+            soundfont: self.pack_defaults.soundfont.clone(),
             config: self.pack_defaults.config.clone(),
             preset: self.pack_defaults.preset,
             manifest: self.profile.manifest(&profile),

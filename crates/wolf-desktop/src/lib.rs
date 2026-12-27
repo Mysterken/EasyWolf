@@ -693,6 +693,7 @@ fn pack_request(
             },
         },
         android_key: command.android_key.clone(),
+        soundfont: command.soundfont.clone(),
         creator_key: pack::creator_key_path(launch::data_home().as_deref()),
         config: command.config.clone(),
         preset: command.preset,

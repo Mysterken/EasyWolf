@@ -23,8 +23,8 @@
 //!
 //! `--pack [GAME]` switches the program to packaging a game for other platforms (see
 //! [`PackCommand`]); its own flags (`--targets`, `--out`, `--compress`, `--arch`,
-//! `--template-dir`, `--release-tag`, `--android-key`, `--config`, `--preset`, `--embed-config`) only
-//! count with it. `--embed-config` takes no value (`--embed-config=off` turns an
+//! `--template-dir`, `--release-tag`, `--android-key`, `--soundfont`, `--config`, `--preset`,
+//! `--embed-config`) only count with it. `--embed-config` takes no value (`--embed-config=off` turns an
 //! `EASYWOLF_PACK_EMBED_CONFIG` on off again).
 
 use std::ffi::OsString;
@@ -113,6 +113,8 @@ pub struct PackCommand {
     pub release_tag: Option<String>,
     /// `--android-key`: the PEM key the APK is signed with; the automatic creator key when `None`.
     pub android_key: Option<PathBuf>,
+    /// `--soundfont`: the SoundFont of a game whose folder holds none.
+    pub soundfont: Option<PathBuf>,
     /// `--config`: the `easywolf.toml` the builds get; the game's own when `None`.
     pub config: Option<PathBuf>,
     /// `--preset`: the preset the builds' manifest names; the manifest's own when `None`.
@@ -671,6 +673,13 @@ const ANDROID_KEY: Flag = Flag {
            of your own. Default the creator key kept in the user's data folder.",
 };
 
+const SOUNDFONT: Flag = Flag {
+    name: "--soundfont",
+    env: "EASYWOLF_PACK_SOUNDFONT",
+    value: "SF2",
+    help: "With --pack: a SoundFont for the MIDI music, for a game whose folder holds none.",
+};
+
 const CONFIG: Flag = Flag {
     name: "--config",
     env: "EASYWOLF_PACK_CONFIG",
@@ -706,6 +715,7 @@ const PACK_FLAGS: &[&Flag] = &[
     &TEMPLATE_DIR,
     &RELEASE_TAG,
     &ANDROID_KEY,
+    &SOUNDFONT,
     &CONFIG,
     &PRESET,
     &EMBED_CONFIG,
@@ -733,6 +743,7 @@ const FLAGS: &[&Flag] = &[
     &TEMPLATE_DIR,
     &RELEASE_TAG,
     &ANDROID_KEY,
+    &SOUNDFONT,
     &CONFIG,
     &PRESET,
     &EMBED_CONFIG,
@@ -978,6 +989,7 @@ fn pack_command(lookup: &Lookup<'_>, game: Option<PathBuf>) -> Result<PackComman
         android_key: lookup
             .get(&ANDROID_KEY)
             .map(|(_, path)| PathBuf::from(path)),
+        soundfont: lookup.get(&SOUNDFONT).map(|(_, path)| PathBuf::from(path)),
         config: lookup.get(&CONFIG).map(|(_, path)| PathBuf::from(path)),
         preset: choice(lookup.get(&PRESET))?,
         embed_config: switch(lookup.get(&EMBED_CONFIG))?.unwrap_or(false),
@@ -1666,6 +1678,8 @@ mod tests {
             "v1",
             "--android-key",
             "K.pem",
+            "--soundfont",
+            "S.sf2",
         ])
         .unwrap()
         .pack
@@ -1677,6 +1691,7 @@ mod tests {
         assert_eq!(full.template_dir, Some(PathBuf::from("T")));
         assert_eq!(full.release_tag.as_deref(), Some("v1"));
         assert_eq!(full.android_key, Some(PathBuf::from("K.pem")));
+        assert_eq!(full.soundfont, Some(PathBuf::from("S.sf2")));
     }
 
     #[test]

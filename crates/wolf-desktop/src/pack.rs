@@ -185,6 +185,8 @@ pub struct PackRequest {
     pub creator_key: Option<PathBuf>,
     /// The `easywolf.toml` the builds get, in place of the game's own.
     pub config: Option<PathBuf>,
+    /// A SoundFont (`.sf2`) for the MIDI music of a game whose folder holds none.
+    pub soundfont: Option<PathBuf>,
     /// The preset of the builds' manifest, over the one its file names.
     pub preset: Option<PackPreset>,
     /// The builds' manifest itself, as the Export sheet's distribution profile made it: over
@@ -623,6 +625,20 @@ fn make<F: Fetch>(
     .map_err(failed)
 }
 
+/// Gives a game whose folder holds no SoundFont the one the creator named.
+fn add_soundfont(game: &mut Game, soundfont: Option<&Path>) -> Result<(), String> {
+    let Some(path) = soundfont else {
+        return Ok(());
+    };
+    if !path.is_file() {
+        return Err(format!("{}: the SoundFont is not a file", path.display()));
+    }
+    if game.soundfonts.is_empty() {
+        game.soundfonts.push(path.to_path_buf());
+    }
+    Ok(())
+}
+
 /// Packages the game of `request` for each of its targets. A target that fails does not stop the
 /// others; it is listed in [`Outcome::failed`]. `say` is told what is happening.
 ///
@@ -638,6 +654,7 @@ pub fn run<F: Fetch>(
     }
     // An archive's files are deleted when `_unpacked` is dropped: it lives until the run ends.
     let (mut game, _unpacked) = open_game(&request.game, Scope::Release)?;
+    add_soundfont(&mut game, request.soundfont.as_deref())?;
     if let Some(title) = request.title.as_deref().filter(|t| !t.trim().is_empty()) {
         game.title = Some(title.to_owned());
     }
@@ -811,6 +828,7 @@ mod tests {
             source: Source::Dir(templates),
             android_key: None,
             creator_key: None,
+            soundfont: None,
             config: None,
             preset: None,
             manifest: None,
@@ -964,6 +982,40 @@ mod tests {
         assert!(path.join("game.zip").is_file());
         let index = fs::read_to_string(path.join("index.html")).unwrap();
         assert!(index.contains("Fancy Title"), "the typed title is used");
+    }
+
+    #[test]
+    fn the_given_soundfont_reaches_a_game_that_has_none_and_never_replaces_its_own() {
+        let root = scratch("soundfont");
+        let (game, templates, _) = game_with_png(&root);
+        let given = root.join("given.sf2");
+        fs::write(&given, b"given").unwrap();
+        let source = Templates::new(Source::Dir(templates.clone()), None, NoNetwork);
+        let build = |name: &str, soundfont: &Path| {
+            let mut request = request(
+                game.clone(),
+                root.join(name),
+                templates.clone(),
+                vec![Target::Linux],
+            );
+            request.soundfont = Some(soundfont.to_path_buf());
+            run(&request, &source, &mut |_| {})
+        };
+
+        let outcome = build("given", &given).unwrap();
+        assert_eq!(
+            fs::read(outcome.done[0].1.join("given.sf2")).unwrap(),
+            b"given"
+        );
+
+        fs::write(game.join("own.sf2"), b"own").unwrap();
+        let outcome = build("own", &given).unwrap();
+        assert!(outcome.done[0].1.join("own.sf2").is_file());
+        assert!(!outcome.done[0].1.join("given.sf2").exists());
+
+        fs::remove_file(game.join("own.sf2")).unwrap();
+        let error = build("missing", &root.join("no.sf2")).unwrap_err();
+        assert!(error.contains("no.sf2"), "{error}");
     }
 
     #[test]
