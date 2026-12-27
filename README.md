@@ -11,8 +11,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Mysterken/EasyWolf/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white" alt="CI Status"></a>
-    <a href="https://www.codefactor.io/repository/github/mysterken/easywolf"><img src="https://img.shields.io/codefactor/grade/github/Mysterken/EasyWolf/master?label=code%20quality&logo=codefactor&logoColor=white" alt="CodeFactor Grade"></a>
+    <a href="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml"><img src="https://github.com/Mysterken/EasyWolf/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI Status"></a>
+    <a href="https://www.codefactor.io/repository/github/mysterken/easywolf"><img src="https://www.codefactor.io/repository/github/mysterken/easywolf/badge/master" alt="CodeFactor Grade"></a>
     <a href="https://mysterken.github.io/EasyWolf/coverage/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fmysterken.github.io%2FEasyWolf%2Fcoverage%2Fbadge.json" alt="Code Coverage"></a>
     <a href="https://mysterken.github.io/EasyWolf/"><img src="https://img.shields.io/badge/docs-online-informational?logo=mdbook&logoColor=white" alt="Documentation"></a>
     <br>
