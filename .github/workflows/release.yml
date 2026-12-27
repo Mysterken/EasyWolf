@@ -364,6 +364,8 @@ jobs:
     name: Android APK
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Holds the signing key: no other job can read it.
+    environment: release
     env:
       CARGO_APK_VERSION: 0.10.0
       # oboe's C++ runtime is linked statically, so the APK needs no
@@ -385,11 +387,10 @@ jobs:
           if ! cargo apk --help >/dev/null 2>&1; then
             cargo install cargo-apk --version "$CARGO_APK_VERSION" --locked
           fi
-      # cargo-apk refuses to build a release APK without a signing key.
-      # With the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets
-      # the APK is signed with that key, so it installs over the previous
-      # release. Without them a throwaway debug key is generated: the APK
-      # installs, but only as a fresh install.
+      # cargo-apk refuses to build a release APK without a signing key. A tag build takes the key
+      # of the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets, so that the APK
+      # installs over the previous release, and fails without both. A manual run on a branch
+      # publishes nothing: without the secrets it signs with a throwaway debug key.
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -400,8 +401,11 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > "$keystore"
             password="$KEYSTORE_PASSWORD"
             echo "::add-mask::$password"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::No Android signing key: set the secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD of the environment 'release'. A release is not built with another key."
+            exit 1
           else
-            echo "::warning::No Android signing secrets: the APK is signed with a throwaway debug key."
+            echo "::warning::No Android signing secrets: the APK of this trial run is signed with a throwaway debug key."
             password=android
             keytool -genkeypair -keystore "$keystore" -storepass "$password" -keypass "$password" \
               -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
