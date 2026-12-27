@@ -805,9 +805,9 @@ fn a_0x80_system_record_takes_its_eight_byte_tail() {
     );
     // Without the magic the same bytes read the tail as the generator state and the stream does not hold.
     assert!(NativeStream::parse_build(&late, StateLayout::Version200, false).is_err());
-    // A `0x80` stream the engine wrote has no tail, and still reads.
-    let engine = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
-    assert_eq!(engine.write(), plain);
+    // A `0x80` stream written without the tail still reads.
+    let short = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
+    assert_eq!(short.write(), plain);
 }
 
 #[test]
@@ -848,6 +848,62 @@ fn a_v220_system_record_ends_in_one_more_word() {
     }
 }
 
+/// The record words a fresh stream gains under `magic` on a screen `width` wide: the written
+/// bytes are the `0x7D` stream's with those words before the generator state.
+fn v200_words_added(stream: NativeStream, magic: u16, width: i32) -> Vec<u8> {
+    let (plain, at) = v200_stream_and_token_at();
+    let longer = stream.with_version_magic_on(magic, width).write();
+    let added = longer.len() - plain.len();
+    assert_eq!(longer[..at], plain[..at]);
+    assert_eq!(longer[at + added..], plain[at..]);
+    longer[at..at + added].to_vec()
+}
+
+#[test]
+fn a_fresh_record_takes_every_word_its_magic_reads() {
+    let fresh =
+        || NativeStream::fresh(StateLayout::Version200, WolfEncoding::ShiftJis, None).unwrap();
+    for (magic, width, words) in [
+        (0x7D, 640, &[][..]),
+        (0x7F, 640, &[10, 0, 0, 0][..]),
+        (0x7F, 320, &[5, 0, 0, 0][..]),
+        (0x80, 640, &[10, 0, 0, 0, 0, 0, 0, 0][..]),
+        (0x80, 320, &[5, 0, 0, 0, 0, 0, 0, 0][..]),
+    ] {
+        assert_eq!(
+            v200_words_added(fresh(), magic, width),
+            words,
+            "{magic:#x} on {width}"
+        );
+    }
+}
+
+#[test]
+fn a_record_keeps_the_word_it_holds_and_is_fitted_once() {
+    let (_, longer) = v200_stream_with(&[5, 0, 0, 0]);
+    let held = NativeStream::parse_magic(&longer, StateLayout::Version200, 0x7F).unwrap();
+    assert_eq!(
+        v200_words_added(held.clone(), 0x80, 640),
+        [5, 0, 0, 0, 0, 0, 0, 0]
+    );
+    let twice = held.with_version_magic_on(0x80, 640);
+    assert_eq!(v200_words_added(twice, 0x80, 640), [5, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn a_0x80_stream_without_its_tail_is_read_and_given_one() {
+    let (plain, at) = v200_stream_and_token_at();
+    let mut stream = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
+    stream.version_magic = 0x80;
+    stream.fit_v200_record(640);
+    let mut whole = plain;
+    whole.splice(at..at, [10, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(stream.write(), whole);
+    let again = NativeStream::parse_build(&whole, StateLayout::Version200, true).unwrap();
+    assert_eq!(again.write(), whole);
+    assert_eq!(again.variables.random_state, FRESH_RANDOM_STATE);
+}
+
 #[test]
 fn an_engine_v220_stream_without_the_word_still_reads() {
     let (plain, _) = v200_stream_and_token_at();
@@ -878,8 +934,8 @@ fn a_v224_tail_is_read_whatever_its_first_word() {
     let stream = NativeStream::parse_build(&late, StateLayout::Version200, true).unwrap();
     assert_eq!(stream.write(), late);
     assert_eq!(stream.variables.random_state, FRESH_RANDOM_STATE);
-    let engine = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
-    assert_eq!(engine.variables.random_state, FRESH_RANDOM_STATE);
+    let short = NativeStream::parse_build(&plain, StateLayout::Version200, true).unwrap();
+    assert_eq!(short.variables.random_state, FRESH_RANDOM_STATE);
 }
 
 #[test]

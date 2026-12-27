@@ -111,12 +111,11 @@ const V200_LAYERS: u32 = 3;
 /// The layers of a map record that holds no layer count ([`Gates::map_layers`]).
 const GATED_MAP_LAYERS: u32 = 3;
 
-/// The eight bytes a `0x80` stream's system record ends with (two little-endian words,
-/// `5` and `0`), right before the variable block's generator state. A `0x7D` record ends at
-/// that state. Seen in every one of 266 v2.24z torture saves; the field is not confirmed in
-/// `Game.exe`.
+/// The eight bytes a `0x80` stream's system record ends with beyond a `0x7D` one (two
+/// little-endian words, `5` or `10` by screen width and `0`), right before the variable
+/// block's generator state.
 const V200_LATE_SYSTEM_TAIL: [u8; 8] = [5, 0, 0, 0, 0, 0, 0, 0];
-/// The size of the word a v2.20 system record holds after the `0x7D` one.
+/// The bytes of one of those words; a `0x7F` record holds one.
 const V220_SYSTEM_WORD: usize = 4;
 
 /// The auto-tile chip names of a `0x7D` map record (15 from
@@ -851,7 +850,7 @@ impl NativeStream {
 
     /// [`Self::with_version_magic`] for a game whose screen is `screen_width` wide, which
     /// picks the word a v2.20 system record gains: a `0x7F` record ends in one more word than a
-    /// `0x7D` one, and a word it already holds is kept.
+    /// `0x7D` one and a `0x80` record in two, and a word it already holds is kept.
     #[must_use]
     pub fn with_version_magic_on(mut self, magic: u16, screen_width: i32) -> Self {
         let gates = |magic| Gates {
@@ -880,14 +879,20 @@ impl NativeStream {
         Self::parse_magic(&self.write(), self.layout, magic).unwrap_or(self)
     }
 
-    /// Gives the `0x7D`-layout system record the length its version magic writes: under `0x7F`
-    /// it ends in one more word, which starts as 5 on a screen narrower than 640 and as 10
-    /// otherwise, and a word it already holds is kept. A `0x80` record is left as it is.
+    /// Gives the `0x7D`-layout system record the length its version magic writes. Under `0x7F`
+    /// it ends in one more word than a `0x7D` one, and under `0x80` in two: the same word, then
+    /// a zero one. The first starts as 5 on a screen narrower than 640 and as 10 otherwise.
+    /// Words the record already holds are kept. Game.exe reads them by the magic alone, so a
+    /// record that lacks one is refused as corrupted.
     pub(crate) fn fit_v200_record(&mut self, screen_width: i32) {
-        let magic = self.version_magic;
-        if self.layout != StateLayout::Version200 || magic == V200_LATE_MAGIC {
+        if self.layout != StateLayout::Version200 {
             return;
         }
+        let wanted = match self.version_magic {
+            V220_MAGIC => V220_SYSTEM_WORD,
+            V200_LATE_MAGIC => V200_LATE_SYSTEM_TAIL.len(),
+            _ => 0,
+        };
         for part in &mut self.system.parts {
             let SystemPart::Raw(raw) = part else {
                 continue;
@@ -897,18 +902,16 @@ impl NativeStream {
                 continue;
             }
             let extra = reader.rest.len();
-            let wanted = if magic == V220_MAGIC {
-                V220_SYSTEM_WORD
-            } else {
-                0
-            };
             if extra == wanted {
                 continue;
             }
+            let held = reader.rest.first_chunk::<4>().copied();
             raw.bytes.truncate(raw.bytes.len().saturating_sub(extra));
             if wanted > 0 {
                 let word: i32 = if screen_width < 640 { 5 } else { 10 };
-                raw.bytes.extend(word.to_le_bytes());
+                raw.bytes.extend(held.unwrap_or_else(|| word.to_le_bytes()));
+                let zeros = wanted.saturating_sub(V220_SYSTEM_WORD);
+                raw.bytes.resize(raw.bytes.len().saturating_add(zeros), 0);
             }
         }
     }

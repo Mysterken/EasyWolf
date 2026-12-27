@@ -101,7 +101,7 @@ impl<'a> StateReader<'a> {
         }
         if self.version_magic == V220_MAGIC {
             self.skip(V220_SYSTEM_WORD)?;
-        } else if self.v200_late && self.rest.get(4..8) == V200_LATE_SYSTEM_TAIL.get(4..) {
+        } else if self.v200_late && self.rest.get(4..8) == Some(&[0; 4]) {
             self.skip(V200_LATE_SYSTEM_TAIL.len())?;
         }
         Ok(())

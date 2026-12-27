@@ -929,6 +929,43 @@ fn v_200_on_the_sample_game_leaves_bank_0_at_18_entries() {
     );
 }
 
+/// The engine lists 32 slots ahead of the chip tiles. A stream that names 15 autotiles holds
+/// its own 16 slots and then the chips'; one of 31 holds all of them.
+#[test]
+fn the_flags_of_a_save_cover_the_slots_its_stream_has() {
+    let listed: Vec<i32> = (0..48).collect();
+    let short: Vec<i32> = (0..16).chain(32..48).collect();
+    for (magic, autotiles, expected) in [
+        (0x7D, 15, &short),
+        (0x7F, 15, &short),
+        (0x80, 15, &short),
+        (0x9E, 31, &listed),
+    ] {
+        let memory = MemorySaves::new();
+        let saves = Saves::new(Rc::new(memory.clone()))
+            .with_encoding(WolfEncoding::ShiftJis)
+            .with_native_magic(Some(magic));
+        let mut data = fresh_game();
+        if let Some(tileset) = &mut data.tileset {
+            tileset.autotile_chips = vec![String::new(); autotiles];
+            tileset.passability.clone_from(&listed);
+        }
+        let stored = || {
+            let save = NativeSave::parse(&memory.file(SLOT).expect("the slot was written"))
+                .expect("a native save");
+            save.native_stream().expect("a stream").map.tag_table
+        };
+        assert_eq!(
+            saves.write_save(1, DEFAULT_SAVE_PATH, &data),
+            SaveWrite::NativeRebuilt
+        );
+        assert_eq!(&stored(), expected, "{magic:#x}");
+        // Written again over itself, on the same map, the table stays.
+        saves.write_save(1, DEFAULT_SAVE_PATH, &data);
+        assert_eq!(&stored(), expected, "{magic:#x}");
+    }
+}
+
 /// The state of a game that has never been saved, on a two by two map.
 pub(crate) fn fresh_game() -> SaveData {
     let party = Party::from_sprites(["CharaChip/Hero.png", "", "", "", "", ""].map(str::to_owned));

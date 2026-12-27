@@ -13,6 +13,7 @@
 //! on a load (the tile changes, the music) is written as the engine has it.
 
 use crate::actor::RouteTarget;
+use crate::collision::BASE_TILE_SLOT_OFFSET;
 use wolf_parsers::database::{DATABASE_STRING_INDICATOR, row_value_counts};
 use wolf_parsers::text::{WolfEncoding, WolfString};
 use wolf_parsers::{DbRawDataRow, DbTypeDat};
@@ -21,11 +22,11 @@ use crate::native_characters::{BuildNotes, CharacterBuild, LiveEvent};
 use crate::native_picture_templates::{SAMPLE_PICTURE, V3_PICTURE, v200_picture};
 use crate::native_stream::{
     BGM_LEVELS_RUN, BgsChannelState, CdbRow, CdbType, Character, EventTail, FORCED_FLAG_AT,
-    MOVE_SPEED_AT, MapEvent, NativeStream, Picture, ROUTE_INDEX_AT, Raw, RawText, SystemField,
-    SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_HERO_SHADOW_AT, V200_MASTER_VOLUME_VARIABLES,
-    V200_MESSAGE_FIELDS, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN, V200_WINDOW_AT,
-    V200_WINDOW_VARIABLES, v200_follower_spacing_at, v200_master_volumes_at, word_run_mut,
-    write_system_fields,
+    MOVE_SPEED_AT, MapEvent, MapRecord, NativeStream, Picture, ROUTE_INDEX_AT, Raw, RawText,
+    SystemField, SystemPart, V200_FOG_AT, V200_FOG_VARIABLES, V200_HERO_SHADOW_AT,
+    V200_MASTER_VOLUME_VARIABLES, V200_MESSAGE_FIELDS, V200_PLAY_SECONDS_AT, V200_SYSTEM_RUN,
+    V200_WINDOW_AT, V200_WINDOW_VARIABLES, v200_follower_spacing_at, v200_master_volumes_at,
+    word_run_mut, write_system_fields,
 };
 use crate::picture::{Anchor, BlendMode, PictureSource, RestoredPicture};
 use crate::save::{
@@ -277,6 +278,7 @@ impl NativeStream {
             .map(|(name, stored)| text.kept(Some(stored), name))
             .collect();
         map.tag_table.clone_from(&tileset.passability);
+        drop_padding_slots(map);
         map.events = events;
         if let Some(camera) = data.camera {
             map.camera = camera;
@@ -302,6 +304,12 @@ impl NativeStream {
                 self.map.tiles.clone_from(ids);
                 self.map.tiles_from_map_file = false;
             }
+        }
+        // A table still as long as the engine's holds the empty slots an older writer left in.
+        if let Some(tileset) = &data.tileset
+            && self.map.tag_table.len() == tileset.passability.len()
+        {
+            drop_padding_slots(&mut self.map);
         }
         // The `0x7D` layout's route fields are left as the base has them, and so is an event
         // saved as running, whose route a load sets up again.
@@ -553,6 +561,16 @@ impl NativeStream {
                 Some(write_picture(picture, &template, layout, text))
             })
             .collect();
+    }
+}
+
+/// The engine numbers the chip tiles from [`BASE_TILE_SLOT_OFFSET`] in every game, with
+/// empty slots ahead of them when a tileset has fewer autotiles. A stream that names 15
+/// autotiles holds its own 16 slots and then the chips', without those empty ones.
+fn drop_padding_slots(map: &mut MapRecord) {
+    let kept = map.autotile_chips.len().saturating_add(1);
+    if kept < BASE_TILE_SLOT_OFFSET && BASE_TILE_SLOT_OFFSET <= map.tag_table.len() {
+        map.tag_table.drain(kept..BASE_TILE_SLOT_OFFSET);
     }
 }
 
@@ -886,6 +904,68 @@ fn owner_template(layout: StateLayout) -> Option<Picture> {
     Picture::from_record(record, layout).ok()
 }
 
+/// Where a picture record says which built-in shape its window draws: three words, the
+/// shape, its parameter and whether it is filled. A `0x7D` record keeps them in the run after
+/// its text, a later one in its effect run.
+const V200_SHAPE_AT: usize = 263;
+const EFFECTS_SHAPE_AT: usize = 84;
+
+/// The shape words of a window named `name`; `None` for a picture that draws no built-in
+/// shape, which the record holds as `[-1, -1, 1]`. Game.exe draws from these words without
+/// reading the name again, and stops on a window whose words name no shape.
+fn shape_words(name: &str) -> [i32; 3] {
+    let filled = i32::from(!name.contains("FRAME"));
+    if name.starts_with("<SQUARE>") {
+        [0, -1, filled]
+    } else if name.starts_with("<LINE>") || name.starts_with("<LINE-") {
+        [1, -1, 1]
+    } else if name.starts_with("<CIRCLE>") {
+        [2, -1, filled]
+    } else if let Some(direction) = name.strip_prefix("<TRI-") {
+        let points = ["DOWN>", "LEFT>", "RIGHT>", "UP>"]
+            .iter()
+            .zip(1..)
+            .find_map(|(to, n)| direction.starts_with(to).then_some(n));
+        [3, points.unwrap_or(-1), filled]
+    } else if name.len() == 15 && name.starts_with("<GRAD") {
+        let digits: String = name
+            .bytes()
+            .enumerate()
+            .filter(|&(i, byte)| matches!(i, 7..=9 | 11..=13) && byte.is_ascii_digit())
+            .map(|(_, byte)| char::from(byte))
+            .collect();
+        let shape = if name.starts_with("<GRADY-") { 5 } else { 4 };
+        [shape, digits.parse().unwrap_or(0), 1]
+    } else {
+        [-1, -1, 1]
+    }
+}
+
+/// Writes the shape words of `picture`, over whatever the record it is written over held. A
+/// built-in shape this engine does not know keeps the words the record holds.
+fn write_shape(out: &mut Picture, picture: &RestoredPicture, layout: StateLayout) {
+    let words = match &picture.source {
+        PictureSource::Window { file, .. } => {
+            let words = shape_words(file);
+            if file.starts_with('<') && words == shape_words("") {
+                return;
+            }
+            words
+        }
+        PictureSource::File(_) | PictureSource::Text(_) => shape_words(""),
+    };
+    let (run, at) = if layout == StateLayout::Version200 {
+        (&mut out.raw_7d_rest.bytes, V200_SHAPE_AT)
+    } else {
+        (&mut out.raw_effects_50.bytes, EFFECTS_SHAPE_AT)
+    };
+    if let Some(run) = run.get_mut(at..at.saturating_add(12)) {
+        for (slot, word) in run.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *slot = word.to_le_bytes();
+        }
+    }
+}
+
 /// A picture from the engine's, over `template` (the base's picture of the
 /// same id, or the layout's owner picture): the rows the spec names are the
 /// engine's, a picture at rest at its target; the rest is the template's.
@@ -932,6 +1012,7 @@ fn write_picture(
             }
         }
     }
+    write_shape(&mut out, picture, layout);
     out.pattern = picture.pattern;
     out.word_1f8 = match picture.traits.blend {
         BlendMode::Normal => 0,
@@ -1722,6 +1803,58 @@ mod tests {
             let levels = reread.system.bgm_levels().unwrap();
             assert_eq!((levels.volume, levels.pitch), (90, 110), "{layout:?}");
             assert_eq!(levels.pan, base.pan, "{layout:?}: pan untouched");
+        }
+    }
+
+    #[test]
+    fn a_window_record_says_which_shape_it_draws() {
+        assert_eq!(shape_words("<SQUARE>"), [0, -1, 1]);
+        assert_eq!(shape_words("<SQUARE>FRAME"), [0, -1, 0]);
+        assert_eq!(shape_words("<LINE>"), [1, -1, 1]);
+        assert_eq!(shape_words("<CIRCLE>"), [2, -1, 1]);
+        assert_eq!(shape_words("<TRI-RIGHT>"), [3, 3, 1]);
+        assert_eq!(shape_words("<GRADX-744-400>"), [4, 744_400, 1]);
+        assert_eq!(shape_words("<GRADY-999-111>"), [5, 999_111, 1]);
+        assert_eq!(shape_words("SystemFile/Window.png"), [-1, -1, 1]);
+    }
+
+    #[test]
+    fn every_layout_writes_the_shape_where_its_record_keeps_it() {
+        let window = RestoredPicture {
+            auto_pattern: None,
+            shift: Default::default(),
+            id: 7,
+            source: PictureSource::Window {
+                file: "<CIRCLE>".to_owned(),
+                width: 10,
+                height: 10,
+            },
+            pattern: 0,
+            look: PictureLook::default(),
+            z_order: 0,
+            show_order: 0,
+            traits: PictureTraits::default(),
+        };
+        for layout in [
+            StateLayout::Version200,
+            StateLayout::Version224,
+            StateLayout::Version300,
+            StateLayout::Version300Utf8,
+        ] {
+            let mut record = owner_template(layout).expect("a template");
+            write_shape(&mut record, &window, layout);
+            let held = if layout == StateLayout::Version200 {
+                &record.raw_7d_rest.bytes[V200_SHAPE_AT..V200_SHAPE_AT + 12]
+            } else {
+                &record.raw_effects_50.bytes[EFFECTS_SHAPE_AT..EFFECTS_SHAPE_AT + 12]
+            };
+            let words: Vec<i32> = held
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| i32::from_le_bytes(*word))
+                .collect();
+            assert_eq!(words, [2, -1, 1], "{layout:?}");
         }
     }
 
