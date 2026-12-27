@@ -1,0 +1,29 @@
+# Every file of a release, one name per line. This is the only list: release.yml checks what it is
+# about to publish against it (tools/check_release.py) and makes no draft when a file is missing,
+# empty or not listed here.
+
+# wolf-desktop, Windows: portable archives, then the bare executables
+easywolf-windows-x86_64.zip
+easywolf-windows-x86.zip
+easywolf-windows-arm64.zip
+easywolf-windows-x86_64.exe
+easywolf-windows-x86.exe
+easywolf-windows-arm64.exe
+# wolf-desktop, Linux: AppImage (Steam Deck and distributions), tarballs and bare binaries
+easywolf-linux-x86_64.AppImage
+easywolf-linux-x86_64.tar.gz
+easywolf-linux-x86_64
+easywolf-linux-arm64.tar.gz
+easywolf-linux-arm64
+# wolf-desktop, macOS (Intel and Apple Silicon in one)
+easywolf-macos.dmg
+easywolf-macos-universal.zip
+easywolf-macos-universal
+# the game launcher for Android, no game inside
+easywolf-android.apk
+# the browser client and its PWA shell
+easywolf-web.zip
+# licences of the libraries, font and SoundFont
+THIRD-PARTY-NOTICES.txt
+# checksums of the files above
+SHA256SUMS.txt

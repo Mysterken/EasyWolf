@@ -1,26 +1,9 @@
 # .github/workflows/release.yml
 #
 # Builds the release artifacts of a `v*` tag (v0.1.0, v0.1.1, ...) on every
-# platform and attaches them to a draft GitHub release:
-#
-#   easywolf-windows-x86_64.zip        wolf-desktop Windows 64-bit portable archive
-#   easywolf-windows-x86.zip           the same, 32-bit
-#   easywolf-windows-arm64.zip         the same, 64-bit ARM
-#   easywolf-windows-x86_64.exe        wolf-desktop (64-bit Intel/AMD)
-#   easywolf-windows-x86.exe           wolf-desktop (32-bit legacy)
-#   easywolf-windows-arm64.exe         wolf-desktop (64-bit ARM)
-#   easywolf-linux-x86_64.AppImage     desktop AppImage (Steam Deck & distros)
-#   easywolf-linux-x86_64.tar.gz       standalone Linux 64-bit tarball
-#   easywolf-linux-x86_64              standalone ELF binary
-#   easywolf-linux-arm64.tar.gz        standalone ARM64 tarball
-#   easywolf-linux-arm64               standalone ARM64 ELF binary
-#   easywolf-macos.dmg                 macOS disk image (Universal)
-#   easywolf-macos-universal.zip       macOS Universal zip archive
-#   easywolf-macos-universal           standalone macOS binary (Universal)
-#   easywolf-android.apk               the game launcher, no game inside
-#   easywolf-web.zip                   the browser client and its PWA shell
-#   THIRD-PARTY-NOTICES.txt            licences of the libraries, font and SoundFont
-#   SHA256SUMS.txt                     checksums of the files above
+# platform and attaches them to a draft GitHub release. The files are listed,
+# with what each one is, in .github/release-files.txt; a release that lacks one
+# of them is not drafted.
 #
 # The archives also carry the two licences of EasyWolf and the notices; the
 # bare executables and the APK rely on the notices attached to the release.
@@ -194,12 +177,25 @@ jobs:
           retention-days: 7
 
   windows:
-    name: Windows
+    name: Windows ${{ matrix.arch }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
     defaults:
       run:
         shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -207,30 +203,26 @@ jobs:
       - name: Install Rust (rust-toolchain.toml)
         run: |
           rustup toolchain install
-          rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-pc-windows-msvc
+          rustup target add "$TARGET"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
           cache-on-failure: true
       - name: Build
-        run: cargo build --release -p wolf-desktop --target x86_64-pc-windows-msvc --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
+        run: cargo build --release -p wolf-desktop --target "$TARGET"
       - name: Package
         run: |
           mkdir -p out
-          cp target/x86_64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-x86_64.exe"
-          cp target/i686-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-x86.exe"
-          cp target/aarch64-pc-windows-msvc/release/wolf-desktop.exe "out/easywolf-windows-arm64.exe"
+          cp "target/$TARGET/release/wolf-desktop.exe" "out/easywolf-windows-$ARCH.exe"
           python3 tools/third_party_notices.py THIRD-PARTY-NOTICES.txt
-          for pair in x86_64:x86_64 x86:i686 arm64:aarch64; do
-            python3 -c "import sys, zipfile, pathlib; z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); [z.write(f, pathlib.Path(f).name) for f in sys.argv[2:]]; z.close()" \
-              "out/easywolf-windows-${pair%:*}.zip" \
-              "target/${pair#*:}-pc-windows-msvc/release/wolf-desktop.exe" \
-              LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt
-          done
+          python3 -c "import sys, zipfile, pathlib; z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); [z.write(f, pathlib.Path(f).name) for f in sys.argv[2:]]; z.close()" \
+            "out/easywolf-windows-$ARCH.zip" \
+            "target/$TARGET/release/wolf-desktop.exe" \
+            LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: windows
+          name: windows-${{ matrix.arch }}
           path: out/*
           if-no-files-found: error
           compression-level: 0
@@ -470,6 +462,9 @@ jobs:
           find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort > "$RUNNER_TEMP/artifact-names.txt"
           xargs -d '\n' -a "$RUNNER_TEMP/artifact-names.txt" sha256sum -- > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      # Before anything is created on GitHub: every file of the list, and no other.
+      - name: Check the release files
+        run: python3 tools/check_release.py files artifacts
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: git-cliff
