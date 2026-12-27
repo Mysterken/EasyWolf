@@ -167,6 +167,15 @@ impl Layout {
             return Some(format!("Data/{rest}"));
         }
         let rest = below(path, &self.game)?;
+        // The packer leaves save files out and names them, or packs them when asked to.
+        if has_extension(rest, &["sav"]) {
+            return Some(match rest.split_once('/') {
+                Some((first, inside)) if first.eq_ignore_ascii_case("data") => {
+                    format!("Data/{inside}")
+                }
+                _ => rest.to_owned(),
+            });
+        }
         if let Some((first, rest)) = rest.split_once('/') {
             // A `Data` folder beside a `Data.wolf`.
             return (self.data.is_none() && first.eq_ignore_ascii_case("data"))
@@ -338,8 +347,8 @@ mod tests {
         assert!(root.join("Readme.txt").is_file());
         assert!(root.join("font.sf2").is_file());
         assert!(
-            !root.join("Save").exists(),
-            "saves are not part of a release"
+            root.join("Save/Save01.sav").is_file(),
+            "saves are unpacked for the packer to leave out by name"
         );
         assert!(!root.join("Setup.exe").exists());
         assert_eq!(

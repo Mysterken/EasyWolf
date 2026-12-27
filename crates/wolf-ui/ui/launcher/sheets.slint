@@ -1751,6 +1751,7 @@ export component ExportSheet inherits Sheet {
     in-out property <int> export-pad-buttons: 0;
     in-out property <string> export-accent: "";
     in-out property <bool> export-embed-config: false;
+    in-out property <bool> export-include-saves: false;
     in-out property <string> export-package-id: "";
     in-out property <int> export-orientation: 0;
     in-out property <bool> export-internet: true;
@@ -2122,6 +2123,11 @@ export component ExportSheet inherits Sheet {
                         title: "Mute on Unfocus";
                         locked: root.busy;
                         on <=> root.export-mute-unfocus;
+                    }
+                    ProfileSwitch {
+                        title: "Include Save Files";
+                        locked: root.busy;
+                        on <=> root.export-include-saves;
                     }
                     ProfilePart {
                         shown: root.export-windows || root.export-linux;

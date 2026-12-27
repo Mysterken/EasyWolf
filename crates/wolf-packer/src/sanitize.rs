@@ -2,7 +2,33 @@
 //! application identifier. The rules are those of `tools/package_desktop.py` and
 //! `tools/package_apk.py`.
 
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
 use sha2::{Digest, Sha256};
+
+use crate::sign::CREATOR_KEY_FILE;
+
+/// The extension (lower case, without the dot) of a save file.
+const SAVE_EXTENSION: &str = "sav";
+
+/// Files `EasyWolf` itself writes into a game's folder, or keeps beside one, by name (lower
+/// case): the key that signs a creator's apps, the player's key file, a saves export and the
+/// copies of the diagnostics.
+const OWN_NAMES: [&str; 5] = [
+    CREATOR_KEY_FILE,
+    "keys.toml",
+    "easywolf-saves.txt",
+    "easywolf-hud.txt",
+    "easywolf-hud-report.txt",
+];
+
+/// The first line of the player's settings file as `EasyWolf` writes it.
+const SETTINGS_HEADER: &[u8] = b"# EasyWolf Player Settings";
+
+/// The most of a `.pem` file read to tell a private key from a certificate.
+const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
 
 /// Documents copied from the game's folder, by extension (lower case, without the dot).
 pub const DOC_EXTENSIONS: [&str; 4] = ["txt", "html", "htm", "md"];
@@ -71,6 +97,49 @@ pub fn is_doc(name: &str) -> bool {
         && !is_junk_name(name)
         // The engine's record of the game's build, which a release places itself.
         && !name.eq_ignore_ascii_case(wolf_parsers::pe_version::EXE_VERSION_RECORD)
+}
+
+/// Whether the file called `name` is a save file. A release leaves these out unless the creator
+/// asks for them: the saves in a game's folder are usually the creator's own.
+#[must_use]
+pub fn is_save_file(name: &str) -> bool {
+    extension(name) == SAVE_EXTENSION
+}
+
+/// Whether the file at `source`, with the relative path `path` (`/`-separated), is one of
+/// `EasyWolf`'s own or a secret, which never goes into a release: signing keys (any `.pem` that
+/// holds a private key), the key file, the player's settings, savestates, bug bundles, save
+/// backups and half-written files.
+#[must_use]
+pub fn is_private_file(path: &str, source: &Path) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let backup = |part: &str| part == "SavesBackup" || part.starts_with(".replaced-");
+    if path.split('/').any(backup)
+        || OWN_NAMES.contains(&name.as_str())
+        || [".ewstate", ".ewbug.zip", ".ew-tmp"]
+            .iter()
+            .any(|end| name.ends_with(end))
+    {
+        return true;
+    }
+    if name == "settings.ini" {
+        return starts_with(source, SETTINGS_HEADER.len() as u64, |head| {
+            head == SETTINGS_HEADER
+        });
+    }
+    extension(&name) == "pem"
+        && starts_with(source, MAX_KEY_FILE_BYTES, |head| {
+            head.windows(11).any(|window| window == b"PRIVATE KEY")
+        })
+}
+
+/// Whether the first `length` bytes of the file at `source` are what `test` looks for. A file
+/// that cannot be read counts as such: it could not be packed either.
+fn starts_with(source: &Path, length: u64, test: impl Fn(&[u8]) -> bool) -> bool {
+    let mut head = Vec::new();
+    File::open(source)
+        .and_then(|file| file.take(length).read_to_end(&mut head))
+        .map_or(true, |_| test(&head))
 }
 
 /// Whether a file with the relative path `path` (`/`-separated) goes into a release: no

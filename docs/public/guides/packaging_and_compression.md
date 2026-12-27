@@ -116,12 +116,15 @@ wolf-desktop --pack
 - `--template-dir DIR`: read the release files from a folder (no network).
 - `--release-tag TAG`: pin a release.
 - `--android-key PEM`: sign the APK with your own ECDSA P-256 PEM key instead of the automatic creator key.
+- `--include-saves` (`EASYWOLF_PACK_INCLUDE_SAVES`): pack the save (`.sav`) files too.
 - `--config PATH` (`EASYWOLF_PACK_CONFIG`): bundle a specific `easywolf.toml` distribution manifest (if omitted, `easywolf.toml` in the game folder is auto-discovered). Controls presets, locked/default settings, visible Settings rows, Quick Actions, Dev HUD, desktop startup window options, and `[controls]` (control mode `hybrid`/`gamepad`/`touch_only`/`mouse_direct`, WASD movement, `[controls.keys]` remaps, `[controls.labels]` semantic names, `pad_buttons` layout, and explicit `quick_bar_keys`) across every target (`easywolf.toml` on Desktop/macOS, `assets/easywolf.toml` in APK, and `easywolf.toml` inside Web `game.zip`).
 - `--preset full|commercial|minimal|kiosk` (`EASYWOLF_PACK_PRESET`): choose a built-in commercial distribution preset (`commercial` locks off dev tools/update checks; `minimal` collapses Settings into a single compact sheet; `kiosk` disables Settings, Quick Actions, and Dev HUD).
 - `--arch x86_64|x86|arm64` (`EASYWOLF_PACK_ARCH`, default `x86_64`): picks the Windows and Linux runtimes. Linux has no `x86`.
 - `--compress none|lossless|balanced|lossy`: recompresses the assets of every target in pure Rust, with the profiles described [below](#automated-release-compression-profiles---compress). `lossless` rewrites PNGs smaller without changing a pixel. `balanced` adds a lossless `ffmpeg` audio remux in the desktop builds when `ffmpeg` is on the `PATH`. `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors.
 
 The full reference is in the [desktop guide](packaging_desktop.html#plug-and-play-packaging-wolf-desktop---pack) and the [mobile and web guide](packaging_mobile_web.html). The signing key and offline use are explained in the [Package Your Game](../tutorials/package_your_game.md) tutorial.
+
+**Your saves stay out.** A packaged game holds no `.sav` file, so your own playthrough does not ship with it, and the run prints one line naming the files it left out. Other files in a save folder, such as pictures or data, are packed as usual. If your game ships a save on purpose, such as a starter save, add `--include-saves` (or turn on **Include Save Files** on the Export sheet) after deleting your own saves. Android and Web builds take only the saves inside `Data/`. EasyWolf's signing key folder, save backups and settings files are never packed. The rule goes by the `.sav` name and does not look inside `.wolf` archives; see [Save files and private files](packaging_desktop.md#save-files-and-private-files).
 
 ## Asset Compression Techniques
 
@@ -292,6 +295,7 @@ docker run --rm -v "$(pwd):/game" -v easywolf-cache:/cache \
 - `--release-tag v0.1.0` takes the Android app from another release, and the packager says that it is not its own version.
 - `--template-dir DIR` reads `easywolf-android.apk` from a folder instead of downloading it.
 - `--soundfont FILE.sf2` gives a SoundFont to a game whose folder holds none.
+- `--include-saves` packs the save files too. In the image, only the `android` target leaves saves out: the `web` and `linux` targets copy `Data/` as it is, so remove your saves from it first.
 - A game's `easywolf.toml` is applied to the APK, as by `wolf-desktop --pack`.
 
 Paths are relative to the game's folder. The APK is `dist/android/game.apk`.

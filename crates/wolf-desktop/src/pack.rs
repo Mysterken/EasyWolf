@@ -195,6 +195,9 @@ pub struct PackRequest {
     /// Carry the manifest inside the Windows and Linux executables instead of beside them
     /// (`--embed-config`); the macOS bundle keeps the file.
     pub embed_config: bool,
+    /// Put the save files of the game's folder in the builds too (`--include-saves`). Without
+    /// it they are left out, and the run names them.
+    pub include_saves: bool,
 }
 
 /// What a run made.
@@ -552,6 +555,30 @@ fn embed_notes(request: &PackRequest, config: Option<&PackConfig>) -> Vec<String
     notes
 }
 
+/// What a run tells the creator about the game's save files: which were left out, or which of
+/// the included ones a build cannot take.
+fn save_notes(game: &Game, request: &PackRequest) -> Option<String> {
+    let left = game.saves_left_out();
+    if !left.is_empty() {
+        return Some(format!(
+            "Left out the save files (--include-saves packs them): {}",
+            left.join(", ")
+        ));
+    }
+    let outside: Vec<String> = game
+        .outside_saves()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    let cannot = |target: &Target| matches!(target, Target::Android | Target::Web);
+    (!outside.is_empty() && request.targets.iter().any(cannot)).then(|| {
+        format!(
+            "Android and Web builds take only the save files inside Data, not: {}",
+            outside.join(", ")
+        )
+    })
+}
+
 /// Makes one target.
 fn make<F: Fetch>(
     target: Target,
@@ -655,6 +682,7 @@ pub fn run<F: Fetch>(
     // An archive's files are deleted when `_unpacked` is dropped: it lives until the run ends.
     let (mut game, _unpacked) = open_game(&request.game, Scope::Release)?;
     add_soundfont(&mut game, request.soundfont.as_deref())?;
+    game.include_saves = request.include_saves;
     if let Some(title) = request.title.as_deref().filter(|t| !t.trim().is_empty()) {
         game.title = Some(title.to_owned());
     }
@@ -664,6 +692,7 @@ pub fn run<F: Fetch>(
         notes: embed_notes(request, config.as_ref()),
         ..Outcome::default()
     };
+    outcome.notes.extend(save_notes(&game, request));
     // Before anything is written, so that the creator can still stop the run.
     for warning in &outcome.warnings {
         eprintln!("warning: easywolf.toml: {warning}");
@@ -829,6 +858,7 @@ mod tests {
             android_key: None,
             creator_key: None,
             soundfont: None,
+            include_saves: false,
             config: None,
             preset: None,
             manifest: None,
@@ -1016,6 +1046,43 @@ mod tests {
         fs::remove_file(game.join("own.sf2")).unwrap();
         let error = build("missing", &root.join("no.sf2")).unwrap_err();
         assert!(error.contains("no.sf2"), "{error}");
+    }
+
+    #[test]
+    fn a_run_names_the_saves_it_left_out_and_packs_them_when_asked() {
+        let root = scratch("saves");
+        let (game, templates, _) = game_with_png(&root);
+        for save in ["Data/Save/SaveData01.sav", "Save/System.sav"] {
+            fs::create_dir_all(game.join(save).parent().unwrap()).unwrap();
+            fs::write(game.join(save), b"save").unwrap();
+        }
+        let source = Templates::new(Source::Dir(templates.clone()), None, NoNetwork);
+        let build = |include: bool, name: &str| {
+            let mut request = request(
+                game.clone(),
+                root.join(name),
+                templates.clone(),
+                vec![Target::Linux],
+            );
+            request.include_saves = include;
+            run(&request, &source, &mut |_| {}).unwrap()
+        };
+
+        let outcome = build(false, "without");
+        let release = &outcome.done[0].1;
+        assert!(!release.join("Data/Save/SaveData01.sav").exists());
+        assert!(!release.join("Save/System.sav").exists());
+        assert_eq!(
+            outcome.notes,
+            ["Left out the save files (--include-saves packs them): \
+              Data/Save/SaveData01.sav, Save/System.sav"]
+        );
+
+        let outcome = build(true, "with");
+        let release = &outcome.done[0].1;
+        assert!(release.join("Data/Save/SaveData01.sav").is_file());
+        assert!(release.join("Save/System.sav").is_file());
+        assert!(outcome.notes.is_empty(), "{:?}", outcome.notes);
     }
 
     #[test]

@@ -56,6 +56,7 @@ fn profiles() -> Vec<ExportProfile> {
                         [(at + usize::from(switches)) % PadButtonLayout::ALL.len()],
                     accent_color: accents[at % accents.len()].to_owned(),
                     embed_config: false,
+                    include_saves: false,
                     package_id: ids[(at + usize::from(switches)) % ids.len()].to_owned(),
                     orientation: AndroidOrientation::ALL
                         [(at + usize::from(switches)) % AndroidOrientation::ALL.len()],

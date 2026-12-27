@@ -23,6 +23,10 @@ changes on every system.
   original in 3.x games when an event stands or moves between tiles: an event is
   one tile wide from its own position, and without "1x1 Hitbox" newer games
   count only the half row at its feet.
+- A packaged game no longer carries the maker's own saves: `--pack` and the
+  Export sheet leave every `.sav` file out, name the ones they left out, and
+  never pack EasyWolf's signing key, backups or settings files. To ship a save,
+  such as a starter save, use `--include-saves` or **Include Save Files**.
 
 ## Games made with editor 3.740
 

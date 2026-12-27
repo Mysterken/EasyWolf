@@ -44,6 +44,7 @@ The **Export / Package** sheet shows your game's icon, file count, total size, a
 | **Platforms** | Toggle each target you want: Windows, Linux, macOS, Android, and Web. |
 | **Output Folder** | Where the builds are written. Defaults to `EasyWolf-Exports/<your game>` on your Desktop (or beside the game folder if there is no Desktop). |
 | **Android Signing Key** | Leave empty to sign with EasyWolf's automatic creator key (see [Keep Your Android Signing Key](#keep-your-android-signing-key)), or enter the path to your own PEM key file. |
+| **Include Save Files** | Off by default, so your own saves do not ship with the game. Turn it on only for a game that ships a save on purpose. |
 | **Distribution Profile** | Optionally pick a built-in preset (`full`, `commercial`, `minimal`, `kiosk`) or edit and save an `easywolf.toml` manifest to control branding, visible settings, and default controls. |
 
 Click **Package**. Progress updates for each step (first-time runtime download, then packaging per platform). When finished, click **Open Output Folder** to view your builds.
@@ -106,6 +107,7 @@ wolf-desktop --pack path/to/MyGame
 | `--compress none\|lossless\|balanced\|lossy` | `none` (default) leaves assets untouched; `lossless` recompresses PNGs pixel-identically; `balanced` also remuxes desktop audio if `ffmpeg` is installed; `lossy` reduces non-map/tile pictures to 256 colors. |
 | `--arch x86_64\|x86\|arm64` | CPU architecture for Windows and Linux builds (default `x86_64`; `x86` is Windows only). macOS, Android, and Web builds are universal. |
 | `--android-key PEM` | Sign the APK with this PEM key instead of the automatic creator key. |
+| `--include-saves` | Pack your `.sav` files too, for a game that ships a starter save. Without it, saves are left out and listed. |
 | `--config PATH` | Use a specific `easywolf.toml` manifest (otherwise `easywolf.toml` inside the game folder is auto-detected). |
 | `--preset full\|commercial\|minimal\|kiosk` | Apply a built-in distribution preset (`commercial` hides dev tools and update checks; `minimal` collapses Settings; `kiosk` disables Settings, Quick Actions, and Dev HUD). |
 

@@ -274,6 +274,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--preset PRESET` | `EASYWOLF_PACK_PRESET` | `full`, `commercial`, `minimal`, `kiosk` | Manifest's `preset`, or unpackaged `full` | With `--pack`: selects or overrides the distribution preset for the bundled `easywolf.toml`. |
 | `--embed-config` | `EASYWOLF_PACK_EMBED_CONFIG` | Flag (`1`/`true` in env) | `false` | With `--pack`: embeds `easywolf.toml` inside the Windows PE `RCDATA` resource or Linux ELF footer trailer (CRC32-verified) instead of writing a loose file; takes precedence over loose `easywolf.toml` at runtime. macOS always keeps `Contents/Resources/easywolf.toml` for codesign compatibility. |
 | `--soundfont SF2` | `EASYWOLF_PACK_SOUNDFONT` | Path to `.sf2` | None | With `--pack`: a SoundFont for the MIDI music of a game whose folder holds none. |
+| `--include-saves` | `EASYWOLF_PACK_INCLUDE_SAVES` | Flag (`1`/`true` in env) | `false` | With `--pack`: packs the save (`.sav`) files, which are otherwise left out and listed. Android and Web builds take only those inside `Data/`. |
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |

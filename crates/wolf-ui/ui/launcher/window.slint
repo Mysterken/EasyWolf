@@ -155,6 +155,7 @@ export component LauncherWindow inherits Window {
     in-out property <int> export-pad-buttons: 0;
     in-out property <string> export-accent: "";
     in-out property <bool> export-embed-config: false;
+    in-out property <bool> export-include-saves: false;
     in-out property <string> export-package-id: "";
     in-out property <int> export-orientation: 0;
     in-out property <bool> export-internet: true;
@@ -1228,6 +1229,7 @@ export component LauncherWindow inherits Window {
         export-pad-buttons <=> root.export-pad-buttons;
         export-accent <=> root.export-accent;
         export-embed-config <=> root.export-embed-config;
+        export-include-saves <=> root.export-include-saves;
         export-package-id <=> root.export-package-id;
         export-orientation <=> root.export-orientation;
         export-internet <=> root.export-internet;

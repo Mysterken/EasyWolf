@@ -181,8 +181,10 @@ pub fn profile_of(config: &PackConfig) -> ExportProfile {
             .accent_color
             .map(|color| color.to_hex())
             .unwrap_or_default(),
-        // Where the manifest goes is the packaging's to say (`--embed-config`), not the file's.
+        // Where the manifest goes is the packaging's to say (`--embed-config`), not the file's,
+        // and so is what becomes of the save files.
         embed_config: false,
+        include_saves: false,
         package_id: config.branding.package_id.clone().unwrap_or_default(),
         orientation: config.android_features.orientation.unwrap_or_default(),
         internet: features.internet,
@@ -302,6 +304,8 @@ pub struct ProfileSheet {
     dir: Option<PathBuf>,
     /// The sheet's "Embed Manifest in Executable" as it opens: `--embed-config`'s.
     embed_config: bool,
+    /// The sheet's "Include Save Files" as it opens: `--include-saves`'s.
+    include_saves: bool,
 }
 
 impl ProfileSheet {
@@ -335,11 +339,13 @@ impl ProfileSheet {
             }
         }
         let embed_config = command.embed_config;
+        let include_saves = command.include_saves;
         (
             Self {
                 base,
                 dir,
                 embed_config,
+                include_saves,
             },
             status,
             failed,
@@ -354,6 +360,7 @@ impl ProfileSheet {
     pub fn profile(&self) -> ExportProfile {
         ExportProfile {
             embed_config: self.embed_config,
+            include_saves: self.include_saves,
             ..profile_of(&self.base())
         }
     }

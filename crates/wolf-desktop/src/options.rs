@@ -24,8 +24,8 @@
 //! `--pack [GAME]` switches the program to packaging a game for other platforms (see
 //! [`PackCommand`]); its own flags (`--targets`, `--out`, `--compress`, `--arch`,
 //! `--template-dir`, `--release-tag`, `--android-key`, `--soundfont`, `--config`, `--preset`,
-//! `--embed-config`) only count with it. `--embed-config` takes no value (`--embed-config=off` turns an
-//! `EASYWOLF_PACK_EMBED_CONFIG` on off again).
+//! `--embed-config`, `--include-saves`) only count with it. The last two take no value
+//! (`--embed-config=off` turns an `EASYWOLF_PACK_EMBED_CONFIG` on off again).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -122,6 +122,8 @@ pub struct PackCommand {
     /// `--embed-config`: carry the manifest inside the Windows and Linux executables instead of
     /// beside them.
     pub embed_config: bool,
+    /// `--include-saves`: the builds get the save files of the game's folder too.
+    pub include_saves: bool,
 }
 
 /// wgpu's present modes, as `--present-mode` names them.
@@ -695,6 +697,16 @@ const PRESET: Flag = Flag {
            names; without a file the builds get one that says this preset.",
 };
 
+const INCLUDE_SAVES: Flag = Flag {
+    name: "--include-saves",
+    env: "EASYWOLF_PACK_INCLUDE_SAVES",
+    value: "",
+    help: "With --pack: put the save files (.sav) of the game's folder in the builds too, for a \
+           starter save the game needs. Without it they are left out and named. Android and Web \
+           builds take only those inside Data. Takes no value; the variable counts when it is 1, \
+           true, on or yes.",
+};
+
 const EMBED_CONFIG: Flag = Flag {
     name: "--embed-config",
     env: "EASYWOLF_PACK_EMBED_CONFIG",
@@ -719,6 +731,7 @@ const PACK_FLAGS: &[&Flag] = &[
     &CONFIG,
     &PRESET,
     &EMBED_CONFIG,
+    &INCLUDE_SAVES,
 ];
 
 const FLAGS: &[&Flag] = &[
@@ -747,6 +760,7 @@ const FLAGS: &[&Flag] = &[
     &CONFIG,
     &PRESET,
     &EMBED_CONFIG,
+    &INCLUDE_SAVES,
 ];
 
 /// A setting's value and where it came from (the flag, or the variable).
@@ -993,6 +1007,7 @@ fn pack_command(lookup: &Lookup<'_>, game: Option<PathBuf>) -> Result<PackComman
         config: lookup.get(&CONFIG).map(|(_, path)| PathBuf::from(path)),
         preset: choice(lookup.get(&PRESET))?,
         embed_config: switch(lookup.get(&EMBED_CONFIG))?.unwrap_or(false),
+        include_saves: switch(lookup.get(&INCLUDE_SAVES))?.unwrap_or(false),
     })
 }
 
@@ -1900,6 +1915,25 @@ mod tests {
         );
         assert_eq!(read(&[], &[("EASYWOLF_KEYS_FILE", " ")]), Ok(None));
         assert!(read(&["--keys-file"], &[]).is_err());
+    }
+
+    #[test]
+    fn saves_are_included_only_when_asked_for() {
+        let pack = |args: &[&str]| parse(args).unwrap().pack.unwrap();
+        assert!(!pack(&["--pack", "G"]).include_saves);
+        assert!(pack(&["--pack", "G", "--include-saves"]).include_saves);
+        let env = [("EASYWOLF_PACK_INCLUDE_SAVES", "1")];
+        assert!(
+            parse_with(&["--pack", "G"], &env)
+                .unwrap()
+                .pack
+                .unwrap()
+                .include_saves
+        );
+        assert!(
+            parse(&["G", "--include-saves"]).is_err(),
+            "only with --pack"
+        );
     }
 
     #[test]

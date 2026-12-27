@@ -699,6 +699,7 @@ fn pack_request(
         preset: command.preset,
         manifest: None,
         embed_config: command.embed_config,
+        include_saves: command.include_saves,
     })
 }
 

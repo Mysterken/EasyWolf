@@ -425,6 +425,7 @@ impl Shelf {
             preset: self.pack_defaults.preset,
             manifest: self.profile.manifest(&profile),
             embed_config: profile.embed_config,
+            include_saves: profile.include_saves,
         })
     }
 
