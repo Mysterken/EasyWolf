@@ -13,6 +13,8 @@ changes on every system.
 - **Favorites** are kept, and the Favorites filter shows them.
 - **Add Game** opens your system's file picker for a game folder or a game
   archive, and the window stays usable while the game is copied.
+- The library window fits the screen it opens on. On a small or portrait
+  screen it no longer opens partly off the edge.
 - Calculations with real numbers give the same result as the editor's own
   player: 115% of 100000 is 115000, not 114999.
 - **Variable Operation+** reads the right screen position of a shaking

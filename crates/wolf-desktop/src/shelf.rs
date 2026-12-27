@@ -47,6 +47,7 @@ use wolf_host_ui::{PackageForm, PackageState};
 
 use crate::export_profile::{ProfileSheet, check_profile, with_preset};
 use crate::launch::{self, Source as GameSource};
+use crate::library_window::{self, PREFERRED};
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
@@ -60,9 +61,6 @@ mod updates;
 pub use updates::Releases;
 
 pub use actions::{FilePicker, PickKind};
-
-/// The window's size, in logical pixels, when it opens.
-const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
 
 /// How many pixels one line of a mouse wheel scrolls.
 const WHEEL_LINE_PIXELS: f32 = 56.0;
@@ -1055,7 +1053,9 @@ impl ApplicationHandler for ShelfApp {
         }
         let attributes = Window::default_attributes()
             .with_title("EasyWolf")
-            .with_inner_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1));
+            .with_inner_size(LogicalSize::new(PREFERRED.0, PREFERRED.1))
+            // Shown once it is sized and placed, so it does not jump.
+            .with_visible(false);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -1064,6 +1064,8 @@ impl ApplicationHandler for ShelfApp {
                 return;
             }
         };
+        library_window::fit_to_screen(&window);
+        window.set_visible(true);
         let surface = softbuffer::Context::new(window.clone())
             .and_then(|context| Surface::new(&context, window.clone()));
         match surface {

@@ -65,6 +65,7 @@ mod icon;
 mod input_map;
 mod keys_file;
 mod launch;
+mod library_window;
 mod logger;
 mod manifest;
 mod midi;
