@@ -430,7 +430,10 @@ persist_struct!(CharacterInfo {
     shake,
     opacity,
     opacity_offset,
-    sheet
+    sheet,
+    full_hitbox,
+    direction_fixed,
+    above_characters
 });
 persist_struct!(FollowerPlace {
     position,

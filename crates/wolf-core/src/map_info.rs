@@ -69,8 +69,12 @@ pub mod character_field {
     pub const TOTAL_PATTERNS: i32 = 20;
     /// Opacity, which the editor gives no name.
     pub const OPACITY: i32 = 26;
+    /// Whether the direction is fixed (3.736).
+    pub const DIRECTION_FIXED: i32 = 31;
+    /// Whether the character is drawn above characters (3.736).
+    pub const ABOVE_CHARACTERS: i32 = 32;
     /// The last field Game.exe has; fields above it read 0.
-    pub const LAST: i32 = 30;
+    pub const LAST: i32 = 32;
 }
 
 /// The character IDs of command 124's character form.
@@ -231,6 +235,12 @@ pub struct CharacterInfo {
     pub opacity_offset: i32,
     /// What the character is drawn from.
     pub sheet: DrawnSheet,
+    /// "1x1 Hitbox": it takes the half row above its feet too.
+    pub full_hitbox: bool,
+    /// "Fixed Direction", as the page or a route command left it.
+    pub direction_fixed: bool,
+    /// "Above Characters", as the page or a route command left it.
+    pub above_characters: bool,
 }
 
 /// Where a party follower stands, as a Game.exe save holds it: the half tile it
@@ -569,14 +579,53 @@ impl MapInfo {
     ///
     /// Provisional: the tile test is "open on all four edges".
     pub fn is_tile_passable(&self, x: i32, y: i32) -> bool {
+        let half = HalfPoint::of_tile(x, y);
         self.is_raw_tile_passable(x, y)
-            && !self.events.iter().any(|c| {
-                c.solid
-                    && c.event.is_none_or(|e| !e.erased)
-                    && self
-                        .places_of(c.position)
-                        .any(|at| (at.x.div_euclid(2), at.y.div_euclid(2)) == (x, y))
+            && !self.solid_events().any(|c| {
+                if self.compat.passability_footprint {
+                    self.is_in_the_way(c, half, false)
+                } else {
+                    (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y)
+                }
             })
+    }
+
+    /// The map events a passability read counts.
+    fn solid_events(&self) -> impl Iterator<Item = &CharacterInfo> {
+        self.events
+            .iter()
+            .filter(|c| c.solid && c.event.is_none_or(|e| !e.erased))
+    }
+
+    /// Whether `character` is in the way of a read of half tile `at` (of the tile at `at`,
+    /// its top left half tile, unless `half_read`), for
+    /// [`crate::compat::CompatProfile::passability_footprint`].
+    fn is_in_the_way(&self, character: &CharacterInfo, at: HalfPoint, half_read: bool) -> bool {
+        // Coordinates meet across the map on a looping axis, and in older games on any.
+        let every_side = self.compat.event_edges_wrap_every_side;
+        let meets = |a: i32, b: i32, tiles: i32, loops: bool| {
+            a == b
+                || ((loops || every_side)
+                    && tiles
+                        .checked_mul(2)
+                        .filter(|&halves| halves > 0)
+                        .is_some_and(|halves| a.wrapping_sub(b).rem_euclid(halves) == 0))
+        };
+        let HalfPoint { x, y } = character.position;
+        let in_column = |column| meets(column, x, self.grid.size.0, self.map_loop.0);
+        let on_row = |row| meets(row, at.y, self.grid.size.1, self.map_loop.1);
+        let below = y.wrapping_add(1);
+        let rows = if !self.compat.passability_feet_row {
+            on_row(y) || (character.full_hitbox && on_row(below))
+        } else if character.full_hitbox && (on_row(y) || on_row(below)) {
+            true
+        } else if half_read {
+            on_row(below)
+        } else {
+            // A tile's read takes the feet row's tile.
+            on_row(below.wrapping_sub(below % 2))
+        };
+        rows && (in_column(at.x) || in_column(at.x.wrapping_sub(1)))
     }
 
     /// Whether the tiles at `(x, y)` alone let a character in on all four
@@ -590,22 +639,18 @@ impl MapInfo {
     }
 
     /// Whether a character could stand on half tile `(x, y)`: the tiles under it let it in
-    /// ([`Self::is_half_tile_raw_passable`]) and no solid map event stands on that half tile.
+    /// ([`Self::is_half_tile_raw_passable`]) and no solid map event is in the way there.
     pub fn is_half_tile_passable(&self, x: i32, y: i32) -> bool {
         let Some((x, y)) = self.wrap_half_tile(x, y) else {
             return false;
         };
         self.is_half_tile_raw_passable(x, y)
-            && !self.events.iter().any(|c| {
-                c.solid
-                    && c.event.is_none_or(|e| !e.erased)
-                    && self.places_of(c.position).any(|at| {
-                        // At the left edge the answer also looks one half tile further left,
-                        // which wraps to the last column.
-                        let seen_across = x == 0 && at.x == -1 && c.position.x != -1;
-                        let at_x = if seen_across { 0 } else { at.x };
-                        self.wrap_half_tile(at_x, at.y) == Some((x, y))
-                    })
+            && !self.solid_events().any(|c| {
+                if self.compat.passability_footprint {
+                    self.is_in_the_way(c, HalfPoint { x, y }, true)
+                } else {
+                    self.wrap_half_tile(c.position.x, c.position.y) == Some((x, y))
+                }
             })
     }
 
@@ -661,17 +706,6 @@ impl MapInfo {
             return true;
         }
         true
-    }
-
-    /// The half tiles a map event at `at` blocks from: its own and, for a game whose edges
-    /// wrap on every side, the one across the map ([`crate::collision::edge_places`]).
-    fn places_of(&self, at: HalfPoint) -> impl Iterator<Item = HalfPoint> {
-        crate::collision::edge_places(
-            at,
-            self.grid.size,
-            self.map_loop,
-            self.compat.event_edges_wrap_every_side,
-        )
     }
 
     /// Half tile `(x, y)` brought onto the map: wrapped on an axis the map loops on, `None`
@@ -761,7 +795,9 @@ impl MapInfo {
     /// - `12..=15` read 0 for the hero;
     /// - `18` / `19`: the sheet's columns and rows; `20`: the number of the cell drawn,
     ///   counted from 1 row by row; `26`: the opacity; the other fields of `21..=30` read 0;
-    /// - fields above 30 (and below 0) read 0.
+    /// - `31` / `32`: 1 for a fixed direction / drawn above characters, 0 otherwise and on
+    ///   builds before 3.736;
+    /// - fields above 32 (and below 0) read 0.
     ///
     /// - `4`: the lift off the ground; `16`: the animation pattern drawn;
     ///   `17`: 1 while moving, from the walking flag and the movement history; -1 for a map
@@ -783,9 +819,10 @@ impl MapInfo {
         effects: FieldEffects,
     ) -> Option<i32> {
         use character_field::{
-            ACTIVE_PAGE, ANIMATION_PATTERN, CHIP_COLS, CHIP_ROWS, DIRECTION, EVENT_ID, HEIGHT,
-            LAST, MOVING, ON_SCREEN, OPACITY, PRECISE_X, PRECISE_Y, RANGE_X, RANGE_Y, RUN_TYPE,
-            SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG, TOTAL_PATTERNS, X, Y,
+            ABOVE_CHARACTERS, ACTIVE_PAGE, ANIMATION_PATTERN, CHIP_COLS, CHIP_ROWS, DIRECTION,
+            DIRECTION_FIXED, EVENT_ID, HEIGHT, LAST, MOVING, ON_SCREEN, OPACITY, PRECISE_X,
+            PRECISE_Y, RANGE_X, RANGE_Y, RUN_TYPE, SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG,
+            TOTAL_PATTERNS, X, Y,
         };
         let (width, height) = self.size;
         let HalfPoint { x, y } = character.position;
@@ -831,6 +868,12 @@ impl MapInfo {
                 i32::from(character.opacity).saturating_add(character.opacity_offset)
             }
             OPACITY => i32::from(character.opacity),
+            DIRECTION_FIXED => {
+                i32::from(self.compat.direction_above_fields && character.direction_fixed)
+            }
+            ABOVE_CHARACTERS => {
+                i32::from(self.compat.direction_above_fields && character.above_characters)
+            }
             // 21..=LAST have no editor name and read 0.
             21..=LAST => 0,
             _ if !(0..=LAST).contains(&field) => 0,
@@ -1044,17 +1087,96 @@ mod tests {
             }),
             ..map()
         };
-        let old = at(372, (false, false));
+        // Without the 1x1 hitbox the feet row is the one below the event's position: -1 + 1
+        // is the top row, so the head row read of older data shows the wrap.
+        let old = at(339, (false, false));
         assert!(!old.is_half_tile_passable(39, 29), "up on the top row");
-        assert!(!old.is_tile_passable(19, 14));
         assert!(
             !old.is_half_tile_passable(0, 29),
             "and right on the last column"
         );
         let new = at(373, (false, false));
         assert!(new.is_half_tile_passable(39, 29));
-        assert!(new.is_tile_passable(19, 14));
         assert!(new.is_half_tile_passable(0, 29));
+    }
+
+    /// A 20 x 15 open floor with one solid event at half tile `(10, 10)`, read by a runtime
+    /// `minor` (3.x) on data of `version`.
+    fn footprint_map(version: i32, minor: Option<u16>, full_hitbox: bool, x: i32) -> MapInfo {
+        let exe = minor.map(|minor| wolf_parsers::ExeVersion { major: 3, minor });
+        MapInfo {
+            events: vec![CharacterInfo {
+                solid: true,
+                full_hitbox,
+                ..event(5, x, 10, Some(0))
+            }],
+            compat: CompatProfile::from_adjusted_version(version, 0xC4).with_executable(exe),
+            grid: Arc::new(MapGrid {
+                size: (20, 15),
+                passable: vec![true; 300],
+                ..MapGrid::default()
+            }),
+            ..map()
+        }
+    }
+
+    /// The half tiles around `(10, 10)` that read as blocked, as `(x, y)`.
+    fn blocked_half_tiles(map: &MapInfo) -> Vec<(i32, i32)> {
+        (8..=13)
+            .flat_map(|y| (8..=13).map(move |x| (x, y)))
+            .filter(|&(x, y)| !map.is_half_tile_passable(x, y))
+            .collect()
+    }
+
+    #[test]
+    fn an_event_is_two_half_tiles_wide_in_a_passability_read() {
+        // Data 3.40 and later on a runtime from 3.553: the feet row, and the row above it
+        // with "1x1 Hitbox".
+        let new = |full| blocked_half_tiles(&footprint_map(369, None, full, 10));
+        assert_eq!(new(false), [(10, 11), (11, 11)]);
+        assert_eq!(new(true), [(10, 10), (11, 10), (10, 11), (11, 11)]);
+        // Older data or an older runtime: the head row without the hitbox.
+        for map in [
+            footprint_map(339, None, false, 10),
+            footprint_map(350, Some(552), false, 10),
+        ] {
+            assert_eq!(blocked_half_tiles(&map), [(10, 10), (11, 10)]);
+        }
+        assert_eq!(
+            blocked_half_tiles(&footprint_map(350, Some(553), false, 10)),
+            [(10, 11), (11, 11)]
+        );
+        // A v2 game keeps the exact half tile.
+        assert_eq!(
+            blocked_half_tiles(&footprint_map(224, None, false, 10)),
+            [(10, 10)]
+        );
+    }
+
+    #[test]
+    fn a_half_shifted_event_blocks_the_tile_to_its_right_in_a_whole_tile_read() {
+        // An event on whole tiles blocks its own tile alone under every rule.
+        for version in [224, 339, 373] {
+            let map = footprint_map(version, None, false, 10);
+            assert_eq!(
+                [(4, 5), (5, 5), (6, 5)].map(|(x, y)| map.is_tile_passable(x, y)),
+                [true, false, true],
+                "{version}"
+            );
+        }
+        // Half a tile left of it (x = 9): a 3.x read gives the tile to the right.
+        for (version, open) in [
+            (224, [false, true]),
+            (339, [true, false]),
+            (373, [true, false]),
+        ] {
+            let map = footprint_map(version, None, false, 9);
+            assert_eq!(
+                [(4, 5), (5, 5)].map(|(x, y)| map.is_tile_passable(x, y)),
+                open,
+                "{version}"
+            );
+        }
     }
 
     #[test]

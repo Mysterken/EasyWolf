@@ -254,6 +254,9 @@ impl EventRunner {
             opacity: self.hero.opacity,
             opacity_offset: self.hero.effects.opacity_offset(),
             sheet: party_sheet(self.world.party.leader(), self.character_settings),
+            full_hitbox: self.hero_full_hitbox,
+            direction_fixed: self.hero.has_option(page_options::FIXED_DIRECTION),
+            above_characters: self.hero.has_option(page_options::ABOVE_CHARACTERS),
         };
         refresh_route(&mut info.hero_route, self.hero.saved_route());
         info.followers.clear();
@@ -299,6 +302,9 @@ impl EventRunner {
                         opacity: actor.opacity,
                         opacity_offset: actor.effects.opacity_offset(),
                         sheet: party_sheet(party.sprite(k.saturating_add(1)), settings),
+                        full_hitbox: actor.has_option(page_options::HITBOX_1X1),
+                        direction_fixed: actor.has_option(page_options::FIXED_DIRECTION),
+                        above_characters: actor.has_option(page_options::ABOVE_CHARACTERS),
                     }
                 }),
         );

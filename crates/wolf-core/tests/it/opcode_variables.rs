@@ -2180,3 +2180,25 @@ fn command_124_reads_the_effect_option_from_3_739() {
     let (values, _) = read_info_on(map, &commands, 6);
     assert_eq!(values, [200, 200, 200, 19, 19, 19]);
 }
+
+#[test]
+fn command_124_reads_fixed_direction_and_above_characters_from_3_736() {
+    let mut map = info_map();
+    map.hero.direction_fixed = true;
+    map.events[0].above_characters = true;
+    let read = |i: i32, character, field| command(124, &[2_000_000 + i, 0x1000, character, field]);
+    let commands = [
+        read(0, -2, 31),
+        read(1, -2, 32),
+        read(2, -1, 31),
+        read(3, -1, 32),
+    ];
+    let (values, _) = read_info_on(map.clone(), &commands, 4);
+    assert_eq!(values, [1, 0, 0, 1]);
+    map.compat = map.compat.with_executable(Some(wolf_parsers::ExeVersion {
+        major: 3,
+        minor: 691,
+    }));
+    let (values, _) = read_info_on(map, &commands, 4);
+    assert_eq!(values, [0, 0, 0, 0]);
+}

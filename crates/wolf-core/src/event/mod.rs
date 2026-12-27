@@ -233,6 +233,9 @@ fn event_character_info(
             Some(p) if p.graphic_tile_id >= 0 => DrawnSheet::Chip,
             _ => DrawnSheet::None,
         },
+        full_hitbox: actor.has_option(page_options::HITBOX_1X1),
+        direction_fixed: actor.has_option(page_options::FIXED_DIRECTION),
+        above_characters: actor.has_option(page_options::ABOVE_CHARACTERS),
     }
 }
 

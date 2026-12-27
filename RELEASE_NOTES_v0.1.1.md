@@ -19,11 +19,17 @@ changes on every system.
   player: 115% of 100000 is 115000, not 114999.
 - **Variable Operation+** reads the right screen position of a shaking
   character, and the right columns, rows, picture number and opacity.
+- **Variable Operation+** answers "passable (tiles and events)" like the
+  original in 3.x games when an event stands or moves between tiles: an event is
+  one tile wide from its own position, and without "1x1 Hitbox" newer games
+  count only the half row at its feet.
 
 ## Games made with editor 3.740
 
 - The option "get the value without effect correction" works.
 - An event half a step off a map edge no longer blocks the opposite edge.
+- **Variable Operation+** reads whether a character has a fixed direction and
+  whether it is drawn above characters.
 
 ## A message when a new version is out
 
