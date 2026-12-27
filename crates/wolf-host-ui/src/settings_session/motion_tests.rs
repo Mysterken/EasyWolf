@@ -1,5 +1,6 @@
-//! What a moving settings modal draws: the drawer's slide and a scroll of its page. The timings
-//! at a phone's size are printed on demand:
+//! What a moving settings modal draws: the drawer's slide and a scroll of its page. These tests
+//! hold the clock ([`hold_clock`]): time passes by a frame's step each time a moving modal is
+//! composed, and not otherwise. The timings at a phone's size are printed on demand:
 //! `cargo test --release -p wolf-host-ui motion_bench -- --ignored --nocapture --test-threads=1`.
 
 #![allow(clippy::cast_possible_truncation)]
@@ -12,6 +13,7 @@ use wolf_host::overlay_layer::{LayerSlide, LayerUpload};
 use super::*;
 use crate::settings_overlay::SettingsTab;
 use crate::slint_overlay::ModalSpot;
+use crate::slint_platform::{advance_clock, hold_clock};
 use wolf_render::Color;
 
 /// The window sizes measured: a phone held sideways, and one unfolded.
@@ -71,7 +73,6 @@ fn frame(session: &mut SettingsSession) {
 fn slide_to_rest(session: &mut SettingsSession) -> Vec<u64> {
     let mut uploads = Vec::new();
     for _ in 0..200 {
-        std::thread::sleep(Duration::from_millis(16));
         let before = session.layer().revision();
         frame(session);
         uploads.push(bytes_since(session.layer(), before));
@@ -79,10 +80,13 @@ fn slide_to_rest(session: &mut SettingsSession) -> Vec<u64> {
             break;
         }
     }
+    assert!(!session.is_animating(), "the modal never came to rest");
     uploads
 }
 
+/// A drawer about to slide in, on a clock the test holds.
 fn drawer_on(tab: SettingsTab) -> SettingsSession {
+    hold_clock();
     let mut session = SettingsSession::new(PlayerSettings::default());
     session.set_presentation(SettingsPresentation::SideDrawer);
     session.open_tab(tab);
@@ -106,7 +110,7 @@ fn a_slide_draws_the_panel_once_and_moves_it() {
 
     session.close();
     frame(&mut session);
-    std::thread::sleep(Duration::from_millis(60));
+    advance_clock(Duration::from_millis(60));
     let before = session.layer().revision();
     frame(&mut session);
     let slide = session
@@ -139,10 +143,8 @@ fn a_scrolled_page_is_drawn_where_it_moved_and_nowhere_else() {
         }
         // A tab switched to, and a new size, are drawn as whole too.
         session.open_tab(SettingsTab::Audio);
-        for _ in 0..30 {
-            std::thread::sleep(Duration::from_millis(16));
-            frame(&mut session);
-        }
+        frame(&mut session);
+        slide_to_rest(&mut session);
         assert_drawn_as_whole(&session, "another tab");
         session.compose_with_host(PHONE.1, PHONE.0, &HudStats::default(), None);
         assert_drawn_as_whole(&session, "turned");
@@ -157,6 +159,7 @@ fn a_frame_drawn_in_parts_is_the_frame_drawn_whole() {
         SettingsPresentation::SideDrawer,
         SettingsPresentation::CenteredModal,
     ] {
+        hold_clock();
         let mut session = SettingsSession::new(PlayerSettings::default());
         session.set_presentation(presentation);
         session.open_tab(SettingsTab::Controls);
@@ -208,6 +211,23 @@ fn a_frame_drawn_in_parts_is_the_frame_drawn_whole() {
         slide_to_rest(&mut session);
         settle(&mut session, "opened again");
     }
+}
+
+/// A frame composed in the last instant of the slide, where the eased position rounds to just
+/// short of the end, leaves the drawer in place: not a hair away from it for good, its card still
+/// lifted off the backdrop.
+#[test]
+fn a_frame_just_short_of_the_end_of_the_slide_still_ends_in_place() {
+    // 179.3 ms into a slide of 180 ms. The frame before and the frame after each add their own
+    // step to what is advanced here.
+    let last = Duration::from_micros(179_300) - 2 * ANIMATION_STEP;
+    let mut session = drawer_on(SettingsTab::Controls);
+    frame(&mut session);
+    advance_clock(last);
+    frame(&mut session);
+    slide_to_rest(&mut session);
+    assert_eq!(session.layer().slide(), None);
+    assert_drawn_as_whole(&session, "open");
 }
 
 /// A card lifted off the backdrop and laid over it again, in place and at full strength, is the
@@ -284,6 +304,7 @@ fn step(session: &mut SettingsSession, (w, h): (u32, u32), label: &str) {
 #[test]
 #[ignore = "a benchmark"]
 fn motion_bench() {
+    hold_clock();
     for size in SIZES {
         let (w, h) = size;
         for tab in [SettingsTab::Controls, SettingsTab::Display] {
@@ -293,7 +314,6 @@ fn motion_bench() {
             session.open_tab(tab);
             step(&mut session, size, "open first");
             for i in 0..14 {
-                std::thread::sleep(Duration::from_millis(16));
                 step(&mut session, size, &format!("open step {i}"));
             }
             #[allow(clippy::cast_possible_wrap)]
@@ -302,12 +322,10 @@ fn motion_bench() {
             step(&mut session, size, "scroll first");
             for i in 0..6 {
                 session.scroll(x, y, 0.0, -37.0, w, h);
-                std::thread::sleep(Duration::from_millis(16));
                 step(&mut session, size, &format!("scroll {i}"));
             }
             session.close();
             for i in 0..12 {
-                std::thread::sleep(Duration::from_millis(16));
                 step(&mut session, size, &format!("close {i}"));
             }
         }
@@ -349,13 +367,13 @@ impl TargetPixel for Counted {
 #[test]
 #[ignore = "a benchmark"]
 fn motion_bench_pixels() {
+    hold_clock();
     let (w, h) = SIZES[0];
     for whole in [true, false] {
         let mut session = SettingsSession::new(PlayerSettings::default());
         session.set_presentation(SettingsPresentation::SideDrawer);
         session.open_tab(SettingsTab::Controls);
         for _ in 0..16 {
-            std::thread::sleep(Duration::from_millis(16));
             session.compose_with_host(w, h, &HudStats::default(), None);
         }
         #[allow(clippy::cast_possible_wrap)]
