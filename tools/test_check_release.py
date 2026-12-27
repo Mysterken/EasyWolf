@@ -52,6 +52,46 @@ class Files(unittest.TestCase):
         self.assertEqual(len(self.expected), len(set(self.expected)))
 
 
+class Version(unittest.TestCase):
+    def errors(self, tag, version="0.1.1"):
+        return check_release.version_errors(tag, dict.fromkeys(check_release.PROGRAM_CRATES, version))
+
+    def test_the_version_of_the_crates_is_accepted(self):
+        self.assertEqual(self.errors("v0.1.1"), [])
+
+    def test_another_version_fails_for_every_crate(self):
+        self.assertEqual(len(self.errors("v0.1.2")), len(check_release.PROGRAM_CRATES))
+
+    def test_one_crate_left_behind_fails(self):
+        versions = dict.fromkeys(check_release.PROGRAM_CRATES, "0.1.1") | {"wolf-web": "0.1.0"}
+        self.assertEqual(len(check_release.version_errors("v0.1.1", versions)), 1)
+
+    def test_a_pre_release_tag_takes_the_final_or_the_same_version(self):
+        self.assertEqual(self.errors("v0.1.1-rc1"), [])
+        self.assertEqual(self.errors("v0.1.1-rc1", "0.1.1-rc1"), [])
+        self.assertTrue(self.errors("v0.1.1-rc1", "0.1.1-rc2"))
+        self.assertTrue(self.errors("v0.1.1", "0.1.1-rc1"))
+
+    def test_a_malformed_tag_fails(self):
+        for tag in ("0.1.1", "v0.1", "v0.1.1rc1", "vnext"):
+            self.assertTrue(self.errors(tag), tag)
+
+    def test_a_crate_that_is_gone_fails(self):
+        self.assertEqual(len(check_release.version_errors("v0.1.1", {})), len(check_release.PROGRAM_CRATES))
+
+    def test_metadata_is_read_by_crate_name(self):
+        metadata = {"packages": [{"name": "wolf-host", "version": "1.2.3"}, {"name": "other", "version": "9.9.9"}]}
+        self.assertEqual(check_release.crate_versions(metadata), {"wolf-host": "1.2.3"})
+
+    def test_every_build_job_waits_for_the_version(self):
+        docker = (check_release.ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
+        for workflow in (RELEASE_YML, docker):
+            for name, text in jobs(workflow).items():
+                if name not in ("version", "release"):
+                    self.assertIn("needs: version\n", text, name)
+            self.assertIn('check_release.py version "$TAG"', jobs(workflow)["version"])
+
+
 class Workflow(unittest.TestCase):
     def test_every_windows_architecture_has_its_files_listed(self):
         arches = re.findall(r"- arch: (\w+)", jobs(RELEASE_YML)["windows"])

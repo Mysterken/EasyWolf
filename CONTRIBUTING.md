@@ -75,6 +75,11 @@ untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-c
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand
 (a full run is about 140 machine hours, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
+`.github/workflows/release.yml` builds a `v*` tag into a draft release. The tag must name the
+version of the program crates (`python3 tools/check_release.py version v0.1.1`; a pre-release tag
+such as `v0.1.1-rc1` is a candidate of 0.1.1), the files are those of
+`.github/release-files.txt`, and the APK is signed with the key of the `release` environment.
+To try the builds, run the workflow by hand on a branch: it publishes nothing.
 A machine keeps its own build limits in the git-ignored `.config/local.env` (see
 `docs/public/tutorials/building_from_source.md`).
 

@@ -15,6 +15,9 @@
 # are written from the Conventional Commit headers since the previous tag
 # (cliff.toml), under RELEASE_NOTES_<tag>.md when the repository has one.
 #
+# The tag must name the version built into the programs, or nothing is built
+# (tools/check_release.py, which also says what a pre-release tag may name).
+#
 # Run it by hand (Actions > release > Run workflow) on a branch to try the
 # builds without a tag: nothing is published. Run on a tag, it does what the
 # push of that tag does.
@@ -48,8 +51,24 @@ env:
   TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
 
 jobs:
+  version:
+    name: Release version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+      # A manual run on a branch has no tag to check; the job still passes, for the builds to start.
+      - name: The tag names the version of the programs
+        if: github.ref_type == 'tag'
+        run: python3 tools/check_release.py version "$TAG"
+
   linux:
     name: Linux x86_64
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -126,6 +145,7 @@ jobs:
 
   linux-arm64:
     name: Linux ARM64
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -181,6 +201,7 @@ jobs:
 
   windows:
     name: Windows ${{ matrix.arch }}
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -233,6 +254,7 @@ jobs:
 
   macos:
     name: macOS universal
+    needs: version
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -273,6 +295,7 @@ jobs:
 
   web:
     name: Web distribution
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -362,6 +385,7 @@ jobs:
 
   android:
     name: Android APK
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Holds the signing key: no other job can read it.
@@ -444,7 +468,7 @@ jobs:
   release:
     name: Draft release
     if: github.ref_type == 'tag'
-    needs: [linux, linux-arm64, windows, macos, web, android]
+    needs: [version, linux, linux-arm64, windows, macos, web, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

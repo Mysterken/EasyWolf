@@ -19,8 +19,26 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Release version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+      # A manual run on a branch has no tag to check; the job still passes, for the builds to start.
+      - name: The tag names the version of the programs
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 tools/check_release.py version "$TAG"
+
   build-and-push:
     name: Build and push the packager image
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
