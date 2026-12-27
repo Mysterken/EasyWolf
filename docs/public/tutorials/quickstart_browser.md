@@ -56,7 +56,7 @@ On phones and tablets, touch controls appear automatically and hide if you conne
 
 - **Touch tuning (`Settings → Touch`):** Configure **Tap-to-Walk Dash** (`Off`, `Double-Tap`, or `Auto Far`), **Menu Tap Probing** (tap items directly in custom menus), **Margin Tap to Advance** (tap black bars to advance dialog), and **Swipe Sensitivity** (`4 mm` to `16 mm`, default `8 mm`).
 
-- **Quick Actions strip:** When **Virtual Pad Layout** is set to **Off**, turn on **Settings → Touch → Quick Actions** to show an edge handle with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys the game uses.
+- **Quick Actions strip** (on by default): An edge handle with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys the game uses. It shows with or without the on-screen gamepad; to hide it, turn off **Settings → Touch → Quick Actions**.
 
 ## Step 4: Saves and Offline Play
 

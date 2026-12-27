@@ -64,7 +64,7 @@ Fine-tune touch gestures in **Settings → Touch**:
 
 - **Swipe Sensitivity** (`4 mm` to `16 mm`, default `8 mm`): Distance required for one menu step.
 
-- **Quick Actions:** When the on-screen gamepad is **Off**, turns on a compact edge strip with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys detected from the game.
+- **Quick Actions** (on by default): A compact edge strip with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys detected from the game. It shows with or without the on-screen gamepad. To hide it, turn off **Settings → Touch → Quick Actions**, or do the same in one game's **Game Settings**.
 
 ### On-Screen Gamepad and Live Touch Layout Editor
 

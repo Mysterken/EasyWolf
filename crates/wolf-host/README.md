@@ -23,7 +23,7 @@
 | [`warm_files`](src/warm_files.rs) | Read-ahead cache filled on worker threads when a map is entered | `WarmFiles`, `WARM_BYTES_MAX` |
 | [`gamepad`](src/gamepad.rs) | Physical gamepads in the W3C standard layout to game keys, shared by desktop and web | `standard_snapshot`, `either`, `settings_nav` |
 | [`custom_controls`](src/custom_controls/), [`game_controls`](src/game_controls.rs) | Per-game keyboard/gamepad remapping, Hold/Toggle latching, touch layout editor state, and `controls.toml` persistence | `CustomControlsProfile`, `ControlTarget`, `TouchControlSpec`, `GamepadBinding`, `ButtonLatch` |
-| [`pack_config`](src/pack_config.rs) | Commercial distribution manifest (`easywolf.toml`), presets, locked settings, Quick Bar, and embedded trailer parsing | `PackConfig`, `PackPreset`, `UiOverrides`, `DesktopWindowConfig` |
+| [`pack_config`](src/pack_config.rs) | Commercial distribution manifest (`easywolf.toml`), presets, locked settings, Quick Actions, and embedded trailer parsing | `PackConfig`, `PackPreset`, `UiOverrides`, `DesktopWindowConfig` |
 | [`perf_hint`](src/perf_hint.rs) | Frame work reports to the OS scheduler (Android ADPF) | `PerformanceHint`, `NoHint`, `frame_work` |
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig`, `ArchiveNames` (the archive names name-only checks ask about) |
 | [`container_keys`](src/container_keys.rs) | Where a container was found: its game's executables and the files beside it | `ContainerContext`, `ContainerSiblings`, `GameExecutables` |

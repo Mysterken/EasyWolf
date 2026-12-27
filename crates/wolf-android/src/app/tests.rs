@@ -6766,6 +6766,15 @@ fn with_quick_strip() -> MobileApp {
 }
 
 #[test]
+fn the_quick_actions_strip_is_on_by_default_beside_the_on_screen_gamepad() {
+    let app = rendered();
+    let settings = app.session.settings();
+    assert_eq!(settings.pad_layout, wolf_host::PadLayout::Classic);
+    assert!(settings.quick_bar);
+    assert!(app.session.quick_bar_shown());
+}
+
+#[test]
 fn a_tap_on_the_quick_handle_opens_the_strip_and_never_reaches_the_game() {
     let mut app = rendered();
     assert!(app.session.quick_bar_shown(), "a game shows the pill");

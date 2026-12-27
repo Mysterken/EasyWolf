@@ -201,7 +201,7 @@
     const presetDesc = {
       commercial: 'Hides developer tools and update checks for commercial distribution.',
       minimal: 'Switches Settings to a compact single-page layout.',
-      kiosk: 'Disables Settings, Quick Bar, and Developer HUD for locked kiosk setups.'
+      kiosk: 'Disables Settings, Quick Actions, and Developer HUD for locked kiosk setups.'
     };
     const compressDesc = {
       lossless: 'Recompresses PNG files smaller without changing any pixel.',
@@ -2272,7 +2272,7 @@
       'wolf-host-ui': {
         name: 'wolf-host-ui',
         cat: 'tooling',
-        desc: 'Bridges wolf-ui Slint components onto wolf-host OverlayLayer (settings modal, DevHUD, launcher, Quick Bar, Touch Editor)',
+        desc: 'Bridges wolf-ui Slint components onto wolf-host OverlayLayer (settings modal, DevHUD, launcher, Quick Actions, Touch Editor)',
         entry: 'SlintLauncher, SlintOverlay, SlintTouchEditor, HudCopy',
         bounds: 'Owns all Slint integration; headless wolf-tools and wolf-host stay completely free of slint.',
         inv: 'Zero window/GPU context ownership; dirty-rect software overlay rendering.',

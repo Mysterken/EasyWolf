@@ -6,7 +6,7 @@ When shipping a WOLF RPG game on Steam, itch.io, Google Play, or the web, you ca
 
 ### Option A: Console Shelf (GUI)
 1. Open your game's action menu and choose **Export / Package...** (or drop your game folder onto EasyWolf and choose **Package for Platforms...**).
-2. Expand the **Distribution Profile** section to pick a preset (`Full`, `Commercial`, `Minimal`, `Kiosk`), toggle the Settings Menu / Quick Bar / Developer HUD, configure Desktop startup window behavior, and choose your Control Mode / WASD / On-Screen Buttons.
+2. Expand the **Distribution Profile** section to pick a preset (`Full`, `Commercial`, `Minimal`, `Kiosk`), toggle the Settings Menu / Quick Actions / Developer HUD, configure Desktop startup window behavior, and choose your Control Mode / WASD / On-Screen Buttons.
 3. Click **Save `easywolf.toml`** to write the manifest into your game folder so you can version-control it and reuse it across future exports.
 
 ### Option B: `easywolf.toml` + CLI (`wolf-desktop --pack`)
@@ -31,7 +31,7 @@ wolf-desktop --pack path/to/MyGame --targets windows,android --config ./release.
 
 ## Built-in Presets
 
-| Preset | Settings Menu | Quick Bar | Dev HUD (`F3`) | Locked Off by Default | Best For |
+| Preset | Settings Menu | Quick Actions | Dev HUD (`F3`) | Locked Off by Default | Best For |
 | :--- | :---: | :---: | :---: | :--- | :--- |
 | **`full`** *(unpackaged default)* | On | On | On | *(none)* | Personal play, testing, launcher shelf |
 | **`commercial`** *(manifest default)* | On | Desktop: Off<br>Mobile/Web: On | Off | `developer_options`, `no_clip`, `show_collision`, `show_event_ids`, `hud_mode = "off"`, `auto_check_updates = false` | Steam, itch.io, Google Play releases |
@@ -129,7 +129,8 @@ wasd_movement = true
 # "auto" | "two" (Z/X) | "three" (Z/X/C) | "four" (Z/X/C/Y) | "classic" (Z/X/C/Shift)
 pad_buttons = "three"
 
-# Explicit Quick Bar key strip (replaces auto-scanned keys; [] hides extra keys):
+# Explicit Quick Actions key strip (replaces auto-scanned keys; [] hides extra keys).
+# `quick_bar` is the key for Quick Actions.
 # Values: "ctrl", "sub", "P1".."P15", or key names ("Q", "M", "Tab", "LShift", "1"..)
 quick_bar_keys = ["ctrl", "sub", "M"]
 quick_bar_fast_forward = false

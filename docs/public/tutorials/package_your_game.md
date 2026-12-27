@@ -107,7 +107,7 @@ wolf-desktop --pack path/to/MyGame
 | `--arch x86_64\|x86\|arm64` | CPU architecture for Windows and Linux builds (default `x86_64`; `x86` is Windows only). macOS, Android, and Web builds are universal. |
 | `--android-key PEM` | Sign the APK with this PEM key instead of the automatic creator key. |
 | `--config PATH` | Use a specific `easywolf.toml` manifest (otherwise `easywolf.toml` inside the game folder is auto-detected). |
-| `--preset full\|commercial\|minimal\|kiosk` | Apply a built-in distribution preset (`commercial` hides dev tools and update checks; `minimal` collapses Settings; `kiosk` disables Settings, Quick Bar, and Dev HUD). |
+| `--preset full\|commercial\|minimal\|kiosk` | Apply a built-in distribution preset (`commercial` hides dev tools and update checks; `minimal` collapses Settings; `kiosk` disables Settings, Quick Actions, and Dev HUD). |
 
 For all CLI options, see the [CLI Reference](../reference/cli_tools.md). For customizing branding, presets, keybindings, and virtual controls, see [Commercial Configuration (`easywolf.toml`)](../guides/packaging_commercial_config.md). For compression trade-offs, see [Packaging & Compression](../guides/packaging_and_compression.md#automated-release-compression-profiles---compress).
 
