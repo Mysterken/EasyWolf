@@ -82,22 +82,101 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(command[command.index("--out-dir") + 1], str(game / "dist" / "linux"))
             self.assertEqual(command[command.index("--game") + 1], str(game))
 
-    def test_android_runs_the_apk_packager_on_the_data_folder_with_an_optional_soundfont(self):
-        with GameFolder() as game:
-            plan = dp.plan("android", game, game / "dist")
-            (command,) = plan.commands
-            self.assertTrue(pathlib.PurePath(command[1]).as_posix().endswith("tools/package_apk.py"))
-            self.assertEqual(command[command.index("--data") + 1], str(game / "Data"))
-            self.assertNotIn("--soundfont", command)
-            with_font = dp.plan("android", game, game / "dist", Path("/fonts/a.sf2"))
-            self.assertIn(str(Path("/fonts/a.sf2")), with_font.commands[0])
-
     def test_windows_and_macos_are_refused_with_the_reason(self):
         with GameFolder() as game:
             for target in ("windows", "macos"):
                 with self.subTest(target=target):
                     with self.assertRaisesRegex(dp.PackError, target):
                         dp.plan(target, game, game / "dist")
+
+
+def option(command, name):
+    return command[command.index(name) + 1]
+
+
+class AndroidPlanTest(unittest.TestCase):
+    def plan(self, game, **given):
+        given.setdefault("env", {})
+        return dp.plan("android", game, game / "dist", **given)
+
+    def test_the_released_app_of_the_images_own_version_is_repacked(self):
+        with GameFolder() as game:
+            plan = self.plan(game)
+            (command,) = plan.commands
+            self.assertEqual(command[:3], ("wolf-desktop", "--pack", str(game)))
+            self.assertEqual(option(command, "--targets"), "android")
+            self.assertEqual(option(command, "--release-tag"), f"v{dp.image_version()}")
+            self.assertNotIn("--soundfont", command)
+            self.assertFalse([note for note in plan.notes if "release" in note])
+
+    def test_another_release_is_said(self):
+        with GameFolder() as game:
+            for given in ({"release_tag": "v0.0.1"}, {"env": {"EASYWOLF_RELEASE_TAG": "v0.0.1"}}):
+                with self.subTest(given=given):
+                    plan = self.plan(game, **given)
+                    self.assertEqual(option(plan.commands[0], "--release-tag"), "v0.0.1")
+                    self.assertTrue(any("v0.0.1, not" in note for note in plan.notes), plan.notes)
+
+    def test_a_template_folder_downloads_nothing_and_is_said_to_be_unchecked(self):
+        with GameFolder() as game:
+            plan = self.plan(game, template_dir=Path("/templates"))
+            self.assertEqual(option(plan.commands[0], "--template-dir"), str(Path("/templates")))
+            self.assertNotIn("--release-tag", plan.commands[0])
+            self.assertTrue(any("not checked" in note for note in plan.notes), plan.notes)
+
+    def test_the_apk_is_named_after_the_mounted_folder(self):
+        with GameFolder() as game:
+            plan = self.plan(game)
+            self.assertEqual(plan.collect[1], game / "dist" / "android" / f"{game.name}.apk")
+
+    def test_without_a_key_one_is_kept_in_the_games_folder(self):
+        with GameFolder() as game:
+            plan = self.plan(game)
+            self.assertEqual(plan.env, {"XDG_DATA_HOME": str(game / "signing-key")})
+            self.assertEqual(plan.key_dir, game / "signing-key")
+            self.assertNotIn("--android-key", plan.commands[0])
+
+    def test_a_given_key_and_soundfont_are_passed_on(self):
+        with GameFolder() as game:
+            for given in ({"android_key": Path("/k.pem")},
+                          {"env": {"EASYWOLF_ANDROID_KEY": "/k.pem"}}):
+                with self.subTest(given=given):
+                    plan = self.plan(game, soundfont=Path("/a.sf2"), **given)
+                    self.assertEqual(option(plan.commands[0], "--android-key"), str(Path("/k.pem")))
+                    self.assertEqual(option(plan.commands[0], "--soundfont"), str(Path("/a.sf2")))
+                    self.assertEqual((plan.env, plan.key_dir), ({}, None))
+
+    def test_a_java_keystore_variable_is_refused_not_ignored(self):
+        with GameFolder() as game:
+            with self.assertRaisesRegex(dp.PackError, "--android-key"):
+                self.plan(game, env={"CARGO_APK_RELEASE_KEYSTORE": "/my.keystore"})
+
+    def test_a_mounted_data_folder_gets_a_game_folder_and_never_holds_the_key(self):
+        with GameFolder("is-data") as game:
+            with self.assertRaisesRegex(dp.PackError, "signing key"):
+                self.plan(game)
+            plan = self.plan(game, android_key=Path("/k.pem"))
+            link, folder = plan.link
+            self.assertEqual((link.name, link.parent.name), ("Data", game.name))
+            self.assertEqual(folder, game.resolve())
+            self.assertEqual(plan.commands[0][2], str(link.parent))
+
+    def test_a_wolf_archive_folder_is_packed_as_it_is(self):
+        with GameFolder("wolf") as game:
+            plan = self.plan(game)
+            self.assertIsNone(plan.link)
+            self.assertEqual(plan.commands[0][2], str(game))
+
+
+class CollectTest(unittest.TestCase):
+    def test_the_one_apk_takes_the_expected_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / ".building"
+            work.mkdir()
+            (work / "A Title.apk").write_bytes(b"apk")
+            dp.collect(work, Path(tmp) / "game.apk")
+            self.assertEqual((Path(tmp) / "game.apk").read_bytes(), b"apk")
+            self.assertFalse(work.exists())
 
 
 class CommandLineTest(unittest.TestCase):

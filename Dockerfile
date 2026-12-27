@@ -1,21 +1,29 @@
 # EasyWolf container images, from one multi-stage file.
 #
 # The default (last) stage is the PACKAGER: it packages a game for the web, Linux or Android
-# without Rust, Python or any SDK on the host. It is published as ghcr.io/mysterken/easywolf/easywolf-pack.
+# without Rust or Python on the host. It is published as ghcr.io/mysterken/easywolf/easywolf-pack.
 #
 #   docker run --rm -v "$(pwd)":/game ghcr.io/mysterken/easywolf/easywolf-pack --target web --output dist/
 #   docker run --rm -v "$(pwd)":/game ghcr.io/mysterken/easywolf/easywolf-pack --target linux
-#   docker run --rm -v "$(pwd)":/game ghcr.io/mysterken/easywolf/easywolf-pack --target android
+#   docker run --rm -v "$(pwd)":/game -v easywolf-cache:/cache \
+#       ghcr.io/mysterken/easywolf/easywolf-pack --target android
 #
 # /game is the folder that holds the game's Data/ (or Data.wolf); --output is relative to it. The
-# entry point is tools/docker_pack.py, which runs tools/package_desktop.py, tools/package_apk.py
-# or crates/wolf-web/build.sh. Windows and macOS packages are not made here (see its docstring).
-# The first run compiles the engine inside the container, so it takes a while.
+# entry point is tools/docker_pack.py, which runs tools/package_desktop.py,
+# crates/wolf-web/build.sh or `wolf-desktop --pack`. Windows and macOS packages are not made here
+# (see its docstring).
+# web and linux compile the engine inside the container (the Rust libraries come from crates.io),
+# so the first run takes a while. android compiles nothing: it downloads easywolf-android.apk of
+# the EasyWolf release of the image's version, once per /cache.
+#
+# The published image holds no Android SDK or NDK. tools/check_image.py checks that the stages it
+# is built from never reach the ones that do, and looks through the layers of the built image.
 #
 #   docker build -t easywolf-pack .
 #
 # The `dev` stage is the hermetic build and test environment (the desktop, wasm32 and Android
-# toolchains, `just` and `cargo-apk`), so the quality gates run the same on any host:
+# toolchains, `just` and `cargo-apk`), so the quality gates run the same on any host. It holds
+# Google's Android SDK and NDK under their licences: build it for yourself, do not publish it.
 #
 #   docker build --target dev -t easywolf-dev .
 #   docker run --rm easywolf-dev                      # just check (the image holds a copy of the tree)
@@ -42,7 +50,6 @@ RUN apt-get update \
         libfontconfig1-dev \
         libudev-dev \
         libxkbcommon-x11-dev \
-        openjdk-21-jdk \
         pkg-config \
         python3 \
         unzip \
@@ -78,9 +85,18 @@ RUN cargo install --locked --root /opt/tools just --version "${JUST_VERSION}" \
     && cargo install --locked --root /opt/tools cargo-apk --version "${CARGO_APK_VERSION}"
 
 # ---------------------------------------------------------------------------
+# jdk: what the Android builds of `android` and `dev` need on top of `base`
+# ---------------------------------------------------------------------------
+FROM base AS jdk
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-21-jdk \
+    && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
 # android: the SDK platform, build tools and NDK cargo-apk builds against
 # ---------------------------------------------------------------------------
-FROM base AS android
+FROM jdk AS android
 
 ARG CMDLINE_TOOLS_BUILD=11076708
 ARG ANDROID_PLATFORM=android-34
@@ -106,7 +122,7 @@ RUN yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /de
 # ---------------------------------------------------------------------------
 # dev: the toolchain, the tools, the SDK and the source tree
 # ---------------------------------------------------------------------------
-FROM base AS dev
+FROM jdk AS dev
 
 ARG ANDROID_NDK_VERSION=26.3.11579264
 
@@ -147,11 +163,32 @@ RUN version=$(grep -A1 '^name = "wasm-bindgen"$' /tmp/Cargo.lock | sed -n 's/^ve
     && install -D "$wb/wasm-bindgen" /opt/bindgen/bin/wasm-bindgen
 
 # ---------------------------------------------------------------------------
-# pack (default): the packager. The dev stage plus wasm-bindgen and the entry point.
+# desktop: wolf-desktop of this tree, which puts a game into the released Android app
 # ---------------------------------------------------------------------------
-FROM dev AS pack
+FROM base AS desktop
+
+WORKDIR /workspace
+COPY . .
+RUN cargo build --release --locked -p wolf-desktop \
+    && install -D target/release/wolf-desktop /opt/desktop/wolf-desktop
+
+# ---------------------------------------------------------------------------
+# pack (default): the packager. The source tree, the Rust toolchain, wasm-bindgen, wolf-desktop
+# and the entry point. Nothing here may come from `jdk`, `android` or `dev`.
+# ---------------------------------------------------------------------------
+FROM base AS pack
 
 COPY --from=bindgen /opt/bindgen/bin/wasm-bindgen /usr/local/cargo/bin/
+COPY --from=desktop /opt/desktop/wolf-desktop /usr/local/bin/
+
+# Where the downloaded Android app is kept; mount a volume here to keep it.
+ENV XDG_CACHE_HOME=/cache
+
+# A tree mounted from the host belongs to another user.
+RUN git config --system --add safe.directory '*'
+
+WORKDIR /workspace
+COPY . .
 
 # The game is mounted at /game.
 ENTRYPOINT ["python3", "/workspace/tools/docker_pack.py"]

@@ -271,21 +271,38 @@ python3 tools/package_apk.py --blank --storage --out-dir dist/
 
 ### Headless Docker Packaging
 
-To build from source in CI/CD without installing Rust or the Android NDK locally, use the Docker packager image (built from the repository's `Dockerfile` by `.github/workflows/docker.yml`). It compiles the engine inside the container on its first run, so for most uses `wolf-desktop --pack` is faster:
+The packager image packages a game for the web, Linux or Android with only Docker on the machine. It is built from the repository's `Dockerfile` by `.github/workflows/docker.yml`. Run it from the game's folder:
 
 ```bash
-docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack:latest \
-    --target web \
-    --output dist/
+docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack:latest --target web --output dist/
+docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack:latest --target linux
+docker run --rm -v "$(pwd):/game" -v easywolf-cache:/cache \
+    ghcr.io/mysterken/easywolf/easywolf-pack:latest --target android
 ```
+
+**What is downloaded.** The image contains no Android SDK or NDK.
+
+- `web` and `linux` compile the engine inside the container, so each run downloads the Rust libraries from [crates.io](https://crates.io) and takes several minutes. They need the network.
+- `android` compiles nothing. It puts the game into `easywolf-android.apk` of the EasyWolf release of the image's own version, downloaded from this project's GitHub releases on the first Android package and checked against the release's `SHA256SUMS.txt`. The `/cache` volume keeps it, and later packages of the same version need no network.
+
+**Android signing.** Without `--android-key`, the first package makes a key and keeps it in `signing-key/` in the game's folder. Android installs an update only when the same key signs it, so back that folder up, and do not share it with the game. `--android-key` takes your own ECDSA P-256 key in PEM form. RSA keys and Java keystores are refused.
+
+**Other options.**
+
+- `--release-tag v0.1.0` takes the Android app from another release, and the packager says that it is not its own version.
+- `--template-dir DIR` reads `easywolf-android.apk` from a folder instead of downloading it.
+- `--soundfont FILE.sf2` gives a SoundFont to a game whose folder holds none.
+- A game's `easywolf.toml` is applied to the APK, as by `wolf-desktop --pack`.
+
+Paths are relative to the game's folder. The APK is `dist/android/game.apk`.
+
+The image of 0.1.0 worked differently for Android: it built the app from source. A command that passed `CARGO_APK_RELEASE_KEYSTORE` now stops with a message.
 
 Images of releases after 0.1.0 can be checked the same way as the release files:
 
 ```bash
 gh attestation verify oci://ghcr.io/mysterken/easywolf/easywolf-pack:latest --repo Mysterken/EasyWolf
 ```
-
-The packager accepts `--target web`, `--target linux`, and `--target android`.
 
 ### Web Streaming Packages (`tools/zip_game.py`)
 

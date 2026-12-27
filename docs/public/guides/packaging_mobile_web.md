@@ -61,9 +61,6 @@ python3 tools/package_apk.py --blank --storage --out-dir dist/android
 # Range-optimized web ZIP archive
 python3 tools/zip_game.py path/to/MyGame/Data dist/web/game.zip
 
-# Headless packaging in Docker (zero host dependencies)
-python3 tools/docker_pack.py --target web --game path/to/MyGame
-python3 tools/docker_pack.py --target android --game path/to/MyGame
 ```
 
 ## Distribution Architecture by Target
@@ -150,16 +147,14 @@ python3 tools/range_server.py --directory dist/web --port 8080</code></pre>
     </ul>
   </div>
   <div class="tab-content" data-tab="docker">
-    <p><strong>Headless Docker Packaging (<code>tools/docker_pack.py</code>):</strong> builds from source inside a container, compiling the engine on its first run. For most uses, <code>wolf-desktop --pack</code> (no Docker at all) is faster.</p>
-    <pre><code class="language-bash"># Package Web PWA inside isolated container
-python3 tools/docker_pack.py --target web --game path/to/MyGame
-# Package Android APK inside container (Android SDK/NDK included in image)
-python3 tools/docker_pack.py --target android --game path/to/MyGame
-# Package standalone Linux desktop folder
-python3 tools/docker_pack.py --target linux --game path/to/MyGame</code></pre>
+    <p><strong>Headless Docker Packaging:</strong> the packager image needs only Docker. <code>web</code> and <code>linux</code> compile the engine inside the container and need the network for that. <code>android</code> compiles nothing: it puts the game into the Android app of the EasyWolf release of the image's version, downloaded from GitHub on the first package. The <a href="packaging_and_compression.html#headless-docker-packaging">full options</a> cover signing and the cache.</p>
+    <pre><code class="language-bash"># Run from the game's folder
+docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack --target web
+docker run --rm -v "$(pwd):/game" -v easywolf-cache:/cache ghcr.io/mysterken/easywolf/easywolf-pack --target android
+docker run --rm -v "$(pwd):/game" ghcr.io/mysterken/easywolf/easywolf-pack --target linux</code></pre>
     <p><strong>Container Highlights:</strong></p>
     <ul>
-      <li><strong>Only Docker on the Host:</strong> Does not require local installations of Rust, wasm-bindgen, Java JDK, Android SDK, or NDK toolchains.</li>
+      <li><strong>Only Docker on the Host:</strong> Does not require local installations of Rust, wasm-bindgen or a Java JDK. The image contains no Android SDK or NDK.</li>
       <li><strong>Clean Host Permissions:</strong> Artifacts written to <code>dist/</code> are automatically chowned back to the host user rather than left with root permissions.</li>
       <li><strong>CI/CD Integration:</strong> Ideal for automated GitHub Actions workflows, GitLab CI, or headless deployment servers.</li>
     </ul>

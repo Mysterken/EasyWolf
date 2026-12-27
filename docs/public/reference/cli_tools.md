@@ -273,6 +273,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--config PATH` | `EASYWOLF_PACK_CONFIG` | Path to an `easywolf.toml` manifest | Auto-discovers `<game>/easywolf.toml` if present | With `--pack`: commercial distribution manifest configuring presets, locked/default settings, opt-in visible Settings rows, Quick Bar, Dev HUD, `[platform.desktop.window]` startup options, and `[controls]` (control mode, WASD movement, key remaps, semantic labels, on-screen `pad_buttons`, and `quick_bar_keys`). Bundled into Desktop, macOS, Android (`assets/easywolf.toml`), and Web (`game.zip`). |
 | `--preset PRESET` | `EASYWOLF_PACK_PRESET` | `full`, `commercial`, `minimal`, `kiosk` | Manifest's `preset`, or unpackaged `full` | With `--pack`: selects or overrides the distribution preset for the bundled `easywolf.toml`. |
 | `--embed-config` | `EASYWOLF_PACK_EMBED_CONFIG` | Flag (`1`/`true` in env) | `false` | With `--pack`: embeds `easywolf.toml` inside the Windows PE `RCDATA` resource or Linux ELF footer trailer (CRC32-verified) instead of writing a loose file; takes precedence over loose `easywolf.toml` at runtime. macOS always keeps `Contents/Resources/easywolf.toml` for codesign compatibility. |
+| `--soundfont SF2` | `EASYWOLF_PACK_SOUNDFONT` | Path to `.sf2` | None | With `--pack`: a SoundFont for the MIDI music of a game whose folder holds none. |
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |
@@ -402,7 +403,7 @@ python3 tools/range_server.py [OPTIONS]
 
 ## `tools/docker_pack.py`
 
-Containerized packaging wrapper executed inside Docker to build cross-platform game bundles without local toolchain dependencies.
+The entry point of the [packager image](../guides/packaging_and_compression.md#headless-docker-packaging). `web` and `linux` compile the engine; `android` runs `wolf-desktop --pack` on the released app, with no Android SDK.
 
 ### Usage
 ```bash
@@ -415,7 +416,10 @@ python3 tools/docker_pack.py --target <TARGET> [OPTIONS]
 | `--target <TARGET>` | Choice | *Required* | Target format: `web`, `linux`, or `android`. *(Note: `windows` and `macos` are rejected with guidance to use `package_desktop.py` on their native toolchains).* |
 | `--game <DIR>` | Path | `/game` | Game root directory mounted inside the container. |
 | `--output <DIR>` | Path | `dist/` | Destination folder relative to the game root. |
-| `--soundfont <PATH>` | Path | None | Path to a `.sf2` SoundFont to bundle (for `android` target). |
+| `--soundfont <PATH>` | Path | None | `android`: a `.sf2` for a game whose folder holds none. |
+| `--android-key <PEM>` | Path | A key kept in `signing-key/` in the game's folder | `android`: the ECDSA P-256 PEM key the APK is signed with. |
+| `--release-tag <TAG>` | Tag | `v` and the packager's version | `android`: the release the app is downloaded from; another version than the packager's is said. |
+| `--template-dir <DIR>` | Path | None | `android`: a folder holding `easywolf-android.apk`, instead of downloading. |
 
 ## `tools/build_docs.py`
 

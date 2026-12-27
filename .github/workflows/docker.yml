@@ -5,8 +5,11 @@
 #
 #   ghcr.io/<owner>/<repository>/easywolf-pack
 #
-# on every `v*` tag, and on demand from the Actions tab. The image tags come from the git ref: the
-# version (`v1.2.3`, `1.2`, `1`) of a tag, and `latest` for the newest tag. The release binaries
+# when a `v*` tag is pushed. The image tags come from the git ref: the version (`v1.2.3`, `1.2`,
+# `1`) of a tag, and `latest` for the newest tag. Before anything is pushed, every layer of the
+# built image is searched for files of the Android SDK and NDK (tools/check_image.py).
+# Run from the Actions tab, it is a trial: it builds and checks the image, packages the small
+# test project for the web, Linux and Android with it, and pushes nothing. The release binaries
 # are built by release.yml; this workflow only ships the container.
 name: docker
 
@@ -29,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust (rust-toolchain.toml)
         run: rustup toolchain install
-      # A manual run on a branch has no tag to check; the job still passes, for the builds to start.
+      # A manual run on a branch has no tag to check; the job still passes, for the trial to start.
       - name: The tag names the version of the programs
         if: github.ref_type == 'tag'
         env:
@@ -39,6 +42,7 @@ jobs:
   build-and-push:
     name: Build and push the packager image
     needs: version
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -74,6 +78,18 @@ jobs:
       # No `target`: the default (last) stage of the Dockerfile is the packager.
       # No `cache-from`/`cache-to`: a cache that a tag's run writes is read by no later tag, and
       # the layers are gigabytes of the repository's 10 GB, which the Rust build caches need.
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          load: true
+          tags: easywolf-pack:check
+      - name: No layer holds the Android SDK or NDK
+        run: |
+          docker save easywolf-pack:check -o "$RUNNER_TEMP/image.tar"
+          python3 tools/check_image.py --archive "$RUNNER_TEMP/image.tar"
+          rm "$RUNNER_TEMP/image.tar"
+      # The same builder, so these are the layers that were just looked through.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         id: push
         with:
@@ -81,9 +97,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-      # Tag builds only: `gh attestation verify oci://<image>:<version> --repo <owner>/<repository>`.
+      # `gh attestation verify oci://<image>:<version> --repo <owner>/<repository>`.
       - name: Attest where the image was built
-        if: github.ref_type == 'tag'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
@@ -91,3 +106,58 @@ jobs:
           push-to-registry: true
           # Storage records exist for organisations only.
           create-storage-record: false
+
+  trial:
+    name: Trial of the packager image (nothing is pushed)
+    needs: version
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          load: true
+          tags: easywolf-pack:check
+      - name: No layer holds the Android SDK or NDK
+        run: |
+          docker image ls easywolf-pack:check
+          docker save easywolf-pack:check -o "$RUNNER_TEMP/image.tar"
+          python3 tools/check_image.py --archive "$RUNNER_TEMP/image.tar"
+          rm "$RUNNER_TEMP/image.tar"
+      - name: Package the test project for the web and Linux
+        run: |
+          cp -r crates/wolf-parsers/tests/fixtures/blank_project "$RUNNER_TEMP/game"
+          for target in web linux; do
+            docker run --rm -v "$RUNNER_TEMP/game":/game easywolf-pack:check --target "$target"
+          done
+          test -s "$RUNNER_TEMP/game/dist/web/index.html"
+          test -s "$RUNNER_TEMP/game/dist/web/pkg/wolf_web_bg.wasm"
+          find "$RUNNER_TEMP/game/dist/linux" -type f -name Game -perm -u+x | grep .
+      # The release of this tree's version may not exist yet, so the trial takes the latest
+      # published one and the packager says so.
+      - name: Package the test project for Android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          run() { docker run --rm -v "$RUNNER_TEMP/game":/game -v easywolf-cache:/cache "$@"; }
+          run easywolf-pack:check --target android --release-tag "$tag"
+          key="$RUNNER_TEMP/game/signing-key/easywolf/creator-signing.pem"
+          cp "$key" "$RUNNER_TEMP/first.pem"
+          # Again without a network: the app is in the cache and the key in the game's folder.
+          run --network none easywolf-pack:check --target android --release-tag "$tag"
+          cmp "$key" "$RUNNER_TEMP/first.pem"
+          # Read the APK with the runner's own SDK.
+          apk="$RUNNER_TEMP/game/dist/android/game.apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/zipalign" -c 4 "$apk"
+          "$tools/aapt" dump badging "$apk" | tee "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='com.easywolf.game.game_" "$RUNNER_TEMP/badging.txt"
+          if grep MANAGE_EXTERNAL_STORAGE "$RUNNER_TEMP/badging.txt"; then exit 1; fi
+          unzip -l "$apk" | grep assets/Data/BasicData/Game.dat

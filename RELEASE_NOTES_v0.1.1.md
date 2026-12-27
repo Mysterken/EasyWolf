@@ -50,6 +50,15 @@ changes on every system.
   keys, `F2` edits its details and `Delete` removes it, after asking.
 - The export sheet calls the side button **Quick Actions**, as Settings does.
 
+## Docker packager
+
+- The image no longer contains Google's Android tools, and is much smaller.
+- `--target android` puts your game into the Android app of this release,
+  downloaded from GitHub on the first package. Keep it with `-v easywolf-cache:/cache`.
+- It signs with `--android-key` (a P-256 PEM key), or with a key it makes and
+  keeps in `signing-key/` in your game's folder. Back that folder up and do not
+  share it. A Java keystore is no longer read.
+
 ## Download
 
 The files are the same as in 0.1.0; see

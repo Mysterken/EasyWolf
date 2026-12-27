@@ -100,8 +100,8 @@ For public documentation changes, run `just lint-docs` and `python3 tools/build_
 
 ### Packaging with Docker
 
-The `Dockerfile` has two stages. The default packages a game without Rust,
-Python or an SDK on the host:
+The default stage of the `Dockerfile` is the published packager, which
+packages a game without Rust or Python on the host:
 
 ```sh
 docker build -t easywolf-pack .
@@ -110,7 +110,9 @@ docker run --rm -v "$(pwd)":/game easywolf-pack --target web --output dist/
 
 `--target` is `web`, `linux` or `android`; `--output` is relative to the
 mounted game folder. `docker build --target dev .` makes the build and test
-environment instead.
+environment instead. That one holds the Android SDK and NDK: keep it local.
+The published stage must not be built from it, which `tools/check_image.py`
+checks.
 
 ### File formats
 
