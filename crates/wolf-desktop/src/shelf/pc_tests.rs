@@ -532,7 +532,7 @@ fn every_button_the_desktop_shows_does_something() {
     let sheet: Did = |shelf, _, _| shelf.screen.has_dialog();
     let settings: Did = |shelf, _, _| shelf.settings_are_open();
     let starred: Did = |shelf, _, _| shelf.games[0].is_favorite;
-    let table: [(At, S, Did); 14] = [
+    let table: [(At, S, Did); 18] = [
         (At::Window, S::Settings, settings),
         (At::Window, S::Add, sheet),
         (At::Window, S::SelectionPlay, chosen),
@@ -547,6 +547,10 @@ fn every_button_the_desktop_shows_does_something() {
         (At::Menu, S::MenuSettings, settings),
         (At::Menu, S::MenuEdit, sheet),
         (At::Menu, S::MenuExport, sheet),
+        (At::Sheet, S::SavesRow, sheet),
+        (At::Sheet, S::PatchesRow, sheet),
+        (At::Menu, S::MenuSavesManager, sheet),
+        (At::Menu, S::MenuPatchManager, sheet),
     ];
     for (at, spot, did) in table {
         let rig = Rig::new("guard", &["Alpha"]);
@@ -561,11 +565,6 @@ fn every_button_the_desktop_shows_does_something() {
         assert!(did(&shelf, chosen, &asked.borrow()), "{at:?} {spot:?}");
         assert!(!shelf.screen.has_message(), "{at:?} {spot:?}");
     }
-    // The rows the desktop keeps no button for.
-    let rig = Rig::new("guard-rows", &["Alpha"]);
-    let mut shelf = rig.shelf();
-    open_sheet(&mut shelf);
-    assert!(!shelf.screen.saves_row_shown() && !shelf.screen.patches_row_shown());
 }
 
 #[test]
@@ -606,4 +605,88 @@ fn the_view_and_the_card_size_are_as_the_player_left_them() {
         again.screen.sort_order(),
         (wolf_host_ui::SortColumn::Saves, true)
     );
+}
+
+/// Lets the dialog answer and whatever it started run to its end.
+fn finish_work(shelf: &mut Shelf) {
+    for _ in 0..4000 {
+        shelf.pump();
+        if shelf.work.is_idle() {
+            draw(shelf);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the work did not end");
+}
+
+#[test]
+fn saves_are_exported_restored_and_undone_where_the_player_keeps_them() {
+    let rig = Rig::new("saves", &[]);
+    let mine = own_game(&rig, "Gamma");
+    let data = files_of(&mine.join("Data"));
+    let mut shelf = rig.shelf();
+    add(&mut shelf, &mine);
+    open_sheet(&mut shelf);
+    tap(&mut shelf, LauncherSpot::SavesRow);
+    assert_eq!(shelf.screen.saves_game(), Some(0));
+
+    let zip = rig.root.join("export.zip");
+    let asked = answering(&mut shelf, zip.clone());
+    tap(&mut shelf, LauncherSpot::ExportSaves);
+    finish_work(&mut shelf);
+    assert!(
+        matches!(&asked.borrow()[..], [PickKind::SavesExport(name)] if name.ends_with(".zip")),
+        "{asked:?}"
+    );
+    assert!(zip.is_file());
+
+    let restored = rig.root.join("restored");
+    std::fs::create_dir_all(&restored).unwrap();
+    std::fs::write(restored.join("SaveData01.sav"), b"newer").unwrap();
+    answering(&mut shelf, restored);
+    shelf.handle(LauncherUiEvent::ImportSavesFolder);
+    finish_work(&mut shelf);
+    let save = mine.join("Save/SaveData01.sav");
+    assert_eq!(std::fs::read(&save).unwrap(), b"save", "asked first");
+    tap(&mut shelf, LauncherSpot::ReplaceSaves);
+    finish_work(&mut shelf);
+    assert_eq!(std::fs::read(&save).unwrap(), b"newer");
+
+    // The export brings back what was there when it was made.
+    answering(&mut shelf, zip);
+    shelf.handle(LauncherUiEvent::ImportSavesFile);
+    finish_work(&mut shelf);
+    tap(&mut shelf, LauncherSpot::ReplaceSaves);
+    finish_work(&mut shelf);
+    assert_eq!(std::fs::read(&save).unwrap(), b"save");
+    shelf.handle(LauncherUiEvent::UndoSaves);
+    assert_eq!(std::fs::read(&save).unwrap(), b"newer");
+    assert_eq!(files_of(&mine.join("Data")), data);
+}
+
+#[test]
+fn a_patch_is_added_turned_off_and_removed_without_touching_the_game() {
+    let rig = Rig::new("patches", &[]);
+    let mine = own_game(&rig, "Gamma");
+    let before = files_of(&mine);
+    let patch = rig.root.join("fix");
+    std::fs::create_dir_all(patch.join("Data/BasicData")).unwrap();
+    std::fs::write(patch.join("Data/BasicData/Game.dat"), b"patched").unwrap();
+    let mut shelf = rig.shelf();
+    add(&mut shelf, &mine);
+    let slug = shelf.games[0].slug.clone();
+    shelf.handle(LauncherUiEvent::OpenPatches(0));
+    draw(&mut shelf);
+    let asked = answering(&mut shelf, patch);
+    shelf.handle(LauncherUiEvent::AddPatchFolder);
+    finish_work(&mut shelf);
+    assert_eq!(*asked.borrow(), [PickKind::PatchFolder]);
+    assert_eq!(shelf.patches_on(&slug), 1);
+    assert_eq!(shelf.screen.patches().len(), 1);
+    shelf.handle(LauncherUiEvent::TogglePatch(0));
+    assert_eq!(shelf.patches_on(&slug), 0);
+    shelf.handle(LauncherUiEvent::RemovePatch(0));
+    assert!(shelf.screen.patches().is_empty());
+    assert_eq!(files_of(&mine), before);
 }

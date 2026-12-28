@@ -44,6 +44,8 @@ mod distribution;
 pub use self::distribution::{ExportProfile, ShownSettings};
 mod forms;
 mod library;
+#[cfg(not(target_arch = "wasm32"))]
+mod progress;
 use self::library::*;
 
 pub use desktop::{CARD_SIZES, SortColumn};

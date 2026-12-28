@@ -172,9 +172,7 @@ pub(super) fn unix_now() -> i64 {
 }
 
 /// "1 file", "12 files".
-pub(super) fn files_text(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "file" } else { "files" })
-}
+pub(super) use wolf_host::saves_jobs::files_text;
 
 /// The rows of the patches screen for the patches of game `slug`: the store's list, top first.
 pub(super) fn patch_rows(store: &PatchStore, slug: &str) -> Vec<PatchRow> {

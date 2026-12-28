@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 
 use wolf_host::calendar::Civil;
+#[cfg(not(target_arch = "wasm32"))]
 use wolf_host::library::NOT_FOUND_LABEL;
 
 use super::*;
@@ -84,6 +85,8 @@ impl SlintLauncher {
     /// The line under the selected game's title.
     pub(super) fn details_line(game: &Game, played: &str) -> String {
         let path = &game.path;
+        // A browser keeps no folders, so no game of its library can be missing.
+        #[cfg(not(target_arch = "wasm32"))]
         if game.engine == NOT_FOUND_LABEL {
             return format!("Folder not found  \u{2022}  {path}");
         }

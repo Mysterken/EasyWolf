@@ -30,6 +30,7 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
 use wolf_host::library::{DiskLibrary, GameLibrary, LibraryPaths, SilentPlatform};
+use wolf_host::patches::PatchStore;
 use wolf_host::preferences::SettingsStore;
 use wolf_host::saves::folder_summary;
 use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
@@ -56,6 +57,7 @@ use crate::window_scale::keep_size_across_scale_change;
 
 mod actions;
 mod folders;
+mod managers;
 mod memory;
 mod play;
 mod updates;
@@ -100,6 +102,7 @@ pub fn library_root(exe_dir: Option<&Path>, data_home: Option<&Path>) -> Option<
 /// The library of the shelf: the games below `root`, with the saves, details and settings the
 /// other front ends keep kept below it too.
 pub fn disk_library(root: PathBuf, registry: Rc<ContainerRegistry>) -> DiskLibrary {
+    let patches = PatchStore::new(LibraryPaths::in_root(&root).patches_dir);
     DiskLibrary {
         location: Box::new(ShelfFolders::new(&root)),
         key_file: None,
@@ -109,7 +112,7 @@ pub fn disk_library(root: PathBuf, registry: Rc<ContainerRegistry>) -> DiskLibra
         with_audio: false,
         registry,
         platform: Rc::new(SilentPlatform),
-        patches: None,
+        patches: Some(patches),
     }
 }
 
@@ -173,6 +176,8 @@ impl Shelf {
         library.location.prepare();
         let mut screen = SlintLauncher::new();
         screen.set_desktop(search_key());
+        screen.set_saves_available(true);
+        screen.set_patches_available(true);
         screen.set_pixel_scale(1.0);
         let font = wolf_host::FontLibrary::system_ui_font();
         screen.set_font(font.clone());
@@ -481,7 +486,12 @@ impl Shelf {
             .iter()
             .map(|game| saves_of(game, names, data_home.as_deref()))
             .collect();
-        self.screen.set_counts(&saves, &[]);
+        let patches: Vec<u32> = self
+            .games
+            .iter()
+            .map(|game| self.patches_on(&game.slug))
+            .collect();
+        self.screen.set_counts(&saves, &patches);
     }
 
     /// Lets the launch chime ring out before the game starts ([`UiFeedback::settle`]).
@@ -507,6 +517,22 @@ impl Shelf {
             LauncherUiEvent::OpenPackage(at) => self.open_package(at),
             LauncherUiEvent::OpenGameFolder(at) => self.open_game_folder(at),
             LauncherUiEvent::OpenSavesFolder(at) => self.open_saves_folder(at),
+            LauncherUiEvent::OpenSaves(_)
+            | LauncherUiEvent::ExportSaves
+            | LauncherUiEvent::ImportSavesFolder
+            | LauncherUiEvent::ImportSavesFile
+            | LauncherUiEvent::ConfirmSavesImport
+            | LauncherUiEvent::DeclineSavesImport
+            | LauncherUiEvent::UndoSaves
+            | LauncherUiEvent::OpenPatches(_)
+            | LauncherUiEvent::AddPatchFolder
+            | LauncherUiEvent::AddPatchFile
+            | LauncherUiEvent::TogglePatch(_)
+            | LauncherUiEvent::MovePatchUp(_)
+            | LauncherUiEvent::MovePatchDown(_)
+            | LauncherUiEvent::RemovePatch(_)
+            | LauncherUiEvent::ResetPatches
+            | LauncherUiEvent::CancelImport => self.manage(event),
             LauncherUiEvent::RunPackage(_) => self.run_package(),
             LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
             LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
@@ -524,22 +550,6 @@ impl Shelf {
             | LauncherUiEvent::DuplicateReplace
             | LauncherUiEvent::KeepArchive
             | LauncherUiEvent::DeleteArchive
-            | LauncherUiEvent::CancelImport
-            | LauncherUiEvent::OpenSaves(_)
-            | LauncherUiEvent::OpenPatches(_)
-            | LauncherUiEvent::ExportSaves
-            | LauncherUiEvent::ImportSavesFolder
-            | LauncherUiEvent::ImportSavesFile
-            | LauncherUiEvent::UndoSaves
-            | LauncherUiEvent::AddPatchFolder
-            | LauncherUiEvent::AddPatchFile
-            | LauncherUiEvent::TogglePatch(_)
-            | LauncherUiEvent::MovePatchUp(_)
-            | LauncherUiEvent::MovePatchDown(_)
-            | LauncherUiEvent::RemovePatch(_)
-            | LauncherUiEvent::ResetPatches
-            | LauncherUiEvent::ConfirmSavesImport
-            | LauncherUiEvent::DeclineSavesImport
             | LauncherUiEvent::AllowSharedFolder
             | LauncherUiEvent::SkipSharedFolder
             | LauncherUiEvent::Option(_) => {

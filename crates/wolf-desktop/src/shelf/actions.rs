@@ -16,7 +16,7 @@ use crate::unpack;
 const MAX_ICON_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What a file dialog is opened for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickKind {
     /// A game folder.
     GameFolder,
@@ -24,6 +24,16 @@ pub enum PickKind {
     GameFile,
     /// A picture for a game's icon.
     Image,
+    /// A folder of saves to restore.
+    SavesFolder,
+    /// A `.zip` of saves to restore.
+    SavesFile,
+    /// Where to write an export of the saves, with the name proposed.
+    SavesExport(String),
+    /// A folder holding a patch.
+    PatchFolder,
+    /// A patch in one file.
+    PatchFile,
 }
 
 /// Opens a file dialog and hands back where its answer arrives: the path picked, or `None` when
@@ -65,6 +75,26 @@ pub(super) fn system_picker(window: std::sync::Arc<winit::window::Window>) -> Fi
                     .add_filter("Images", &["png", "jpg", "jpeg", "ico", "bmp"])
                     .pick_file(),
             ),
+            PickKind::SavesFolder => {
+                Box::pin(dialog.set_title("Choose a folder of saves").pick_folder())
+            }
+            PickKind::SavesFile => Box::pin(
+                dialog
+                    .set_title("Choose a .zip of saves")
+                    .add_filter("Zip archives", &["zip"])
+                    .pick_file(),
+            ),
+            PickKind::SavesExport(name) => Box::pin(
+                dialog
+                    .set_title("Export saves")
+                    .set_file_name(name)
+                    .add_filter("Zip archives", &["zip"])
+                    .save_file(),
+            ),
+            PickKind::PatchFolder => {
+                Box::pin(dialog.set_title("Choose a patch folder").pick_folder())
+            }
+            PickKind::PatchFile => Box::pin(dialog.set_title("Choose a patch file").pick_file()),
         };
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
@@ -85,26 +115,39 @@ pub(super) struct GameScope {
 pub(super) struct Work {
     /// The dialog that is open.
     picking: Option<(PickKind, Receiver<Option<PathBuf>>)>,
+    /// The saves and patches being read or copied.
+    pub(super) managing: super::managers::Managing,
+}
+
+#[cfg(test)]
+impl Work {
+    /// Whether no dialog is open and nothing is being read or copied.
+    pub(super) fn is_idle(&self) -> bool {
+        self.picking.is_none() && self.managing.is_idle()
+    }
 }
 
 impl Shelf {
     /// Opens a dialog for `kind`; while one is open, another is not.
     pub(super) fn pick(&mut self, kind: PickKind) {
         if self.work.picking.is_none() {
-            self.work.picking = Some((kind, (self.picker)(kind)));
+            let answer = (self.picker)(kind.clone());
+            self.work.picking = Some((kind, answer));
         }
     }
 
     /// Takes the answer of the dialog. True when the shelf changed.
     pub(super) fn poll_work(&mut self) -> bool {
-        self.poll_pick()
+        let picked = self.poll_pick();
+        let managed = self.poll_managing();
+        picked || managed
     }
 
     fn poll_pick(&mut self) -> bool {
         let Some((kind, receiver)) = &self.work.picking else {
             return false;
         };
-        let kind = *kind;
+        let kind = kind.clone();
         let answer = match receiver.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => return false,
@@ -117,6 +160,11 @@ impl Shelf {
         match kind {
             PickKind::GameFolder | PickKind::GameFile => self.add_dropped(&path),
             PickKind::Image => self.take_icon(&path),
+            PickKind::SavesFolder => self.read_saves_pick(&path, true),
+            PickKind::SavesFile => self.read_saves_pick(&path, false),
+            PickKind::SavesExport(_) => self.export_saves_to(&path),
+            PickKind::PatchFolder => self.add_patch(&path, true),
+            PickKind::PatchFile => self.add_patch(&path, false),
         }
         true
     }

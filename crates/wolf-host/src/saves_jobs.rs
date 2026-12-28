@@ -20,6 +20,12 @@ use crate::picker::{Picked, PickedKind, Picker};
 /// What the player is told for a pick that cannot be saves.
 const NOT_SAVES_PICK: &str = "Pick the folder or the .zip file that holds the saves.";
 
+/// "1 file", "3 files".
+#[must_use]
+pub fn files_text(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "file" } else { "files" })
+}
+
 /// The name suggested for an export of game `slug` made on the day `compact_date` (`YYYYMMDD`):
 /// `<slug>-saves-YYYYMMDD.zip`.
 pub fn export_file_name(slug: &str, compact_date: &str) -> String {

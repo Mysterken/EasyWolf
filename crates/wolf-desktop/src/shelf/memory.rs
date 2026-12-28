@@ -139,9 +139,12 @@ fn spot_of([x, y, width, height, maximized]: [i64; 5]) -> Option<Spot> {
     })
 }
 
+/// A screen's position and size.
+pub(super) type Screen = ((i32, i32), (u32, u32));
+
 /// Whether enough of the title bar of a window at `spot` is on one of `screens` (each its
 /// position and size) to take hold of it.
-pub(super) fn is_reachable(spot: Spot, screens: &[((i32, i32), (u32, u32))]) -> bool {
+pub(super) fn is_reachable(spot: Spot, screens: &[Screen]) -> bool {
     screens.iter().any(|&(at, size)| {
         let left = i64::from(spot.position.0).max(i64::from(at.0));
         let right = (i64::from(spot.position.0) + i64::from(spot.size.0))

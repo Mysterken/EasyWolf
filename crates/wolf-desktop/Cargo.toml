@@ -74,6 +74,8 @@ tempfile = "3"
 # would pull an image decoder), and the Wayland data-control protocol besides X11. Where it cannot
 # be had the text is saved to a file instead, so no other platform needs it.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+# The computer's offset from UTC, for the dates of saves.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # The system's file dialogs for "Add Game" and "Change Icon": the portal on Linux, so no GTK is
 # linked. `pollster` waits for their answer on a thread of its own.
