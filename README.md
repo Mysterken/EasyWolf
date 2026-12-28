@@ -187,7 +187,7 @@ See [Building from Source](https://mysterken.github.io/EasyWolf/tutorials/buildi
 | `just setup-samples && just test-samples` | Downloads pinned official sample games (JA 3.736 / EN 3.691 / JA 2.24) and runs Tier 2 integration tests with zero skips |
 | `just lint-docs` | Checks public documentation hygiene and relative Markdown links |
 | `just audit-mem` | Checks steady-state memory stability against allocation ceilings |
-| `just fuzz-smoke` | Builds binary parser fuzzers (`fuzz_map`, `fuzz_save`, `fuzz_dx_archive`) and runs smoke checks |
+| `just fuzz-smoke` | Builds binary parser fuzzers (`fuzz_map`, `fuzz_save`, `fuzz_dx_archive`, `fuzz_savestate`) and runs smoke checks |
 | `just wasm-check` | Runs `cargo check` and `clippy` for `wasm32-unknown-unknown` |
 | `just coverage` | Generates line-by-line workspace coverage reports with `cargo llvm-cov` |
 | `just docs` | Builds the documentation portal (mdBook, Web Player, API Hub, coverage) and serves it on `localhost:8080` |

@@ -72,6 +72,9 @@ struct VideoRequest {
     seek_ms: Option<i32>,
 }
 
+/// The units of a video's clock in a millisecond ([`VideoPlayer::clock_units`]).
+const CLOCK_UNITS_PER_MS: u64 = 6000;
+
 /// Whether a video repeats: Game.exe loops the files named `..._loop.ext`.
 fn loops(file: &str) -> bool {
     file.contains("_loop.") || file.contains("_LOOP.")
@@ -315,6 +318,27 @@ impl Videos {
             audio.stop_video_audio(&file);
         }
         self.audio_probed.clear();
+    }
+
+    /// Where each video is, in 1/6000 ms, by file name.
+    pub(super) fn places(&self) -> Vec<(String, u64)> {
+        let units = |units: u128| u64::try_from(units).unwrap_or(u64::MAX);
+        let mut places: Vec<(String, u64)> = self
+            .players
+            .iter()
+            .map(|(file, player)| (file.clone(), units(player.clock_units())))
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // A worker's player tells its position in whole milliseconds.
+            let positions = self.positions.borrow();
+            places.extend(self.async_players.keys().filter_map(|file| {
+                let ms = u64::try_from(*positions.get(file)?).unwrap_or(0);
+                Some((file.clone(), ms.saturating_mul(CLOCK_UNITS_PER_MS)))
+            }));
+        }
+        places.sort();
+        places
     }
 
     /// The sound track of the playing video `file`, once, when it has one.
@@ -566,6 +590,46 @@ impl EngineHost {
         #[cfg(not(target_arch = "wasm32"))]
         self.step_async_videos(&fresh, &requests);
         self.forward_video_audio(&requests);
+    }
+
+    /// Puts the videos back where [`Videos::places`] read them: what plays now is dropped,
+    /// and each video of `saved` a restored picture shows starts again at its place.
+    pub(super) fn restore_videos(&mut self, saved: &[(String, u64)]) {
+        for file in self.videos.playing() {
+            self.videos.stop(&file, self.audio.as_ref());
+            self.bilinear_cache.get_mut().invalidate(&file);
+            self.filtered_pictures.invalidate(&file);
+        }
+        self.videos.positions.borrow_mut().clear();
+        let Some(files) = self.files.clone() else {
+            return;
+        };
+        let mut requests = self.video_requests();
+        requests.retain(|file, _| saved.iter().any(|(saved, _)| saved == file));
+        self.start_new_videos(files.as_ref(), &requests);
+        for (file, units) in saved {
+            let ms = i32::try_from(units / CLOCK_UNITS_PER_MS).unwrap_or(i32::MAX);
+            let planar = self.wants_planar_video();
+            let frame = match self.videos.players.get_mut(file) {
+                Some(player) => {
+                    player.set_clock_units(u128::from(*units));
+                    player_frame(player, &mut self.videos.spare, planar)
+                }
+                None => None,
+            };
+            if let Some(frame) = frame {
+                for replaced in self.show_video_frame(file, frame).into_iter().flatten() {
+                    self.videos.spare.recycle_frame(replaced);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(player) = self.videos.async_players.get_mut(file) {
+                player.seek_ms(ms);
+            }
+            if requests.contains_key(file) {
+                self.videos.positions.borrow_mut().insert(file.clone(), ms);
+            }
+        }
     }
 
     /// Starts the videos in `requests` that do not play yet, on a worker thread or here; the

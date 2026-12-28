@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::savestate::codec::{Persist, Reader, Writer, persist_struct};
-use crate::savestate::{ENTRY_MAP_STATE_VERSION, StateError};
+use crate::savestate::{CHOICE_STYLE_STATE_VERSION, ENTRY_MAP_STATE_VERSION, StateError};
 
 persist_struct!(OpenLoop {
     opener,
@@ -12,18 +12,58 @@ persist_struct!(OpenLoop {
     remaining
 });
 persist_struct!(TextWait { dest, stored });
-persist_struct!(ChoicePrompt {
-    options,
-    colors,
-    images,
-    cursor,
-    cancel,
-    cases,
-    at
-} skip {
-    styles,
-    opening
-});
+persist_struct!(ChoiceStyle { from, font, size });
+
+impl Persist for ChoicePrompt {
+    fn save(&self, w: &mut Writer) {
+        let Self {
+            options,
+            colors,
+            images,
+            styles,
+            cursor,
+            cancel,
+            cases,
+            at,
+            opening,
+        } = self;
+        options.save(w);
+        colors.save(w);
+        images.save(w);
+        cursor.save(w);
+        cancel.save(w);
+        cases.save(w);
+        at.save(w);
+        styles.save(w);
+        opening.save(w);
+    }
+
+    fn load(r: &mut Reader<'_>) -> Result<Self, StateError> {
+        let options = Persist::load(r)?;
+        let colors = Persist::load(r)?;
+        let images = Persist::load(r)?;
+        let cursor = Persist::load(r)?;
+        let cancel = Persist::load(r)?;
+        let cases = Persist::load(r)?;
+        let at = Persist::load(r)?;
+        let (styles, opening) = if r.version() >= CHOICE_STYLE_STATE_VERSION {
+            (Persist::load(r)?, Persist::load(r)?)
+        } else {
+            Default::default()
+        };
+        Ok(Self {
+            options,
+            colors,
+            images,
+            styles,
+            cursor,
+            cancel,
+            cases,
+            at,
+            opening,
+        })
+    }
+}
 persist_struct!(RunningEvent {
     scope,
     frames,
@@ -162,5 +202,35 @@ impl Persist for Frame {
             outer_event_id,
             jumps: JumpCache::default(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_choice_keeps_its_font_codes_and_its_updates_without_input() {
+        let prompt = ChoicePrompt {
+            options: vec!["Yes".to_owned()],
+            colors: vec![Vec::new()],
+            images: vec![Vec::new()],
+            styles: vec![vec![ChoiceStyle {
+                from: 0,
+                font: Some(2),
+                size: Some(30),
+            }]],
+            cursor: 0,
+            cancel: ChoiceCancel::Disabled,
+            cases: vec![1],
+            at: 4,
+            opening: 3,
+        };
+        let mut w = Writer::new();
+        prompt.save(&mut w);
+        let bytes = w.into_bytes();
+        let mut r = Reader::new(&bytes);
+        assert_eq!(ChoicePrompt::load(&mut r), Ok(prompt));
+        assert_eq!(r.remaining(), 0);
     }
 }

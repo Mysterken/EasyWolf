@@ -3,6 +3,7 @@
 
 use pretty_assertions::assert_eq;
 use wolf_core::picture::{PictureAction, PictureChange, PictureCommand};
+use wolf_core::savestate::FORMAT_VERSION;
 use wolf_parsers::map::{WolfEventPage, WolfMapEvent};
 use wolf_parsers::{EventCommand, WolfString};
 
@@ -257,4 +258,25 @@ fn a_state_of_another_game_is_refused_unless_unchecked() {
     let report = host.restore_state_bytes_unchecked(&state).unwrap();
     assert_eq!(report.meta.game_title, "First Game");
     assert_eq!(host.tick_count, tick_at_capture);
+}
+
+/// A state of [`busy_game`] after 30 ticks, as format version [`FIXTURE_VERSION`] wrote it.
+/// When the layout changes this stops restoring: raise `wolf_core::savestate::FORMAT_VERSION`
+/// (moments saved before then say so in their row) and write the file again by running this
+/// test with `EASYWOLF_WRITE_FIXTURE=1`.
+#[test]
+fn the_layout_changes_only_with_the_format_version() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("tests/fixtures/state-v{FORMAT_VERSION}.ewstate"));
+    let mut host = busy_game();
+    run(&mut host, 0..30);
+    // The date is the wall clock's.
+    fingerprint(&mut host);
+    if std::env::var_os("EASYWOLF_WRITE_FIXTURE").is_some() {
+        std::fs::write(&path, host.capture_state_raw()).unwrap();
+    }
+    let fixture = std::fs::read(&path).unwrap();
+    let mut restored = busy_game();
+    restored.restore_state_bytes(&fixture).unwrap();
+    assert_eq!(restored.capture_state_raw(), fixture);
 }

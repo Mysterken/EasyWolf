@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz_map, fuzz_save, fuzz_dx_archive]
+        target: [fuzz_map, fuzz_save, fuzz_dx_archive, fuzz_savestate]
     # rust-toolchain.toml would win over the default the action sets.
     env:
       RUSTUP_TOOLCHAIN: nightly

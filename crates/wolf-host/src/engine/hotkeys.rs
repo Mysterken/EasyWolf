@@ -18,21 +18,8 @@ impl EngineHost {
         self.record_title_start();
         self.title_returns = self.title_returns.wrapping_add(1);
         self.reset_developer_recording();
-        self.cancel_tap_to_walk();
-        self.last_tap_walk = None;
-        self.tap_ring = None;
-        self.event_was_running = false;
-        self.mouse_hold = 0;
         // What a finger or a screen probe still had to do belongs to the game that ends.
-        self.choice_touch_row = None;
-        self.touch_map = TouchMap::None;
-        self.probe_replay = None;
-        self.swipe_queue.clear();
-        self.swipe_gap = false;
-        self.assist_pulse = (false, false);
-        self.drag = DragMode::Idle;
-        self.drag_at = None;
-        self.failed_probe_root = None;
+        self.drop_pending_input();
         // So does a transfer waiting for its map, which would move the hero later.
         self.pending_transfer = None;
         self.pending_follow_up = None;
@@ -82,6 +69,24 @@ impl EngineHost {
                 self.finish_return_to_title();
             }
         }
+    }
+
+    /// Forgets what a finger, a tap or a screen probe still had to do.
+    pub(super) fn drop_pending_input(&mut self) {
+        self.cancel_tap_to_walk();
+        self.last_tap_walk = None;
+        self.tap_ring = None;
+        self.event_was_running = false;
+        self.mouse_hold = 0;
+        self.choice_touch_row = None;
+        self.touch_map = TouchMap::None;
+        self.probe_replay = None;
+        self.swipe_queue.clear();
+        self.swipe_gap = false;
+        self.assist_pulse = (false, false);
+        self.drag = DragMode::Idle;
+        self.drag_at = None;
+        self.failed_probe_root = None;
     }
 
     /// The player's F12: back to the title as command 174 does it, and

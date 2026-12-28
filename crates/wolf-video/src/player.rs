@@ -255,6 +255,20 @@ impl VideoPlayer {
         self.video.audio_pcm()
     }
 
+    /// The playback position exactly, in 1/6000 ms ([`PlaybackClock::units`]).
+    #[must_use]
+    pub fn clock_units(&self) -> u128 {
+        self.clock.units()
+    }
+
+    /// Puts the playback position back where [`Self::clock_units`] read it; whether the
+    /// picture changed.
+    pub fn set_clock_units(&mut self, units: u128) -> bool {
+        self.clock.set_units(units);
+        self.bound_clock();
+        self.show_target()
+    }
+
     /// The playback position and the length of the video, in milliseconds.
     pub fn timing(&self) -> (i32, i32) {
         let position = i32::try_from(self.clock.units() / UNITS_PER_MS).unwrap_or(i32::MAX);

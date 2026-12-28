@@ -194,6 +194,14 @@ impl MotionState {
             .unwrap_or(live)
     }
 
+    /// The game was put at another moment: no frame leads from the old one to it.
+    pub(super) fn forget(&mut self) {
+        self.captured = false;
+        self.camera_placed = false;
+        self.camera_jumped = true;
+        self.smoothing_offset = (0.0, 0.0);
+    }
+
     /// The hero was moved by a transfer: nothing before it leads up to what follows.
     pub(super) fn transferred(&mut self) {
         self.transfer_epoch = self.transfer_epoch.wrapping_add(1);

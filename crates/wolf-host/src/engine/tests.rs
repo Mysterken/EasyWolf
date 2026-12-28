@@ -4420,6 +4420,32 @@ fn an_ogv_picture_plays_one_video_frame_every_two_steps() {
 }
 
 #[test]
+fn a_restored_video_goes_on_from_the_place_it_had() {
+    for file in ["Picture/Noise.ogv", "Picture/Noise_loop.ogv"] {
+        let mut host = host_with_videos(&[file]);
+        show_picture(&mut host, 1, file);
+        for _ in 0..5 {
+            host.step();
+        }
+        let state = host.capture_state_bytes();
+        // What the uninterrupted game shows over the next steps.
+        let run = |host: &mut EngineHost| -> Vec<(Texture, i32)> {
+            (0..6)
+                .map(|_| {
+                    host.step();
+                    let shown = host.picture_textures[file].clone();
+                    (shown, video_position(host, file))
+                })
+                .collect()
+        };
+        let uninterrupted = run(&mut host);
+        run(&mut host);
+        host.restore_state_bytes(&state).unwrap();
+        assert_eq!(run(&mut host), uninterrupted, "{file}");
+    }
+}
+
+#[test]
 fn a_playing_video_decodes_into_the_buffer_of_the_frame_before() {
     let file = "Picture/Noise_loop.ogv";
     let mut host = host_with_videos(&[file]);

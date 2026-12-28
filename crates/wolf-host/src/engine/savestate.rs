@@ -29,6 +29,8 @@ const MAX_STATE_BYTES: usize = 1 << 30;
 const TAG_HOST: u16 = tags::HOST_FIRST;
 /// The audio mixer's section: what plays, its fades and the sounds waiting for their delay.
 const TAG_MIXER: u16 = 0x101;
+/// Where each playing video is. Optional: a state without it starts its videos over.
+const TAG_VIDEOS: u16 = 0x102;
 
 /// Why a savestate was not restored. The game is left as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +187,7 @@ impl EngineHost {
         builder.core(&self.events, &self.player);
         builder.section(TAG_HOST, |w| self.save_host_state(w));
         builder.section(TAG_MIXER, |w| self.mixer.save(w));
+        builder.section(TAG_VIDEOS, |w| self.videos.places().save(w));
         builder.finish()
     }
 
@@ -277,6 +280,10 @@ impl EngineHost {
         }
         let mut host = read_host_section(&file, TAG_HOST, HostState::read)?;
         let mixer = read_host_section(&file, TAG_MIXER, AudioMixer::load)?;
+        let videos = match file.section(TAG_VIDEOS) {
+            Some(_) => read_host_section(&file, TAG_VIDEOS, Vec::<(String, u64)>::load)?,
+            None => Vec::new(),
+        };
         let map_id = file.meta.map_id;
         let map_reloaded = map_id != self.events.map_id;
         let mut map = if map_reloaded {
@@ -292,6 +299,11 @@ impl EngineHost {
         self.commit_state_map(map, map_reloaded, &host.passability);
         self.commit_host_state(&host, mixer);
         self.rehydrate_after_restore();
+        self.restore_videos(&videos);
+        // What a finger still had to do, and where things were last drawn, belong to the
+        // moment left.
+        self.drop_pending_input();
+        self.motion.forget();
         // The recorded input and pre-states lead up to another moment of the game.
         self.reset_developer_recording();
         self.forget_recorded_starts();

@@ -56,10 +56,14 @@ pub use codec::{Persist, PersistInPlace, Reader, Writer};
 pub const MAGIC: &[u8; 8] = b"EWSTATE\0";
 
 /// The format version this build writes and reads.
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
 
 /// The first format version whose interpreter frames keep the map they were entered on.
 pub(crate) const ENTRY_MAP_STATE_VERSION: u16 = 2;
+
+/// The first format version whose open choice prompts keep their font codes and the updates
+/// left before they read input.
+pub(crate) const CHOICE_STYLE_STATE_VERSION: u16 = 3;
 
 /// The tags of the sections of a savestate.
 pub mod tags {
