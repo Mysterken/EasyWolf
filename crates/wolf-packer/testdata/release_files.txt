@@ -29,3 +29,7 @@ private settings.ini
 private Data/quicksave.ewstate
 private bug.ewbug.zip
 private Data/Save/SaveData01.sav.ew-tmp
+private Data/Save.backup/SaveData01.sav
+private Data/Save.easywolf-history/Save/SaveData01.sav/000000000000001.bak
+private Save.easywolf-history/Save/System.sav/000000000000001.bak
+kept Data/BasicData/Save.backup.dat

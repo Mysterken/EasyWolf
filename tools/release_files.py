@@ -31,6 +31,9 @@ OWN_NAMES = {
 }
 OWN_ENDINGS = (".ewstate", ".ewbug.zip", ".ew-tmp")
 SETTINGS_HEADER = b"# EasyWolf Player Settings"
+# The saves an import replaced, and the earlier copies of saves a game wrote over.
+BACKUP_FOLDERS = {"SavesBackup", "Save.backup"}
+HISTORY_SUFFIX = ".easywolf-history"
 MAX_KEY_FILE_BYTES = 64 * 1024
 # As deep as wolf-packer looks.
 MAX_DEPTH = 32
@@ -52,7 +55,8 @@ def is_private_file(relative, source):
     or a secret."""
     parts = relative.split("/")
     name = parts[-1].lower()
-    if any(part == "SavesBackup" or part.startswith(".replaced-") for part in parts):
+    if any(part in BACKUP_FOLDERS or part.endswith(HISTORY_SUFFIX)
+           or part.startswith(".replaced-") for part in parts):
         return True
     if name in OWN_NAMES or name.endswith(OWN_ENDINGS):
         return True
