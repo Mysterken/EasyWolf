@@ -4,6 +4,12 @@ The game library now behaves like a computer program on Windows, Linux and
 macOS, and games made with WOLF RPG Editor 3.740 play with its changes on every
 system.
 
+## Lighter
+
+- On computers the player takes much less graphics memory, and a screen where
+  nothing moves no longer keeps the graphics card busy.
+- Games start a little sooner, most of all those that bring their own fonts.
+
 ## Fixed
 
 - On Windows, Linux and macOS, music and video sound recorded at another rate
