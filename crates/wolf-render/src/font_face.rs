@@ -416,16 +416,19 @@ impl FontFace {
     /// [`Self::rasterize`] with the outline hinted as `hinting` asks. A face without hints, or
     /// whose hints fail to run, is drawn unhinted.
     pub fn rasterize_with(&self, c: char, px: f32, hinting: Hinting) -> GlyphBitmap {
-        self.rasterize_dropped(c, px, hinting, 0.0)
+        self.rasterize_placed(c, px, hinting, 0.0, 1)
     }
 
-    /// [`Self::rasterize_with`], the outline moved `drop` pixels down the pixel grid.
-    pub(crate) fn rasterize_dropped(
+    /// [`Self::rasterize_with`] for game text: the outline moved `drop` pixels down the pixel
+    /// grid and, where Game.exe draws the glyph `supersample` times larger and reduces it, moved
+    /// sideways to where that puts it ([`reduced_left`]).
+    pub(crate) fn rasterize_placed(
         &self,
         c: char,
         px: f32,
         hinting: Hinting,
         drop: f32,
+        supersample: i32,
     ) -> GlyphBitmap {
         let advance_width = self.advance_width(c, px);
         let mut bitmap = GlyphBitmap {
@@ -461,9 +464,11 @@ impl FontFace {
         if pen.path.is_empty() {
             return bitmap;
         }
+        let slide = pen.slide_to_reduced_left(supersample);
         // The pen's path holds moves and lines alone, its curves already cut.
         for command in &mut pen.path {
             if let Command::MoveTo(point) | Command::LineTo(point) = command {
+                point.x += slide;
                 point.y += drop;
             }
         }
@@ -717,12 +722,47 @@ const FLATNESS: f32 = 1.0 / 64.0;
 /// The most lines one curve is cut into.
 const MAX_CURVE_LINES: f32 = 256.0;
 
+/// The pixel a glyph's left column lands on when its bitmap starts `origin` supersampled pixels
+/// right of the pen: the bitmap is reduced from its own left edge and placed at the nearest
+/// quarter-biased whole pixel, so the fraction of the left bearing is rounded away.
+pub(crate) fn reduced_left(origin: i32, supersample: i32) -> i32 {
+    origin.saturating_add(supersample / 4) / supersample
+}
+
 /// Collects an outline as a `zeno` path of lines, y-down (the outline is y-up).
 #[derive(Default)]
 struct ZenoPen {
     path: Vec<Command>,
     /// Where the pen is, y-down.
     at: Vector,
+}
+
+impl ZenoPen {
+    /// How far right to move the path, in pixels, so that its left edge
+    /// lands on the pixel [`reduced_left`] gives for its supersampled column; 0 when the glyph is not supersampled.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "glyph coordinates are a few thousand pixels at most"
+    )]
+    fn slide_to_reduced_left(&self, supersample: i32) -> f32 {
+        let left = self
+            .path
+            .iter()
+            .filter_map(|command| match command {
+                Command::MoveTo(point) | Command::LineTo(point) => Some(point.x),
+                _ => None,
+            })
+            .reduce(f32::min);
+        match left {
+            Some(left) if supersample > 1 => {
+                let n = supersample as f32;
+                let origin = (left * n).floor() as i32;
+                reduced_left(origin, supersample) as f32 - left
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 impl ZenoPen {

@@ -1537,7 +1537,8 @@ impl FontEngine {
                     self.emboldened_truetype(face, c, em, drop)
                 } else {
                     let drop = f32::from(drop) / px(self.supersample());
-                    Raster::new(face.rasterize_dropped(c, em, self.hinting, drop))
+                    let n = self.supersample();
+                    Raster::new(face.rasterize_placed(c, em, self.hinting, drop, n))
                 };
                 let dilation = self.thickness_dilation();
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {

@@ -15,6 +15,8 @@ system.
 - The edge around smoothed text (`\E`) is as heavy as the original's: at 1 and
   4 pixels wide it now fills the corners and no longer turns faint along soft
   letter edges.
+- Smoothed letters and numbers no longer stand a pixel to the right of where
+  the original draws them. This affects the text of most games.
 - Text moved up or down with `\my` or `\ay`, such as the numbers on a status
   panel, stands where the original puts it. In most games made before editor
   3.678 these lines were a few pixels too low or too high.

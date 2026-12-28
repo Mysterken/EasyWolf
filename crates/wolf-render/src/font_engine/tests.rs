@@ -1,4 +1,5 @@
 use super::*;
+use crate::font_face::Hinting;
 use crate::test_font::{TEST_GLYPHS, TestGlyph, synthetic_font_with, synthetic_font_with_tables};
 use crate::test_support::synthetic_font;
 use pretty_assertions::assert_eq;
@@ -784,12 +785,13 @@ fn coverage_is_alpha_blended_over_the_destination() {
     // `m` at 32 px: a box, fully covered in its middle.
     assert_eq!(fb.get_pixel(20, 25), Some(Color::rgb(200, 0, 0)));
     assert_eq!(fb.get_pixel(0, 0), Some(Color::rgb(0, 0, 100)));
-    // Partial coverage mixes: the left edge (x = 3.2) is 80 % covered.
-    let edge = fb.get_pixel(13, 25).unwrap();
-    assert!(
-        edge.r > 100 && edge.r < 200 && edge.b > 0 && edge.b < 100,
-        "{edge:?}"
-    );
+    // The left edge lands on a whole pixel; partial coverage mixes at the right one.
+    assert_eq!(fb.get_pixel(13, 25), Some(Color::rgb(200, 0, 0)));
+    let mixed = (14..48).any(|x| {
+        let edge = fb.get_pixel(x, 25).unwrap();
+        edge.r > 0 && edge.r < 200 && edge.b > 0 && edge.b < 100
+    });
+    assert!(mixed, "no partly covered pixel on the row");
     // The color's own alpha scales the coverage.
     let mut faint = FrameBuffer::new(48, 48);
     faint.clear(Color::BLACK);
@@ -1806,7 +1808,12 @@ fn an_emboldened_truetype_glyph_grows_rightward_and_up_from_a_smaller_em() {
     // and 7 up, so the 600-unit box gains about half a pixel of width and a quarter of height.
     let (left, bottom, width, height) = stem_box(700, FontMode::Smooth, 48);
     let (bold_left, bold_bottom, bold_width, bold_height) = stem_box(400, FontMode::Smooth, 48);
-    assert_eq!((bold_left, bold_bottom), (left, bottom));
+    // The smaller em may round its left edge to the pixel before.
+    assert_eq!(bold_bottom, bottom);
+    assert!(
+        (0..=1).contains(&(left - bold_left)),
+        "{left} vs {bold_left}"
+    );
     assert!(
         (0.3..0.7).contains(&(bold_width - width)),
         "{bold_width} vs {width}"
@@ -1858,4 +1865,24 @@ fn a_substitute_face_keeps_the_size_asked_for() {
     // The same file named by its own name is asked for again, taller.
     fonts.load_font_bytes(1, &bytes).unwrap();
     assert_eq!(fonts.advance(1, 'm', 16), 18);
+}
+
+/// A glyph drawn from a bitmap several times larger starts on a whole pixel, the one its left
+/// column in that bitmap rounds to; only the fraction above the column's pixel is carried up.
+#[test]
+fn a_supersampled_glyph_starts_on_the_pixel_its_origin_rounds_to() {
+    let fonts = engine();
+    let face = fonts.font_at(0).unwrap();
+    let true_left = face.rasterize('m', 32.0);
+    let placed = face.rasterize_placed('m', 32.0, Hinting::None, 0.0, 8);
+    // Left side bearing 3.2 px: column 25 of the bitmap, (25 + 2) / 8 = 3.
+    assert_eq!((true_left.xmin, placed.xmin), (3, 3));
+    assert_eq!(
+        true_left.coverage[true_left.width * (true_left.height / 2)],
+        203
+    );
+    assert_eq!(placed.coverage[placed.width * (placed.height / 2)], 255);
+    for (origin, pixel) in [(0, 0), (5, 0), (6, 1), (13, 1), (14, 2)] {
+        assert_eq!(crate::font_face::reduced_left(origin, 8), pixel, "{origin}");
+    }
 }
