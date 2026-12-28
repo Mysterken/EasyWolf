@@ -112,11 +112,7 @@ pub use trace_ring::{TRACE_RING_CAPACITY, TraceRingSink};
 mod video_worker;
 mod videos;
 
-pub use bug_bundle::{
-    BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
-    BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, PRE_STATE_INTERVAL_TICKS,
-    extract_state_from_bundle, is_bug_bundle,
-};
+pub use bug_bundle::*;
 pub use input_ring::{INPUT_RING_CAPACITY, InputRing};
 pub use prepared::EnginePrep;
 pub use savestate::{COMPRESSED_STATE_MAGIC, StateRestoreError, StateRestoreReport};
@@ -1530,6 +1526,7 @@ impl EngineHost {
         self.record_developer_tick();
         self.advance_clocks();
         let (input, swipe) = self.tick_input();
+        self.record_start_input(&input);
         self.update_tap_to_walk(&input);
         self.events.set_walk_key(self.tap_walk_step_key());
         self.events.world.choice_hit = self.choice_hit_layout();
@@ -1687,6 +1684,7 @@ impl EngineHost {
                 masked_characters,
                 panorama,
             } => {
+                self.record_loaded_game();
                 self.transfer_waiting(
                     map_id,
                     hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
@@ -1707,7 +1705,7 @@ impl EngineHost {
             }
             // Command 174: back to the title.
             InterpreterSignal::ReturnToTitle => {
-                self.return_to_title();
+                self.go_to_title();
                 self.record_reset(RESET_BY_TITLE_COMMAND);
             }
             // Command 1000 [6]: the game starts again, after this tick.

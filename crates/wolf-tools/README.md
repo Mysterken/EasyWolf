@@ -26,7 +26,7 @@ Run any tool via `cargo run -p wolf-tools --bin <name> -- ...` (or its `just` re
 | `golden_compare` | Compares headless rendered frames against native `Game.exe` burst captures. |
 | `audit_v200` | End-to-end headless walkthrough and golden audit for the v2.08 reference game. |
 | `repeat_check` | Plays a game twice, with and without leaving repeated frames out, and compares every frame (`repeat_check DATA_DIR [--ticks N]`). |
-| `replay_state` | Replays a `.ewstate` savestate or `.ewbug.zip` bug bundle headlessly (`--pre`). |
+| `replay_state` | Replays a `.ewstate` savestate or `.ewbug.zip` bug bundle headlessly: the last seconds (`--pre`) or from the save it was loaded from (`--from-start`). |
 | `run_scenario` | Replays scripted input scenarios and emits `engine.trace.jsonl`. |
 | `generate_save_goldens` | Generates native `SaveDataNN.sav` checkpoint catalogs for `golden_compare --save-goldens`. |
 | `write_seed` | Edits a native save slot via engine state and writes it back with native serialization. |

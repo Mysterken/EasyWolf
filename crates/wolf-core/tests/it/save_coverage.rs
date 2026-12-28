@@ -208,6 +208,7 @@ const EVENT_WORLD: Audited = Audited {
         ("databases", P, "SaveData.cdb"),
         ("common_events", T, "loaded from the game's data"),
         ("databases_at_boot", T, "loaded from the game's data"),
+        ("load_copy", T, "a host's copy of the files a load read"),
         ("common_selves", P, "SaveData.common_selves"),
         ("pictures", P, "SaveData.pictures"),
         (

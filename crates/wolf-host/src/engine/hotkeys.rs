@@ -8,6 +8,14 @@ impl EngineHost {
     /// back where a new game starts, facing down. The system variables are
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
+        self.record_action(StartAction::Title);
+        self.go_to_title();
+    }
+
+    /// [`Self::return_to_title`] as the game's own command 174 does it, which a replay does by
+    /// itself.
+    pub(super) fn go_to_title(&mut self) {
+        self.record_title_start();
         self.title_returns = self.title_returns.wrapping_add(1);
         self.reset_developer_recording();
         self.cancel_tap_to_walk();
@@ -72,7 +80,8 @@ impl EngineHost {
     /// The player's F12: back to the title as command 174 does it, and
     /// system variable 120 reads 1 so the title's events can tell.
     pub fn soft_reset(&mut self) {
-        self.return_to_title();
+        self.record_action(StartAction::SoftReset);
+        self.go_to_title();
         self.record_reset(RESET_BY_F12);
     }
 

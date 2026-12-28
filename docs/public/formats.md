@@ -24,7 +24,7 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 | `Save*.sav` | Saved game states (variable store & state) | Obfuscated, versioned container |
 | `.wolf` | Package container (`DXArchive` v3, v6, or v8) | `b"DX\x08\x00"` (v8 plaintext); XOR-masked `DX\x03\x00` / `DX\x06\x00` on disk (v3/v6) |
 | `.ewstate` | EasyWolf's own savestate: the whole running engine, mid-tick | `b"EWSTZ\0\x01\0"` (deflated) or `b"EWSTATE\0"` |
-| `.ewbug.zip` | EasyWolf bug bundle: two savestates, the input between them, a screenshot and the report | ZIP (`b"PK\x03\x04"`) |
+| `.ewbug.zip` | EasyWolf bug bundle: savestates, the input between them, a screenshot, the report and a copy of the save the game was loaded from | ZIP (`b"PK\x03\x04"`) |
 
 </div>
 
@@ -103,7 +103,29 @@ a plain ZIP archive: `manifest.json` (schema version 1: game, `Game.dat` version
 tile, replay base), `state.ewstate` (the moment it was taken), `pre_state.ewstate` (a rolling state
 3 to 6 seconds earlier), `screenshot.png`, `report.txt`, and `recent_input.jsonl` /
 `recent_mouse.jsonl` (the input from the pre-state's tick on, in the headless tools' script
-format, tick 0 being the pre-state's). `wolf_host::extract_state_from_bundle` opens either a bundle
+format, tick 0 being the pre-state's).
+
+Since 0.1.1 it also holds a long recording, so that a bug can be replayed from a save:
+
+- `start/`: the save files the game was loaded from, as they were read (the slot, the file the
+  engine keeps its pictures in, and `Save/System.sav`), under their own paths. There is none for a
+  new game. **This is a copy of the player's save.**
+- `start_state.ewstate`: a savestate of the first tick after the load or the new game.
+- `start_input.jsonl` and `start_mouse.jsonl`: every key and pointer change since, in the format of
+  `recent_*.jsonl`, tick 0 being the start state's. A line with an `action` field is something done
+  outside the game's keys (`f12`, `title`, `restart`, `choice`, `text`).
+- `previous_start/`: the same for the start before (save files, state and input up to the latest
+  start), while the two together are inside the limit.
+
+A recording is kept for at most 36 000 ticks (10 minutes at 60 a second) or 8 MiB of input per
+start. Past the limit the save and the first state stay and the input is left out. In
+`manifest.json`, `start` says `kind` (`save`, `new_game` or `unknown`), `save` (the file name),
+`tick`, `ticks` and `complete`; `previous_start` has the same fields or is `null`. A start is
+`unknown` when Developer Mode was turned on after it, or a savestate was restored since; no
+`start*` entry is written then. The `schema_version` stays 1: the entries are additions, and a
+bundle without them opens as before.
+
+`wolf_host::extract_state_from_bundle` opens either a bundle
 or a `.ewstate` file; `wolf-desktop --load-state` and the `replay_state` binary (`cargo run -p wolf-tools --bin replay_state`) take both. See
 [Diagnostics HUD & Telemetry](reference/diagnostics_hud.md#savestates-the-time-machine-and-bug-bundles-desktop).
 

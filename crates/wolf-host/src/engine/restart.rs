@@ -61,6 +61,11 @@ impl EngineHost {
         if let Some(renderer) = old.detach_gpu_renderer() {
             self.attach_gpu_renderer(renderer);
         }
+        // The developer's recording goes on through a restart, which it marks.
+        self.developer_recording = old.developer_recording.take();
+        self.reset_developer_recording();
+        self.record_action(StartAction::Restart);
+        self.sync_load_copy();
         // The saves and the files the game wrote, with the voice they speak with.
         let capacities = self.events.world.databases.bank_capacities();
         self.events.world.strings = std::mem::take(&mut old.events.world.strings);

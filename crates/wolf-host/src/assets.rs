@@ -2273,6 +2273,16 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_keeps_the_developer_recording_and_marks_it() {
+        let host = restarted_after("", |host| host.set_developer_recording_enabled(true));
+        assert!(host.developer_recording_enabled());
+        assert!(host.events.world.load_copy.wanted);
+        let bundle = host.build_bug_bundle_at("", &[], "test", 0).unwrap();
+        let start = crate::extract_start_from_bundle(&bundle, false).unwrap();
+        assert!(start.input.unwrap().contains("\"action\": \"restart\""));
+    }
+
+    #[test]
     fn restart_with_arguments_keeps_the_rng_tape_and_its_place() {
         use wolf_core::random::RandomSource as _;
         let host = restarted_after("", |host| {

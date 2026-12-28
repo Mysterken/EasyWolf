@@ -294,6 +294,7 @@ impl EngineHost {
         self.rehydrate_after_restore();
         // The recorded input and pre-states lead up to another moment of the game.
         self.reset_developer_recording();
+        self.forget_recorded_starts();
         Ok(StateRestoreReport {
             meta: file.meta.clone(),
             map_reloaded,

@@ -15,9 +15,21 @@
 //! | `screenshot.png` | the game's frame, without the overlay |
 //! | `report.txt` | the diagnostic report |
 //! | `recent_input.jsonl`, `recent_mouse.jsonl` | the input from `input_tick_base` on, tick 0 being that tick |
+//! | `start/…` | the save files the game was loaded from, as they were read; none for a new game |
+//! | `start_state.ewstate` | the savestate of the first tick after that load, or of the new game |
+//! | `start_input.jsonl`, `start_mouse.jsonl` | every input since, tick 0 being that state's |
+//! | `previous_start/…` | the same for the start before it, up to the latest start |
+//!
+//! The last four are the long recording ([`start`]).
+
+mod start;
+
+pub use start::{START_RECORDING_MAX_BYTES, START_RECORDING_MAX_TICKS, StartAction};
 
 use std::fmt::Write as _;
 use std::io;
+
+use self::start::{Origin, Segment, StartRecording};
 
 use super::input_ring::InputRing;
 use super::savestate::deflate_state;
@@ -42,6 +54,16 @@ pub const BUNDLE_REPORT: &str = "report.txt";
 pub const BUNDLE_INPUT: &str = "recent_input.jsonl";
 /// The bundle's pointer, as `run_scenario`'s `mouse.jsonl`.
 pub const BUNDLE_MOUSE: &str = "recent_mouse.jsonl";
+/// The folder of the latest start's save files.
+pub const BUNDLE_START_FOLDER: &str = "start/";
+/// The folder of the start before the latest, with its own state and input.
+pub const BUNDLE_PREVIOUS_START_FOLDER: &str = "previous_start/";
+/// The latest start's savestate.
+pub const BUNDLE_START_STATE: &str = "start_state.ewstate";
+/// The latest start's keys and actions.
+pub const BUNDLE_START_INPUT: &str = "start_input.jsonl";
+/// The latest start's pointer.
+pub const BUNDLE_START_MOUSE: &str = "start_mouse.jsonl";
 
 /// What Developer Mode records: the input ring and the two newest pre-states (uncompressed
 /// `EWSTATE` states, deflated only when a bundle takes one).
@@ -50,6 +72,7 @@ pub(super) struct DeveloperRecording {
     inputs: InputRing,
     older: Option<(u64, Vec<u8>)>,
     latest: Option<(u64, Vec<u8>)>,
+    start: StartRecording,
 }
 
 impl DeveloperRecording {
@@ -154,6 +177,121 @@ pub fn extract_state_from_bundle(
     })
 }
 
+/// A bundle's start, latest or earlier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleStart {
+    /// The savestate of the first tick.
+    pub state: Vec<u8>,
+    /// The save files, named as the game folder names them.
+    pub saves: Vec<(String, Vec<u8>)>,
+    /// The keys and actions (`start_input.jsonl`); `None` when the recording gave up.
+    pub input: Option<String>,
+    /// The pointer (`start_mouse.jsonl`).
+    pub mouse: Option<String>,
+}
+
+/// The latest start of the bundle `bytes`, or the one before it.
+///
+/// # Errors
+///
+/// The bundle does not read, or holds no such start.
+pub fn extract_start_from_bundle(bytes: &[u8], previous: bool) -> Result<BundleStart, String> {
+    let entries = crate::sideload::read_zip_directory(bytes).map_err(|error| error.to_string())?;
+    let folder = if previous {
+        BUNDLE_PREVIOUS_START_FOLDER
+    } else {
+        ""
+    };
+    let saves_folder = if previous {
+        BUNDLE_PREVIOUS_START_FOLDER
+    } else {
+        BUNDLE_START_FOLDER
+    };
+    let read = |name: &str| -> Result<Option<Vec<u8>>, String> {
+        entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| {
+                crate::sideload::read_zip_entry(bytes, entry).map_err(|error| error.to_string())
+            })
+            .transpose()
+    };
+    let text = |name: &str| -> Result<Option<String>, String> {
+        Ok(read(&format!("{folder}{name}"))?
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    let state = read(&format!("{folder}{BUNDLE_START_STATE}"))?.ok_or_else(|| {
+        let which = if previous { "earlier start" } else { "start" };
+        format!("the bundle holds no {which}: see `start` in its manifest.json")
+    })?;
+    let own = [BUNDLE_START_STATE, BUNDLE_START_INPUT, BUNDLE_START_MOUSE];
+    let mut saves = Vec::new();
+    for entry in &entries {
+        let Some(name) = entry.name.strip_prefix(saves_folder) else {
+            continue;
+        };
+        if !own.contains(&name) {
+            let data =
+                crate::sideload::read_zip_entry(bytes, entry).map_err(|error| error.to_string())?;
+            saves.push((name.to_owned(), data));
+        }
+    }
+    Ok(BundleStart {
+        state,
+        saves,
+        input: text(BUNDLE_START_INPUT)?,
+        mouse: text(BUNDLE_START_MOUSE)?,
+    })
+}
+
+/// The name of the file at the end of `path`.
+fn save_file_base_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The entries of a start: the save files below `saves_folder`, the state and the input below
+/// `folder`. A file name that would leave its folder is left out.
+fn start_entries(segment: &Segment, saves_folder: &str, folder: &str) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    if let Origin::Save(files) = &segment.origin {
+        for (name, bytes) in files {
+            if let Some(name) = crate::sideload::normalize_path(&name.replace('\\', "/")) {
+                out.push((format!("{saves_folder}{name}"), bytes.clone()));
+            }
+        }
+    }
+    out.push((
+        format!("{folder}{BUNDLE_START_STATE}"),
+        segment.state.clone(),
+    ));
+    if segment.complete {
+        out.push((
+            format!("{folder}{BUNDLE_START_INPUT}"),
+            segment.input_jsonl().into_bytes(),
+        ));
+        out.push((
+            format!("{folder}{BUNDLE_START_MOUSE}"),
+            segment.mouse_jsonl().into_bytes(),
+        ));
+    }
+    out
+}
+
+/// A start as `manifest.json` describes it.
+fn start_json(segment: &Segment) -> String {
+    let kind = match segment.origin {
+        Origin::Save(_) => "save",
+        Origin::NewGame { .. } => "new_game",
+    };
+    let save = segment
+        .save_name()
+        .map_or_else(|| "null".to_owned(), json_string);
+    format!(
+        "{{\"kind\": \"{kind}\", \"save\": {save}, \"tick\": {}, \"ticks\": {}, \"complete\": {}}}",
+        segment.tick, segment.ticks, segment.complete
+    )
+}
+
 /// `text` as a JSON string.
 fn json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -197,11 +335,20 @@ impl EngineHost {
     /// Starts or stops Developer Mode's recording: the input ring and the rolling pre-states.
     /// Turning it off forgets what was recorded; turning it on again while on keeps it.
     pub fn set_developer_recording_enabled(&mut self, enabled: bool) {
-        if enabled {
-            self.developer_recording.get_or_insert_with(Box::default);
-        } else {
+        if !enabled {
             self.developer_recording = None;
+        } else if self.developer_recording.is_none() {
+            let mut recording = Box::<DeveloperRecording>::default();
+            // Switched on before the first tick, this is a new game; later, the start is not
+            // known until the next load or return to the title.
+            if self.tick_count == 0 {
+                recording
+                    .start
+                    .begin_next_tick(Origin::NewGame { from_title: false });
+            }
+            self.developer_recording = Some(recording);
         }
+        self.sync_load_copy();
     }
 
     /// Whether Developer Mode's recording is on.
@@ -209,11 +356,70 @@ impl EngineHost {
         self.developer_recording.is_some()
     }
 
-    /// Forgets the recorded input and pre-states (the game went back to its title or was put
-    /// back by a savestate); the recording stays on.
+    /// Forgets the recorded input and pre-states of the last seconds (the game went back to its
+    /// title or was put back by a savestate); the recording stays on.
     pub(super) fn reset_developer_recording(&mut self) {
         if let Some(recording) = &mut self.developer_recording {
             recording.clear();
+        }
+    }
+
+    /// Asks command 220 for a copy of what it loads, only while Developer Mode records.
+    pub(super) fn sync_load_copy(&mut self) {
+        let copy = &mut self.events.world.load_copy;
+        copy.wanted = self.developer_recording.is_some();
+        copy.files = None;
+    }
+
+    /// The game loaded a save: it starts again with the next tick.
+    pub(super) fn record_loaded_game(&mut self) {
+        let files = self.events.world.load_copy.files.take();
+        if let (Some(recording), Some(files)) = (&mut self.developer_recording, files) {
+            recording.start.begin_next_tick(Origin::Save(files));
+        }
+    }
+
+    /// The game went back to its title: a new game, unless a load follows.
+    pub(super) fn record_title_start(&mut self) {
+        if let Some(recording) = &mut self.developer_recording {
+            recording
+                .start
+                .begin_next_tick(Origin::NewGame { from_title: true });
+        }
+    }
+
+    /// Records something done to the game from outside its keys.
+    pub(super) fn record_action(&mut self, action: StartAction) {
+        if let Some(recording) = &mut self.developer_recording {
+            recording.start.record_action(action);
+        }
+    }
+
+    /// Does `action` again, as a replay of `start_input.jsonl` does.
+    pub fn apply_start_action(&mut self, action: &StartAction) {
+        match action {
+            StartAction::SoftReset => self.soft_reset(),
+            StartAction::Title => self.return_to_title(),
+            // Command 1000 restarts the replay by itself.
+            StartAction::Restart => {}
+            StartAction::Text(key) => self.text_entry_key(key.clone()),
+            StartAction::Choice(row) => {
+                self.events.set_choice_cursor(*row);
+            }
+        }
+    }
+
+    /// The input the game sees on the tick about to run, for the long recording.
+    pub(super) fn record_start_input(&mut self, input: &InputSnapshot) {
+        if let Some(recording) = &mut self.developer_recording {
+            recording.start.record_input(input);
+        }
+    }
+
+    /// Forgets the starts too: a restored savestate puts the game where no start leads.
+    pub(super) fn forget_recorded_starts(&mut self) {
+        if let Some(recording) = &mut self.developer_recording {
+            recording.start.forget();
         }
     }
 
@@ -223,12 +429,15 @@ impl EngineHost {
         let Some(recording) = &self.developer_recording else {
             return;
         };
-        let raw = recording
-            .pre_state_due(tick)
-            .then(|| self.capture_state_raw());
+        let due = recording.pre_state_due(tick);
+        let starting = recording.start.is_pending();
+        let raw = (due || starting).then(|| self.capture_state_raw());
         let input = self.input;
         if let Some(recording) = &mut self.developer_recording {
-            if let Some(raw) = raw {
+            if let Some(raw) = raw.as_ref().filter(|_| starting) {
+                recording.start.begin(deflate_state(raw), tick);
+            }
+            if let Some(raw) = raw.filter(|_| due) {
                 recording.older = recording.latest.take();
                 recording.latest = Some((tick, raw));
             }
@@ -260,6 +469,14 @@ impl EngineHost {
             .as_ref()
             .map(|recording| recording.inputs.recent_mouse_jsonl(since_tick))
             .unwrap_or_default()
+    }
+
+    /// The long recording's limit, for the tests.
+    #[cfg(test)]
+    fn limit_start_recording(&mut self, ticks: u64, bytes: usize) {
+        if let Some(recording) = &mut self.developer_recording {
+            recording.start.limits = start::Limits { ticks, bytes };
+        }
     }
 
     /// A bug bundle of the game now (`.ewbug.zip`: `manifest.json`, `state.ewstate`,
@@ -316,6 +533,19 @@ impl EngineHost {
         files.push((BUNDLE_REPORT, report_text.as_bytes().to_vec()));
         files.push((BUNDLE_INPUT, self.recent_input_jsonl(base).into_bytes()));
         files.push((BUNDLE_MOUSE, self.recent_mouse_jsonl(base).into_bytes()));
+        let mut files: Vec<(String, Vec<u8>)> = files
+            .into_iter()
+            .map(|(name, bytes)| (name.to_owned(), bytes))
+            .collect();
+        if let Some(recording) = recording {
+            if let Some(current) = &recording.start.current {
+                files.extend(start_entries(current, BUNDLE_START_FOLDER, ""));
+            }
+            if let Some(previous) = &recording.start.previous {
+                let folder = BUNDLE_PREVIOUS_START_FOLDER;
+                files.extend(start_entries(previous, folder, folder));
+            }
+        }
         let stamp = i64::try_from(unix_seconds).unwrap_or(i64::MAX);
         let mut zip = crate::zip_writer::ZipWriter::new(Vec::new());
         for (name, bytes) in &files {
@@ -342,6 +572,13 @@ impl EngineHost {
             self.two_finger_cancel,
             self.events.world.no_clip
         );
+        let start = self.developer_recording.as_deref().map(|r| &r.start);
+        let latest = start
+            .and_then(|start| start.current.as_ref())
+            .map_or_else(|| "{\"kind\": \"unknown\"}".to_owned(), start_json);
+        let earlier = start
+            .and_then(|start| start.previous.as_ref())
+            .map_or_else(|| "null".to_owned(), start_json);
         let fields = [
             ("schema_version", BUG_BUNDLE_SCHEMA_VERSION.to_string()),
             ("engine_version", json_string(facts.engine_version)),
@@ -365,6 +602,8 @@ impl EngineHost {
             ("input_complete", facts.input_complete.to_string()),
             ("replay_ticks", json_option(replay_ticks)),
             ("host_switches", switches),
+            ("start", latest),
+            ("previous_start", earlier),
             (
                 "system_language",
                 json_string(self.events.world.variables.system_language.name()),

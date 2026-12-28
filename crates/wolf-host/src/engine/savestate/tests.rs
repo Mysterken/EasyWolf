@@ -9,7 +9,7 @@ use wolf_parsers::{EventCommand, WolfString};
 use super::*;
 use crate::files::MemoryFiles;
 
-fn command(command_type: u32, int_args: &[i32]) -> EventCommand {
+pub(crate) fn command(command_type: u32, int_args: &[i32]) -> EventCommand {
     EventCommand {
         command_type,
         int_args: int_args.to_vec(),

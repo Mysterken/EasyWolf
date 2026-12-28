@@ -277,6 +277,7 @@ const _: fn(&EventWorld) = |world| {
         // from the map (the event names).
         common_events: _,
         databases_at_boot: _,
+        load_copy: _,
         metrics: _,
         zero_volume_is_full: _,
         saves: _,

@@ -114,6 +114,14 @@ system.
   keys, `F2` edits its details and `Delete` removes it, after asking.
 - The export sheet calls the side button **Quick Actions**, as Settings does.
 
+## Bug bundles
+
+- A bug bundle (`F10` on desktop with Developer Mode on) now also holds the save
+  the game was loaded from and every input since, so a bug can be replayed from
+  that save. **It holds a copy of your save**: check before you share one.
+- For a bug to be replayable: save shortly before it, load that save, make the
+  bug happen and press `F10`, all within about a minute.
+
 ## Docker packager
 
 - The image no longer contains Google's Android tools, and is much smaller.

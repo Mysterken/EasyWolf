@@ -530,6 +530,16 @@ impl ControlInput {
     }
 }
 
+/// The save files command 220 read, kept only while a host asks for them ([`Self::wanted`]):
+/// the slot may be written over later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadCopy {
+    /// Whether a load is to keep the files it reads.
+    pub wanted: bool,
+    /// The files of the latest load, named as the game folder names them; the host takes them.
+    pub files: Option<Vec<(String, Vec<u8>)>>,
+}
+
 /// Everything events read and write besides the map: variables, databases,
 /// the common events they call, pictures, and the random numbers they roll.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -541,6 +551,8 @@ pub struct EventWorld {
     /// The databases as the game's files hold them, which a return to the title and a load
     /// start from again. `None` leaves [`Self::databases`] as the commands left them.
     pub databases_at_boot: Option<Rc<Databases>>,
+    /// A copy of the save files a load read, for a host that asks for one.
+    pub load_copy: LoadCopy,
     /// The common events that commands can call.
     pub common_events: CommonEvents,
     /// Every common event's self variables.

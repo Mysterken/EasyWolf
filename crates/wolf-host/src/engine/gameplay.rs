@@ -690,6 +690,10 @@ impl EngineHost {
     /// Enter answers the input with the text, Escape cancels it when the
     /// command allows (flag `0x1000`).
     pub fn text_entry_key(&mut self, key: EntryKey) {
+        if self.text_entry.is_none() {
+            return;
+        }
+        self.record_action(StartAction::Text(key.clone()));
         let Some(entry) = self.text_entry.as_mut() else {
             return;
         };

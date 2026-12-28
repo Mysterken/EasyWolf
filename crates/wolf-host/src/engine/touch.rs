@@ -123,7 +123,9 @@ impl EngineHost {
                     .choice_hit_layout()
                     .and_then(|layout| layout.option_at_assisted(at, settings));
                 match row {
-                    Some(option) if self.events.set_choice_cursor(option) => {}
+                    Some(option) if self.events.set_choice_cursor(option) => {
+                        self.record_action(StartAction::Choice(option));
+                    }
                     _ => return false,
                 }
             }
