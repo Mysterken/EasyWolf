@@ -687,8 +687,11 @@ impl LauncherScene {
                 LauncherUiEvent::ChangeIcon => LauncherEvent::ChangeIcon,
                 LauncherUiEvent::SaveDetails(at) => LauncherEvent::SaveDetails(at),
                 LauncherUiEvent::OpenDetails(at) => LauncherEvent::OpenDetails(at),
-                // Packaging games is the desktop shelf's: the sheet that sends these is off here.
-                LauncherUiEvent::OpenPackage(_)
+                // Packaging games and opening their folders are the desktop shelf's: the sheet and
+                // the menu that send these are off here.
+                LauncherUiEvent::OpenGameFolder(_)
+                | LauncherUiEvent::OpenSavesFolder(_)
+                | LauncherUiEvent::OpenPackage(_)
                 | LauncherUiEvent::RunPackage(_)
                 | LauncherUiEvent::OpenPackageFolder
                 | LauncherUiEvent::PackagePreset(_)

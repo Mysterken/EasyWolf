@@ -48,6 +48,9 @@ export component GameCard inherits Rectangle {
     in property <bool> is-focused: false;
     // The height of the title's block under the square well.
     in property <length> title-h: 46px;
+    // A computer's library: a click only selects, a double click launches.
+    in property <bool> selects: false;
+    callback chosen();
     callback launch();
     callback actions();
     // A right click, at a place in the window.
@@ -196,13 +199,19 @@ export component GameCard inherits Rectangle {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
                 root.long-fired = false;
+                root.chosen();
             }
             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
                 root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
         clicked => {
-            if (!root.long-fired) {
+            if (!root.long-fired && !root.selects) {
+                root.launch();
+            }
+        }
+        double-clicked => {
+            if (root.selects) {
                 root.launch();
             }
         }

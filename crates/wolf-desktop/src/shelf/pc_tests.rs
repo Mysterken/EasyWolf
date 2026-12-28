@@ -135,7 +135,7 @@ fn a_favorite_is_kept_and_the_favorites_filter_shows_it() {
     let mut again = rig.shelf();
     assert!(again.games[0].is_favorite);
     assert!(!again.games[1].is_favorite);
-    tap(&mut again, LauncherSpot::FavoritesChip);
+    tap(&mut again, LauncherSpot::SectionFavorites);
     assert_eq!(again.screen.shown_games(), [0]);
 }
 
@@ -453,7 +453,6 @@ fn ctrl_f_opens_the_search_and_types_in_it() {
     let mut shelf = rig.shelf();
     assert!(shelf.shortcut(KeyCode::KeyF, true));
     draw(&mut shelf);
-    assert!(shelf.screen.is_search_open());
     assert!(shelf.screen.wants_text_input());
 }
 
@@ -461,11 +460,7 @@ fn ctrl_f_opens_the_search_and_types_in_it() {
 fn f2_edits_the_focused_game_and_delete_asks_before_removing_it() {
     let rig = Rig::new("keys", &["Alpha", "Beta"]);
     let mut shelf = rig.shelf();
-    // Until the keys pick a game, F2 is the settings' and Delete nobody's.
-    assert!(!shelf.shortcut(KeyCode::Delete, false));
-    assert!(shelf.settings_key(KeyCode::F2, false));
-    assert!(shelf.settings_are_open());
-    assert!(shelf.settings_key(KeyCode::F2, false));
+    // One game is selected from the start, so F2 and Delete act on it.
     shelf.focus_key(NamedKey::ArrowRight);
     assert!(shelf.settings_key(KeyCode::F2, false));
     draw(&mut shelf);
@@ -513,6 +508,15 @@ fn counting(shelf: &mut Shelf) -> Rc<std::cell::RefCell<Vec<PickKind>>> {
 }
 
 #[test]
+fn f2_opens_the_settings_when_there_is_no_game() {
+    let rig = Rig::new("keys-empty", &[]);
+    let mut shelf = rig.shelf();
+    assert!(!shelf.shortcut(KeyCode::Delete, false));
+    assert!(shelf.settings_key(KeyCode::F2, false));
+    assert!(shelf.settings_are_open());
+}
+
+#[test]
 fn every_button_the_desktop_shows_does_something() {
     use LauncherSpot as S;
     // Where the button is (the sheet of the first game, its menu, or the window), the button,
@@ -531,7 +535,7 @@ fn every_button_the_desktop_shows_does_something() {
     let table: [(At, S, Did); 14] = [
         (At::Window, S::Settings, settings),
         (At::Window, S::Add, sheet),
-        (At::Window, S::Card(0), chosen),
+        (At::Window, S::SelectionPlay, chosen),
         (At::Sheet, S::Play, chosen),
         (At::Sheet, S::GameSettings, settings),
         (At::Sheet, S::FavoriteRow, starred),

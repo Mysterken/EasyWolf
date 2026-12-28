@@ -38,6 +38,7 @@ impl SlintLauncher {
     /// Lays the launcher out for a desktop with a mouse: cards of a steady size with as many
     /// columns as fit, what is under the pointer lit, and `search_key` as the key of the search.
     pub fn set_desktop(&mut self, search_key: &str) {
+        self.desktop = true;
         self.ui.global::<Env>().set_desktop(true);
         self.ui.set_search_key(SharedString::from(search_key));
         self.fresh = true;
@@ -64,6 +65,7 @@ impl SlintLauncher {
             .dispatch_event(WindowEvent::PointerPressed { position, button });
         self.window
             .dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.apply_search();
     }
 
     /// Lets Slint's animations and timers (a long press, a flick) catch up with the clock.
@@ -283,6 +285,16 @@ impl SlintLauncher {
             LauncherSpot::MenuSettings => ui.get_menu_settings_spot(),
             LauncherSpot::MenuExport => ui.get_menu_export_spot(),
             LauncherSpot::MenuRemove => ui.get_menu_remove_spot(),
+            LauncherSpot::MenuGameFolder => ui.get_menu_game_folder_spot(),
+            LauncherSpot::MenuSavesFolder => ui.get_menu_saves_folder_spot(),
+            LauncherSpot::MenuSavesManager => ui.get_menu_saves_manager_spot(),
+            LauncherSpot::MenuPatchManager => ui.get_menu_patch_manager_spot(),
+            LauncherSpot::SectionAll => ui.get_section_all_spot(),
+            LauncherSpot::SectionRecent => ui.get_section_recent_spot(),
+            LauncherSpot::SectionFavorites => ui.get_section_favorites_spot(),
+            LauncherSpot::SelectionPlay => ui.get_selection_play_spot(),
+            LauncherSpot::SizeStart => ui.get_size_start_spot(),
+            LauncherSpot::SizeEnd => ui.get_size_end_spot(),
         };
         #[allow(clippy::cast_possible_truncation)]
         let at = |logical: f32| (logical * self.scale).round() as i32;

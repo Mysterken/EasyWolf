@@ -138,6 +138,10 @@ export struct GameItem {
     is-favorite: bool,
     // Added by an import and not played since: a green dot on its card until it is started.
     is-new: bool,
+    // What a computer's library says of it: when it was last played, and the line under its
+    // title in the bar of the selected game.
+    played: string,
+    details: string,
 }
 
 export struct PatchItem {

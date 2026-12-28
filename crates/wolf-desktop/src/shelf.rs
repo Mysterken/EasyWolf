@@ -496,6 +496,8 @@ impl Shelf {
             LauncherUiEvent::ChangeIcon => self.pick(PickKind::Image),
             LauncherUiEvent::SaveDetails(at) => self.save_details(at),
             LauncherUiEvent::OpenPackage(at) => self.open_package(at),
+            LauncherUiEvent::OpenGameFolder(at) => self.open_game_folder(at),
+            LauncherUiEvent::OpenSavesFolder(at) => self.open_saves_folder(at),
             LauncherUiEvent::RunPackage(_) => self.run_package(),
             LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
             LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
@@ -730,9 +732,9 @@ impl Shelf {
         self.settings_touched(false);
     }
 
-    /// Whether the ring of the focus is drawn: the keys have picked a game.
-    fn focus_is_shown(&self) -> bool {
-        self.screen.input_hint_mode() == InputHintMode::Keyboard
+    /// Whether a game is selected, for F2 and Delete to act on.
+    fn has_selection(&self) -> bool {
+        self.screen.selected_game().is_some()
     }
 
     /// An arrow or Tab: the focus moves, and its ring shows.
@@ -756,9 +758,9 @@ impl Shelf {
         }
         match code {
             KeyCode::KeyF if command => self.screen.open_search(),
-            KeyCode::Delete if self.focus_is_shown() => self.screen.ask_focused_remove(),
+            KeyCode::Delete if self.has_selection() => self.screen.ask_focused_remove(),
             KeyCode::Backspace if command && cfg!(target_os = "macos") => {
-                self.focus_is_shown() && self.screen.ask_focused_remove()
+                self.has_selection() && self.screen.ask_focused_remove()
             }
             _ => false,
         }
@@ -781,7 +783,7 @@ impl Shelf {
                     self.session.toggle();
                 } else if self.screen.has_dialog() || self.screen.wants_text_input() {
                     return true;
-                } else if !self.focus_is_shown() || !self.screen.open_focused_details() {
+                } else if !self.has_selection() || !self.screen.open_focused_details() {
                     // Without a game picked by the keys, the key opens the settings.
                     self.open_settings();
                 }

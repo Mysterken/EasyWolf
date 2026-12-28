@@ -38,12 +38,15 @@ use wolf_host::settings::ThemeMode;
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
+mod desktop;
 mod dialogs;
 mod distribution;
 pub use self::distribution::{ExportProfile, ShownSettings};
 mod forms;
 mod library;
 use self::library::*;
+
+pub use desktop::{CARD_SIZES, SortColumn};
 mod frame;
 
 /// Something the player did on the launcher that is the host's to carry out. Indices are places in
@@ -147,6 +150,10 @@ pub enum LauncherUiEvent {
     /// A preset was picked in the distribution profile of the export sheet: the host answers with
     /// [`SlintLauncher::set_export_profile`], the switches of that preset.
     PackagePreset(PackPreset),
+    /// "Open Game Folder" of a computer's menu, for game `n` of the list.
+    OpenGameFolder(usize),
+    /// "Open Saves Folder" of a computer's menu, for game `n` of the list.
+    OpenSavesFolder(usize),
     /// "Save easywolf.toml" of the export sheet: the host reads
     /// [`SlintLauncher::export_profile`], writes the file and says how that went with
     /// [`SlintLauncher::set_export_profile_status`].
@@ -241,6 +248,26 @@ pub enum LauncherSpot {
     MenuExport,
     /// "Remove..." of that menu.
     MenuRemove,
+    /// "Open Game Folder" of a computer's menu.
+    MenuGameFolder,
+    /// "Open Saves Folder" of that menu.
+    MenuSavesFolder,
+    /// "Saves Manager..." of that menu.
+    MenuSavesManager,
+    /// "Patch Manager..." of that menu.
+    MenuPatchManager,
+    /// "All" of a computer's sidebar.
+    SectionAll,
+    /// "Recent" of the sidebar.
+    SectionRecent,
+    /// "Favorites" of the sidebar.
+    SectionFavorites,
+    /// "Play" of the bar of the selected game.
+    SelectionPlay,
+    /// The narrow end of the card size slider.
+    SizeStart,
+    /// The wide end of the card size slider.
+    SizeEnd,
     /// "Play Game" of the action sheet.
     Play,
     /// "Game Settings" of the action sheet.
@@ -641,6 +668,10 @@ pub struct SlintLauncher {
     /// no message and for an error, which stays until it is dismissed.
     notice_expires_at: Option<Duration>,
     font: Option<Arc<wolf_render::FontFace>>,
+    /// Laid out for a computer ([`Self::set_desktop`]).
+    desktop: bool,
+    /// What the view showed when the cards were last built.
+    shown_view: desktop::View,
     /// The scale a desktop draws at, whatever the window's size ([`Self::set_pixel_scale`]).
     pixel_scale: Option<f32>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
@@ -709,6 +740,8 @@ impl SlintLauncher {
             message_is_notice: false,
             notice_expires_at: None,
             font: None,
+            desktop: false,
+            shown_view: desktop::View::default(),
             pixel_scale: None,
             buffer: Vec::new(),
             size: (0, 0),
@@ -794,6 +827,8 @@ impl SlintLauncher {
         ui.on_toggle_favorite(with_index(LauncherUiEvent::ToggleFavorite));
         ui.on_save_details(with_index(LauncherUiEvent::SaveDetails));
         ui.on_change_icon(push(LauncherUiEvent::ChangeIcon));
+        ui.on_open_game_folder(with_index(LauncherUiEvent::OpenGameFolder));
+        ui.on_open_saves_folder(with_index(LauncherUiEvent::OpenSavesFolder));
         ui.on_open_package(with_index(LauncherUiEvent::OpenPackage));
         ui.on_run_export(with_index(LauncherUiEvent::RunPackage));
         ui.on_open_export_folder(push(LauncherUiEvent::OpenPackageFolder));
@@ -890,6 +925,14 @@ impl SlintLauncher {
             })
             .collect();
         self.ui.set_library_count(index(self.games.len()));
+        let recent = self
+            .games
+            .iter()
+            .filter(|g| g.last_played.is_some())
+            .count();
+        self.ui.set_recent_count(index(recent));
+        let favorites = self.games.iter().filter(|g| g.favorite).count();
+        self.ui.set_favorite_count(index(favorites));
         // The search row stays shut (a phone shows more cards) until the player opens it; it goes
         // with the library.
         if self.games.is_empty() {
@@ -938,6 +981,7 @@ impl SlintLauncher {
     /// Shows the library as `mode` (the front end restores the player's last choice with this).
     pub fn set_layout_mode(&mut self, mode: LayoutMode) {
         self.ui.set_layout_mode(mode.index());
+        self.apply_search();
         self.fresh = true;
     }
 
@@ -1146,6 +1190,8 @@ impl SlintLauncher {
 
 #[cfg(test)]
 mod cue_tests;
+#[cfg(test)]
+mod desktop_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

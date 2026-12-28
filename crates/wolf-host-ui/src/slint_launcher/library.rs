@@ -6,10 +6,14 @@ use super::*;
 impl SlintLauncher {
     /// Shows the cards the search field's text selects, in the order chosen, when either changed.
     pub(super) fn apply_search(&mut self) {
+        self.sync_selection();
+        let view = self.view();
+        let viewed = self.desktop && view != self.shown_view;
         let typed = self.ui.get_search_text().to_string();
         let sort = self.ui.get_sort_mode();
         let favorites_only = self.ui.get_favorites_only();
-        if typed != self.shown_query
+        if viewed
+            || typed != self.shown_query
             || sort != self.shown_sort
             || favorites_only != self.shown_favorites_only
         {
@@ -39,7 +43,19 @@ impl SlintLauncher {
 
     /// The component's item for game `at` of the list, its title drawn for `title_size` pixels.
     pub(super) fn game_item(&self, at: usize, game: &Game, title_size: f32) -> GameItem {
+        let (played, details) = if self.desktop {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            let played = super::desktop::played_text(game.last_played, now);
+            let details = Self::details_line(game, &played);
+            (played, details)
+        } else {
+            (String::new(), String::new())
+        };
         GameItem {
+            played: SharedString::from(played),
+            details: SharedString::from(details),
             id: index(at),
             title: self.label(&game.title, title_size, self.text_color()),
             source_label: SharedString::from(game.source_label),
@@ -93,6 +109,10 @@ impl SlintLauncher {
     /// The cards the search selects, in the order chosen, in the component. Each card keeps the
     /// place of its game in the library as its id, so that a tap on a sorted card reaches that game.
     pub(super) fn rebuild_games(&mut self) {
+        if self.desktop {
+            self.rebuild_for_desktop();
+            return;
+        }
         let needle = self.shown_query.to_lowercase();
         let mode = LauncherSortMode::from_index(self.ui.get_sort_mode());
         self.shown_sort = self.ui.get_sort_mode();
@@ -138,6 +158,23 @@ impl SlintLauncher {
             .collect();
         self.ui.set_games(ModelRc::new(VecModel::from(items)));
         self.keep_focus();
+        self.refresh_action_game();
+        self.fresh = true;
+    }
+
+    /// [`Self::rebuild_games`] on a computer: the section chosen, the column's order, and the
+    /// selection kept on its game.
+    fn rebuild_for_desktop(&mut self) {
+        let selected = self.selected_game();
+        self.shown_view = self.view();
+        let items: Vec<GameItem> = self
+            .desktop_order()
+            .into_iter()
+            .map(|(at, game)| self.game_item(at, game, 15.0))
+            .collect();
+        self.ui.set_games(ModelRc::new(VecModel::from(items)));
+        self.leave_update();
+        self.keep_selection(selected);
         self.refresh_action_game();
         self.fresh = true;
     }
