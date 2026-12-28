@@ -1087,6 +1087,19 @@ impl SlintOverlay {
         self.apply_theme();
     }
 
+    /// Gives back the frame, a window's worth of pixels, for a modal that is put aside. The
+    /// component stays; the next [`Self::resize`] makes the frame again and draws it in full.
+    pub(crate) fn release_frame(&mut self) {
+        self.buffer = Vec::new();
+        self.dirty.clear();
+    }
+
+    /// The pixels of the frame the modal holds.
+    #[cfg(test)]
+    pub(crate) fn frame_len(&self) -> usize {
+        self.buffer.capacity()
+    }
+
     /// Takes `ui_scale` as the player's interface size and, if the window has a size and the
     /// scale it gives differs, applies it and draws the modal again.
     fn follow_ui_scale(&mut self, ui_scale: f32) {

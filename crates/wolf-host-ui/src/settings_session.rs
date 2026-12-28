@@ -237,8 +237,9 @@ pub struct SettingsSession {
     /// The Material modal Slint draws and takes the pointer for, while the modal is open (and a
     /// drawer slides out).
     slint: Option<SlintOverlay>,
-    /// The modal that was last closed, kept with its frame buffer for the next opening: making
-    /// its component again is what an opening would otherwise wait for.
+    /// The modal that was last closed, kept for the next opening without its frame: making its
+    /// component again is what an opening would otherwise wait for, and the frame is drawn in
+    /// full then anyway.
     slint_parked: Option<SlintOverlay>,
     /// The layer holds the Slint modal's frame.
     layer_is_slint: bool,
@@ -895,6 +896,9 @@ impl SettingsSession {
             };
             if retire {
                 self.slint_parked = self.slint.take();
+                if let Some(parked) = &mut self.slint_parked {
+                    parked.release_frame();
+                }
                 // The next opening draws the backdrop anew.
                 self.layer_is_slint = false;
             }
