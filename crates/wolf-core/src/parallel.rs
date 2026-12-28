@@ -250,7 +250,7 @@ impl ParallelCommonEvents {
 
     /// Answers the open prompts of the parallel common events with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
-    pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
+    pub fn answer_prompt(&mut self, input: &ControlInput, world: &mut EventWorld) -> bool {
         let mut answered = false;
         for run in self.windows_mut().filter(|run| run.has_prompt()) {
             answered |= run.answer_prompt(input, world);
@@ -529,7 +529,7 @@ impl ParallelMapEvents {
 
     /// Answers the open prompts of the parallel pages with `input`
     /// ([`EventInterpreter::answer_prompt`]). True if one was answered.
-    pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
+    pub fn answer_prompt(&mut self, input: &ControlInput, world: &mut EventWorld) -> bool {
         let mut answered = false;
         for run in self.windows_mut().filter(|run| run.has_prompt()) {
             answered |= run.answer_prompt(input, world);

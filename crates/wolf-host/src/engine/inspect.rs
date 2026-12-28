@@ -8,8 +8,21 @@ use wolf_render::{Camera2D, Color, InlineImages, TapRing, Texture, WindowSkin};
 
 use super::EngineHost;
 use crate::Refusal;
+use crate::history::MessageHistory;
 
 impl EngineHost {
+    /// What the player was told since the game was opened.
+    pub fn history(&self) -> &MessageHistory {
+        &self.history
+    }
+
+    /// Moves what the game said since the last call into the history.
+    pub(super) fn collect_history(&mut self) {
+        for said in self.events.world.said.take() {
+            self.history.record(said);
+        }
+    }
+
     /// The Windows host the engine stands for ([`wolf_core::HostLocale`]); Japanese until a front
     /// end sets it.
     pub fn host_locale(&self) -> wolf_core::HostLocale {

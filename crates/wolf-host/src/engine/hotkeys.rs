@@ -16,6 +16,8 @@ impl EngineHost {
     /// itself.
     pub(super) fn go_to_title(&mut self) {
         self.record_title_start();
+        self.collect_history();
+        self.history.push(crate::history::HistoryEntry::Title);
         self.title_returns = self.title_returns.wrapping_add(1);
         self.reset_developer_recording();
         // What a finger or a screen probe still had to do belongs to the game that ends.

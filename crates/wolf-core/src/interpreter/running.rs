@@ -100,6 +100,7 @@ impl RunningEvent {
         input: &ControlInput,
         window: &ChoiceWindow<'_>,
         sounds: &mut Vec<SoundEffect>,
+        picked: &mut Option<String>,
     ) -> bool {
         // The window reads no keys until the message above it is all shown.
         if window.typewriter_gate && self.message_above_unfinished() {
@@ -125,6 +126,11 @@ impl RunningEvent {
             .map(|rules| rules.frame(prompt.options.len(), input));
         let mut played = Vec::new();
         let target = answer_choice(prompt, input, mouse, &mut played);
+        // A cancel is not something the player said.
+        if played.contains(&SYSTEM_CHOICE_CONFIRM_SE) && !played.contains(&SYSTEM_CHOICE_CANCEL_SE)
+        {
+            picked.clone_from(&prompt.options.get(prompt.cursor).cloned());
+        }
         sounds.extend(played.into_iter().filter_map(|n| window.sound(n)));
         let Some(target) = target else {
             return false;

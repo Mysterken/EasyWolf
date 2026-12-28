@@ -48,7 +48,7 @@ pub(super) fn step_prompts_and_input(
 /// Command 101: the message is shown, and a choice that follows it at once opens with it.
 fn show_message(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) -> Step {
     let (command, at) = (cx.command, cx.at);
-    split_world!(world, cx => scope, text_encoding, frame_step, map_info);
+    split_world!(world, cx => scope, text_encoding, frame_step, map_info, said);
     let compat = map_info.compat;
     let raw = command.str_args.first().map_or("", |s| s.as_str());
     // the face line's number goes to system
@@ -58,6 +58,9 @@ fn show_message(cx: &Cmd<'_>, event: &mut RunningEvent, world: &mut EventWorld) 
     }
     let message = scope.message(raw, (*text_encoding, *frame_step), compat);
     let text = message.text.clone();
+    if !text.is_empty() {
+        said.push(Said::Message(text.clone()));
+    }
     let compiled = scope.compiled_message(raw);
     scope
         .vars

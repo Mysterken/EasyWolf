@@ -6,6 +6,7 @@ use wolf_render::FrameBuffer;
 
 use super::savestate::deflate_state;
 use super::*;
+use crate::history::HistoryEntry;
 use crate::moments::{self, GameFingerprint, MomentFiles, MomentHeader, MomentKind, MomentProblem};
 
 /// The files read at the start whose change makes a game another one.
@@ -201,6 +202,7 @@ impl EngineHost {
             return Err(unreadable);
         }
         self.record_moment_start();
+        self.history.push(HistoryEntry::WentBack);
         Ok(())
     }
 

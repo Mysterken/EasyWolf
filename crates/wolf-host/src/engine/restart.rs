@@ -81,6 +81,9 @@ impl EngineHost {
             .variables
             .keep_clock_tape(old.events.world.variables.clock_tape());
         self.speech = std::mem::take(&mut old.speech);
+        // What the player was told is theirs to read on.
+        old.collect_history();
+        self.history = std::mem::take(&mut old.history);
         if let Some(clock) = old.clock.take() {
             self.set_clock(clock);
         }

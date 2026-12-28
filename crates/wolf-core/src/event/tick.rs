@@ -346,14 +346,15 @@ impl EventRunner {
             || self.parallel.choosing().is_some();
         self.steer_hero(player, busy, &keys.control, events, collision);
         if keys.prompt_open {
-            self.interpreter.answer_prompt(&keys.control, &self.world);
+            self.interpreter
+                .answer_prompt(&keys.control, &mut self.world);
         }
         if keys.map_prompt {
             self.parallel_events
-                .answer_prompt(&keys.control, &self.world);
+                .answer_prompt(&keys.control, &mut self.world);
         }
         if keys.common_prompt {
-            self.parallel.answer_prompt(&keys.control, &self.world);
+            self.parallel.answer_prompt(&keys.control, &mut self.world);
         }
         self.refresh_routes_running(events);
     }

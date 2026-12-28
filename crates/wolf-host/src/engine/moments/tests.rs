@@ -124,3 +124,30 @@ fn a_moment_is_refused_while_the_screen_changes_or_a_text_is_typed() {
     host.events.world.screen_transition.frozen = false;
     assert_eq!(host.moment_blocker(), None);
 }
+
+#[test]
+fn what_was_said_stays_through_going_back_and_the_title() {
+    use crate::engine::savestate::tests::command;
+    use crate::history::HistoryEntry;
+
+    let mut message = command(101, &[]);
+    message.str_args = vec![wolf_parsers::WolfString::new("Mira\n「Hello.」")];
+    let mut host = busy_game();
+    host.map.events[0].pages[0].commands = vec![message];
+    host.events.reset_actors(&host.map.events);
+    run(&mut host, 2);
+    let files = Files::default();
+    let taken = host.capture_moment(1).unwrap().encode();
+    let name = moments::add(&files, 1, MomentKind::Player, &taken).unwrap();
+    host.go_back_to_moment(&files, &name, 2, false).unwrap();
+    host.return_to_title();
+    let lines: Vec<String> = host.history().entries().map(HistoryEntry::line).collect();
+    assert_eq!(
+        lines,
+        [
+            "「Hello.」",
+            "Went back to an earlier moment",
+            "Returned to the title"
+        ]
+    );
+}

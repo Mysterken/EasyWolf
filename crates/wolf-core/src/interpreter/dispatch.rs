@@ -321,7 +321,12 @@ fn answer_waits(
             databases: &world.databases,
             typewriter_gate: false,
         };
-        if !event.answer_choice(input, &window, sounds) {
+        let mut picked = None;
+        let answered = event.answer_choice(input, &window, sounds, &mut picked);
+        if let Some(picked) = picked {
+            world.said.push(Said::Choice(picked));
+        }
+        if !answered {
             return false;
         }
         *input = Cow::Owned(input.without_presses());

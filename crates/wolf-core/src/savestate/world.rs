@@ -278,6 +278,7 @@ const _: fn(&EventWorld) = |world| {
         common_events: _,
         databases_at_boot: _,
         load_copy: _,
+        said: _,
         metrics: _,
         zero_volume_is_full: _,
         saves: _,

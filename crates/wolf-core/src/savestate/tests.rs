@@ -243,8 +243,8 @@ fn a_left_window_round_trips_and_can_still_be_answered() {
             let keys = if press { &confirm } else { &input };
             restored
                 .parallel_events
-                .answer_prompt(keys, &restored.world);
-            restored.parallel.answer_prompt(keys, &restored.world);
+                .answer_prompt(keys, &mut restored.world);
+            restored.parallel.answer_prompt(keys, &mut restored.world);
         }
         assert_eq!(restored.message(), None);
         // Answered, it is saved no more.

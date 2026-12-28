@@ -2,6 +2,7 @@
 //! over a [`GameFiles`] `Data` folder.
 
 use std::cell::{Cell, RefCell};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Write as _;
@@ -69,6 +70,7 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};
 use crate::fonts::{FontFace, FontLibrary, HostFonts, assign_fonts_on_demand, primary_face};
+use crate::history::MessageHistory;
 use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
     Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
@@ -808,6 +810,8 @@ pub struct EngineHost {
     halted_by: Option<Refusal>,
     /// The hash of the files read at the start, once a moment needed it.
     game_hash: std::cell::OnceCell<u64>,
+    /// What the player was told since the game was opened.
+    history: MessageHistory,
     /// The guard on the game's files, to learn whether a read met protected data.
     protection_guard: Option<Arc<ProtectionGuard>>,
     /// The read-ahead cache below the guard: the files a map refers to are read on worker threads
@@ -1230,6 +1234,7 @@ impl EngineHost {
             should_exit: false,
             halted_by: None,
             game_hash: std::cell::OnceCell::new(),
+            history: MessageHistory::default(),
             title_returns: 0,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
@@ -1443,6 +1448,7 @@ impl EngineHost {
             ticks += 1;
         }
         self.input.mouse = mouse;
+        self.collect_history();
         if let Some(arguments) = self.pending_restart.take() {
             self.restart_with_arguments(&arguments);
         }

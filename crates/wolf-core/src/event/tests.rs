@@ -2585,6 +2585,14 @@ fn choices_take_cursor_and_cancel_presses() {
     assert_eq!(runner.interpreter.choices(), None);
     let picked = runner.tick(&mut player, &held(None, false), &events, &world);
     assert_eq!(picked, shown("No!"));
+    // A host is told the pick and both messages, in the order the player met them.
+    assert_eq!(
+        runner.world.said.take(),
+        [
+            crate::Said::Choice("No".to_owned()),
+            crate::Said::Message("No!".to_owned()),
+        ]
+    );
 }
 
 #[test]
