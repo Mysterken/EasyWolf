@@ -593,6 +593,9 @@ export component GameSheet inherits Rectangle {
             property <length> fixed-h: page.side ? 50px : game-col.preferred-height + 49px;
             content-height: Math.max(self.height, self.fixed-h + (page.side ? 0px : 180px), page.side ? game-col.preferred-height : 0px);
             property <length> left-w: page.side ? Math.min(320px, self.width * 0.4) : self.width;
+            // One of the three columns of the actions of a sheet held sideways, between the
+            // margins of 16px and with 4px between them.
+            property <length> column: (page.left-w - 40px) / 3;
             game-col := VerticalLayout {
                 x: 0px;
                 y: 0px;
@@ -642,6 +645,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.favorite;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Favorite";
                         glyph: Glyphs.star;
                         marked: root.action-item.is-favorite;
@@ -650,6 +655,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.settings;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Settings";
                         glyph: Glyphs.gear;
                     }
@@ -657,6 +664,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.edit;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Edit";
                         glyph: Glyphs.pencil;
                     }
@@ -664,6 +673,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.package;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Package";
                         glyph: Glyphs.box;
                     }
@@ -671,6 +682,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.home;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Home screen";
                         glyph: Glyphs.home-screen;
                     }
@@ -681,6 +694,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.package;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Package";
                         glyph: Glyphs.box;
                     }
@@ -688,6 +703,8 @@ export component GameSheet inherits Rectangle {
                         control: SheetControl.home;
                         stacked: true;
                         horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
                         text: "Home screen";
                         glyph: Glyphs.home-screen;
                     }

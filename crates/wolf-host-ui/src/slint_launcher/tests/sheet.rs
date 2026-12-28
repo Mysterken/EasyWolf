@@ -425,3 +425,25 @@ fn a_notice_shows_over_the_sheet_and_can_be_dismissed_there() {
     assert_eq!(launcher.take_events(), [LauncherUiEvent::DismissMessage]);
     assert!(launcher.has_dialog(), "and the sheet stays");
 }
+
+#[test]
+fn a_sheet_held_sideways_keeps_its_actions_in_columns() {
+    let mut launcher = sheet_launcher(SIDEWAYS);
+    launcher.open_focused_or_first();
+    let at = |control| {
+        let keys = launcher.ui.global::<SheetKeys<'_>>();
+        keys.set_probe(SheetControl::None);
+        slint::platform::update_timers_and_animations();
+        keys.set_probe_at(0);
+        keys.set_probe(control);
+        slint::platform::update_timers_and_animations();
+        keys.get_found().x
+    };
+    let (favorite, settings) = (at(SheetControl::Favorite), at(SheetControl::Settings));
+    let (package, home) = (at(SheetControl::Package), at(SheetControl::Home));
+    assert!(
+        (package - favorite).abs() < 1.0,
+        "{package} under {favorite}"
+    );
+    assert!((home - settings).abs() < 1.0, "{home} under {settings}");
+}
