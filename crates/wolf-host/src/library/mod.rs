@@ -170,6 +170,8 @@ pub struct Session {
     pub audio: Box<dyn AudioHandle>,
     /// The SoundFont the game's MIDI music plays through, if any was found, as the log names it.
     pub soundfont: Option<String>,
+    /// Where the game's saves go; `None` keeps none.
+    pub saves: Option<PathBuf>,
 }
 
 /// What the launcher lists and starts.
@@ -612,6 +614,7 @@ pub fn start_session(
     host.add_fonts_of_game_and_system(fonts);
     seed_random(&mut host);
     Ok(Session {
+        saves: save_folder.map(Path::to_path_buf),
         host,
         fps,
         audio: audio.handle,

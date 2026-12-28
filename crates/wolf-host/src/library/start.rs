@@ -263,6 +263,7 @@ impl DiskLibrary {
         seed_random(&mut host);
         Ok((
             Session {
+                saves: save_folder,
                 host,
                 fps,
                 audio: audio.handle,

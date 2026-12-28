@@ -192,6 +192,26 @@ impl MobileApp {
         }
     }
 
+    /// Gives "Save anywhere" the folder of the running game's moments, beside its saves;
+    /// `None` (the library, a game that runs unsaved) keeps none.
+    pub(crate) fn keep_moments(&mut self, saves: Option<&std::path::Path>) {
+        use wolf_host::moments::MomentFolder;
+        self.session.close_panel();
+        let folder = saves.map(MomentFolder::beside);
+        self.session
+            .set_moment_files(folder.map(|folder| Box::new(folder) as _));
+    }
+
+    /// Tells the session the time: what a new moment is stamped with.
+    fn stamp_moment_time(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let offset = self.utc_offset(i64::try_from(now.as_secs()).unwrap_or(i64::MAX));
+        self.session
+            .set_moment_time(u64::try_from(now.as_millis()).unwrap_or(u64::MAX), offset);
+    }
+
     /// Saves whatever is left, at the moments the app can end without notice.
     pub(super) fn flush_settings(&mut self) {
         self.save_settings(false);
@@ -223,10 +243,11 @@ impl MobileApp {
         }
         self.take_gamepad_bindings();
         self.serve_about();
-        let open = self.session.is_open();
+        let open = self.session.freezes_game();
         if open && !was_open {
             self.release_touches();
         }
+        self.stamp_moment_time();
         self.apply_settings();
         self.save_settings(open && !self.modal_fingers.is_empty());
         // "Customize Touch Layout" closed the modal: the editor opens over the paused game.

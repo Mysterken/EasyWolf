@@ -215,12 +215,12 @@ impl MobileApp {
         // Every phase of a touch on the open modal draws it again, whether or not it changed
         // anything: on the library screen no tick comes to do it, and a frame the pointer
         // changed (a pressed tint, a lifted finger) must reach the glass.
-        if self.session.is_open() || self.modal_fingers.contains(&id) {
+        if self.session.freezes_game() || self.modal_fingers.contains(&id) {
             self.overlay_dirty = true;
         }
         match phase {
             TouchPhase::Started => {
-                let was_open = self.session.is_open();
+                let was_open = self.session.freezes_game();
                 if !self.session.press(px, py, width, height) {
                     return false;
                 }
@@ -246,7 +246,7 @@ impl MobileApp {
                 } else {
                     self.session.cancel();
                 }
-                let open = self.session.is_open();
+                let open = self.session.freezes_game();
                 self.settings_touched(open);
                 true
             }
@@ -267,13 +267,13 @@ impl MobileApp {
                 let (width, height) = self.screen;
                 #[allow(clippy::cast_possible_truncation)]
                 let (px, py) = (x.round() as i32, y.round() as i32);
-                let was_open = self.session.is_open();
+                let was_open = self.session.freezes_game();
                 if !self.session.quick_bar_press(id, px, py, width, height) {
                     return false;
                 }
                 self.quick_fingers.insert(id);
                 self.overlay_dirty = true;
-                if self.session.is_open() != was_open {
+                if self.session.freezes_game() != was_open {
                     self.settings_touched(was_open);
                 }
                 true
@@ -382,7 +382,7 @@ impl MobileApp {
             self.pointer_at.1.round() as i32,
         );
         let (width, height) = self.screen;
-        let took = if self.session.is_open() {
+        let took = if self.session.freezes_game() {
             self.session.scroll(x, y, dx, dy, width, height)
         } else if let Mode::Launcher(scene) = &mut self.mode {
             scene.scroll(x, y, dx, dy)
@@ -488,7 +488,7 @@ impl MobileApp {
             return;
         }
         // The modal covers the panel; a finger that lands on the open panel is its own.
-        if !self.session.is_open()
+        if !self.session.freezes_game()
             && ((phase == TouchPhase::Started && self.host.hud.is_open())
                 || self.panel_fingers.contains_key(&id))
         {
@@ -557,7 +557,7 @@ impl MobileApp {
         if let (TouchPhase::Started, Mode::Launcher(scene)) = (phase, &mut self.mode) {
             scene.set_input_hint_mode(InputHintMode::Touch);
         }
-        if (self.session.is_open() || self.modal_fingers.contains(&id))
+        if (self.session.freezes_game() || self.modal_fingers.contains(&id))
             && self.settings_touch(id, phase, x, y)
         {
             return;
@@ -607,7 +607,7 @@ impl MobileApp {
         if !self.tracker.take_settings_request() || !self.settings_menu_enabled() {
             return false;
         }
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         self.session.toggle();
         self.settings_touched(was_open);
         self.spent_fingers.insert(id);
@@ -710,7 +710,7 @@ impl MobileApp {
 
     /// Whether the stick steps a focus (the library, the settings drawer) and does not walk.
     pub(super) fn stick_navigates(&self) -> bool {
-        matches!(self.mode, Mode::Launcher(_)) || self.session.is_open()
+        matches!(self.mode, Mode::Launcher(_)) || self.session.freezes_game()
     }
 
     /// Milliseconds since the app began.
@@ -735,7 +735,7 @@ impl MobileApp {
 
     /// One step of the focus toward `direction`.
     pub(super) fn step_with_stick(&mut self, direction: StickDirection) {
-        if self.session.is_open() {
+        if self.session.freezes_game() {
             let was_open = true;
             let nav = match direction {
                 StickDirection::Up => SettingsNav::Up,
@@ -814,16 +814,18 @@ impl MobileApp {
         }
         // The input box has the keyboard while it is open; a release always lets go.
         let typing = self.host.text_entry.is_some();
-        if !typing && state.is_pressed() && self.developer_key(logical, repeat) {
+        if !typing && state.is_pressed() && self.app_key(logical, repeat) {
             return;
         }
-        if !typing || !state.is_pressed() {
+        // A repeat adds nothing to a key held: without its press, it is the button that closed
+        // the settings or a panel, still down.
+        if !state.is_pressed() || (!typing && !repeat) {
             let routed = back_as_cancel(logical, self.settings_menu_enabled());
             self.hardware_keys
                 .key(routed.as_ref().unwrap_or(logical), state);
             // A button the player bound to the settings opens them like F2.
             if self.hardware_keys.take_settings_request() && self.settings_menu_enabled() {
-                let was_open = self.session.is_open();
+                let was_open = self.session.freezes_game();
                 self.session.toggle();
                 self.settings_touched(was_open);
                 return;
@@ -836,6 +838,11 @@ impl MobileApp {
         } else if back && state.is_pressed() && !repeat {
             self.game_back();
         }
+    }
+
+    /// A key the app takes from the game: the developer's, and a panel's. True when it did.
+    fn app_key(&mut self, logical: &Key, repeat: bool) -> bool {
+        self.developer_key(logical, repeat) || !repeat && self.open_panel_key(logical)
     }
 
     /// Hold-repeat of the D-pad and the arrows on the library and in the settings drawer, where
@@ -959,7 +966,7 @@ impl MobileApp {
         {
             scene.set_input_hint_mode(mode);
         }
-        if self.session.is_open() && self.settings_key(logical, state, repeat) {
+        if self.session.freezes_game() && self.settings_key(logical, state, repeat) {
             return;
         }
         if !state.is_pressed() {
@@ -1062,7 +1069,7 @@ impl MobileApp {
         if !state.is_pressed() {
             return false;
         }
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         // A line of the gamepad list waits for a controller button: it takes the key.
         if self.gamepad_capture_key(logical) {
             self.settings_touched(was_open);
@@ -1072,6 +1079,15 @@ impl MobileApp {
         let toggle = matches!(logical, Key::Named(NamedKey::F2)) || is_pad_start(logical);
         if !was_open && (!toggle || self.host.text_entry.is_some()) {
             return false;
+        }
+        if let Some(panel) = self.session.panel()
+            && self.panel_key(logical) == Some(panel)
+        {
+            if !repeat {
+                self.session.close_panel();
+                self.settings_touched(true);
+            }
+            return true;
         }
         if toggle {
             if !repeat {
@@ -1085,6 +1101,35 @@ impl MobileApp {
             self.settings_touched(was_open);
         }
         true
+    }
+
+    /// The panel `logical` opens and closes: Page Up and Select the messages, Page Down and
+    /// the right stick "Save anywhere". A button the player rebound keeps its own job.
+    fn panel_key(&self, logical: &Key) -> Option<PlayPanelKind> {
+        if self.hardware_keys.is_bound(logical) {
+            return None;
+        }
+        match logical {
+            Key::Named(NamedKey::PageUp) | Key::Unidentified(NativeKey::Android(pad::SELECT)) => {
+                Some(PlayPanelKind::Messages)
+            }
+            Key::Named(NamedKey::PageDown) | Key::Unidentified(NativeKey::Android(pad::THUMBR)) => {
+                Some(PlayPanelKind::SaveAnywhere)
+            }
+            _ => None,
+        }
+    }
+
+    /// A panel's key over the game. False where the press is the game's.
+    fn open_panel_key(&mut self, logical: &Key) -> bool {
+        let opened = !self.host.hud.is_open()
+            && self
+                .panel_key(logical)
+                .is_some_and(|panel| self.session.toggle_panel(panel));
+        if opened {
+            self.settings_touched(false);
+        }
+        opened
     }
 
     /// Text the input method committed. Soft keyboards send their Enter / Done

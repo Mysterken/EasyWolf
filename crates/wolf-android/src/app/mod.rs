@@ -26,7 +26,9 @@ use wolf_host::{
     AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, MappedPoint,
     MemoryPressureLevel, PlayerSettings, PointerInput, SettingsNav, SpeechEngine,
 };
-use wolf_host_ui::{InputHintMode, SettingsContext, SettingsPresentation, SettingsSession};
+use wolf_host_ui::{
+    InputHintMode, PlayPanelKind, SettingsContext, SettingsPresentation, SettingsSession,
+};
 
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 
@@ -545,7 +547,7 @@ impl MobileApp {
     /// Opens the settings of the running game as a drawer from the right edge; a game's fingers
     /// and keys are let go, as the game stands still while it is open.
     fn open_game_drawer(&mut self) {
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         self.session.open();
         self.settings_touched(was_open);
     }
@@ -564,7 +566,7 @@ impl MobileApp {
             self.session.take_keyboard_request(),
         ]
         .contains(&true);
-        let typing = (!self.session.is_open()
+        let typing = (!self.session.freezes_game()
             && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input()))
             || self.editor_wants_text()
             || self.session.is_typing_gamepad_query();
@@ -651,7 +653,7 @@ impl ApplicationHandler for MobileApp {
                         // The settings modal is the only thing drawn over the library; closed, it
                         // and the layer a game left behind hold nothing.
                         self.session.release_frames();
-                        let layer = self.session.is_open().then(|| {
+                        let layer = self.session.freezes_game().then(|| {
                             self.session.compose(
                                 width,
                                 height,
@@ -717,7 +719,7 @@ impl ApplicationHandler for MobileApp {
             let animating = self.session.is_animating();
             // Taken every turn, whatever the other reasons: a request is never left for later.
             let dirty = std::mem::take(&mut self.overlay_dirty);
-            let session_open = self.session.is_open();
+            let session_open = self.session.freezes_game();
             if report.ticks > 0 || dirty || animating || (session_open && dirty) {
                 presenter.window.request_redraw();
             }

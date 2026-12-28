@@ -1624,6 +1624,7 @@ impl GameLibrary for FakeLibrary {
             fps: 30,
             audio: Box::new(NoAudioHandle),
             soundfont: None,
+            saves: None,
         })
     }
 
@@ -7414,4 +7415,31 @@ fn an_earlier_copy_of_a_save_is_restored_after_asking() {
     tap_spot(&mut rig.app, LauncherSpot::ConfirmRestoreCopy);
     assert_eq!(rig.read_save("SaveData01.sav").unwrap(), b"first");
     assert_eq!(rig.scene().saves_view().copies.len(), 2);
+}
+
+#[test]
+fn a_controller_opens_the_panels_and_back_closes_them() {
+    let pad_key = |code| Key::Unidentified(NativeKey::Android(code));
+    let mut app = app();
+    app.on_key(&pad_key(pad::SELECT), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), Some(PlayPanelKind::Messages));
+    app.on_key(&pad_key(pad::SELECT), None, ElementState::Released, false);
+    app.on_key(&back(), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), None);
+    assert!(!app.session.is_open(), "Back opens no settings behind it");
+
+    // B closes it and is still down: its repeats are not the game's cancel.
+    app.on_key(&pad_key(pad::SELECT), None, ElementState::Pressed, false);
+    app.on_key(&pad_key(pad::B), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), None);
+    app.on_key(&pad_key(pad::B), None, ElementState::Pressed, true);
+    assert!(!app.hardware_keys.snapshot().cancel);
+
+    // This game keeps no moments: the right stick's button stays the game's.
+    app.on_key(&pad_key(pad::THUMBR), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), None);
+    assert_eq!(
+        app.hardware_keys.snapshot().pad_buttons & (1 << 11),
+        1 << 11
+    );
 }

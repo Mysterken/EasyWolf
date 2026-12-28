@@ -248,6 +248,7 @@ impl MobileApp {
         self.quick_fingers.clear();
         self.host = prepared(session.host);
         self.install_settings();
+        self.keep_moments(session.saves.as_deref());
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
@@ -300,6 +301,7 @@ impl MobileApp {
         self.session.clear_audio();
         self.cancel_speech();
 
+        self.keep_moments(None);
         self.host = idle_host();
         self.audio = Box::new(NoAudioHandle);
         let mut scene = LauncherScene::new(games, self.screen.0, self.screen.1);

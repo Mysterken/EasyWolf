@@ -170,6 +170,7 @@ mod entry {
         mobile.set_audio_control(session.audio);
         // Before the settings are read (`configure_mobile`): they are read under the policy.
         mobile.set_policy(policy);
+        mobile.keep_moments(session.saves.as_deref());
         Ok(mobile)
     }
 
