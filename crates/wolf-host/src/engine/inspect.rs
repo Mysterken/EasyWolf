@@ -1,12 +1,13 @@
-//! Reads of the running game for tools and tests; a front end has no need of them.
+//! Reads of the running game, most of them for tools and tests.
 
 use std::collections::HashMap;
 
-use wolf_core::{AudioMixer, FogLayer, UnsupportedCommand};
+use wolf_core::{AudioMixer, FogLayer, SYSTEM_WINDOW_ACTIVE, UnsupportedCommand};
 use wolf_parsers::WolfTileSet;
 use wolf_render::{Camera2D, Color, InlineImages, TapRing, Texture, WindowSkin};
 
 use super::EngineHost;
+use crate::Refusal;
 
 impl EngineHost {
     /// The Windows host the engine stands for ([`wolf_core::HostLocale`]); Japanese until a front
@@ -133,5 +134,16 @@ impl EngineHost {
     /// The pulse on the tile the last tap sent the hero to.
     pub fn tap_ring(&self) -> Option<&TapRing> {
         self.tap_ring.as_ref()
+    }
+
+    /// Why the engine stopped the game on its own, if it did ([`Self::should_exit`] is set
+    /// with it). The front end tells the player.
+    pub fn halted_by(&self) -> Option<Refusal> {
+        self.halted_by
+    }
+
+    /// What system variable 111 "Window Active?" holds.
+    pub(super) fn window_active(&self) -> bool {
+        self.system_var(SYSTEM_WINDOW_ACTIVE) != 0
     }
 }

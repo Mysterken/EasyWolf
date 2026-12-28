@@ -36,11 +36,18 @@ impl EngineHost {
         // So does a transfer waiting for its map, which would move the hero later.
         self.pending_transfer = None;
         self.pending_follow_up = None;
+        // The player's own switches are not the game's to reset.
+        let no_clip = self.events.world.no_clip;
+        let window_active = self.window_active();
         self.events.reset_game();
+        self.events.world.no_clip = no_clip;
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;
         info.apply(variables);
         info.apply_window_defaults(variables);
+        variables
+            .system
+            .insert(SYSTEM_WINDOW_ACTIVE, i32::from(window_active));
         // Whether a new game starts the play time over is not confirmed; see `PlayTime`.
         self.play_time.new_game(variables);
         self.frozen_frame = None;

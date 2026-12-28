@@ -1948,6 +1948,7 @@
        offer the drop zone again, as for a page with no game. The canvas is
        "wolf-canvas" and holds a 2d context, so that is cleared. */
     addEventListener("wolf-exit", () => {
+      const halted = current?.halted_message();
       if (current) {
         current.stop();
         current.free();
@@ -1962,7 +1963,8 @@
       showIdentity(null, null);
       document.title = "EasyWolf";
       dropzone.hidden = false;
-      status.hidden = true;
+      status.textContent = halted ?? "";
+      status.hidden = !halted;
     });
 
     /** Whether a drag carries files (not text or a link). */

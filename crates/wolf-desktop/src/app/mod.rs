@@ -1267,6 +1267,11 @@ impl DesktopApp {
 
     /// Plays the cues of the settings modal (a tick, a latch, a thud) on `voice` from now on: the
     /// voice of the game's own audio output ([`crate::audio::DesktopAudio::ui_voice`]).
+    /// Why the engine stopped the game on its own, if it did ([`EngineHost::halted_by`]).
+    pub(crate) fn halted_by(&self) -> Option<wolf_host::Refusal> {
+        self.host.halted_by()
+    }
+
     pub fn set_ui_voice(&mut self, voice: Option<UiVoice>) {
         self.ui_voice = voice;
     }

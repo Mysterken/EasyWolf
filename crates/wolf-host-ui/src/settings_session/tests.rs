@@ -2199,3 +2199,31 @@ fn a_pill_wider_than_the_window_does_not_spill_into_the_next_row() {
         .count();
     assert_eq!(spilled, 0);
 }
+
+#[test]
+fn a_return_to_the_title_keeps_the_players_volumes_keys_and_filter() {
+    let chosen = PlayerSettings {
+        bgm_volume: 30,
+        se_volume: 40,
+        key_confirm: 144,
+        filter_mode: FilterMode::Linear,
+        ..PlayerSettings::default()
+    };
+    let mut session = SettingsSession::new(chosen.clone());
+    let mut host = host();
+    session.sync_host(&mut host, false);
+    host.return_to_title();
+    session.sync_host(&mut host, false);
+    let kept = session.settings();
+    assert_eq!(
+        (
+            kept.bgm_volume,
+            kept.se_volume,
+            kept.key_confirm,
+            kept.filter_mode
+        ),
+        (30, 40, 144, FilterMode::Linear)
+    );
+    assert_eq!(host.events.world.variables.system_var(SYS_BGM_VOLUME), 30);
+    assert_eq!(host.events.world.variables.system_var(SYS_SE_VOLUME), 40);
+}

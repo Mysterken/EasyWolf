@@ -308,7 +308,11 @@ impl MobileApp {
             });
             // The game's ExitGame ends the game, not the app, when there is a library to return to.
             if self.host.should_exit && self.library.is_some() {
+                let halted = self.host.halted_by();
                 self.show_library();
+                if let Some(refusal) = halted {
+                    self.say(refusal.to_string());
+                }
                 return TickReport {
                     ticks,
                     text_entry: None,

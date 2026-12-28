@@ -228,6 +228,8 @@ pub struct SettingsSession {
     speech_gain: SpeechGain,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
     revision: u64,
+    /// [`EngineHost::title_returns`] at the last [`Self::sync_host`].
+    seen_title_returns: u32,
     applied: Option<u64>,
     /// An edit has not been reported by [`Self::take_save`] yet.
     unsaved: bool,
@@ -364,6 +366,7 @@ impl SettingsSession {
             focus_muted: false,
             revision: 0,
             applied: None,
+            seen_title_returns: 0,
             unsaved: false,
             diagnostic_pending: false,
             slint: None,
@@ -1155,6 +1158,13 @@ impl SettingsSession {
     /// options are unlocked.
     pub fn sync_host(&mut self, host: &mut EngineHost, held_no_clip: bool) {
         self.serve_hud(host);
+        // A return to the title or a restart put the game's variables back to their defaults:
+        // the player's are pushed again before anything is read from them.
+        if self.seen_title_returns != host.title_returns {
+            self.seen_title_returns = host.title_returns;
+            self.applied = None;
+            self.synced_sys_audio = None;
+        }
         if self.applied != Some(self.revision) {
             self.applied = Some(self.revision);
             self.push_system_variables(host);

@@ -16,6 +16,12 @@ system.
 
 ## Fixed
 
+- Your volume, key and screen filter settings stay after a game returns to its
+  title screen or restarts itself. They were set back to the defaults and could
+  be saved that way. After a restart, touch menus, no clip and the memory limit
+  for pictures on phones stay as well.
+- A game that EasyWolf stops because it reads protected data now says why,
+  instead of closing without a word.
 - The edge around smoothed text (`\E`) is as heavy as the original's: at 1 and
   4 pixels wide it now fills the corners and no longer turns faint along soft
   letter edges.

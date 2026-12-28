@@ -787,6 +787,16 @@ impl WebRunner {
         fonts.has_font(slot) && !fonts.stand_in_is_bare(slot)
     }
 
+    /// Why the engine stopped the game on its own, for the page to show; `undefined` for a
+    /// game that ended by itself.
+    pub fn halted_message(&self) -> Option<String> {
+        self.runner
+            .borrow()
+            .host
+            .halted_by()
+            .map(|refusal| refusal.to_string())
+    }
+
     /// Ends the game so the page can start another on the same canvas: the
     /// frames stop, the key, pointer, gesture and focus listeners come off,
     /// the sound and speech go quiet and the audio context closes. The

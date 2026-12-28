@@ -401,8 +401,17 @@ pub fn run(
     app.set_audio_links(audio_links);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
     app.apply_debug_launch(&command.debug)?;
+    run_window(app)
+}
+
+/// Runs the game's window until it closes. A game the engine stopped on its own closes with the
+/// reason.
+fn run_window(mut app: DesktopApp) -> Result<(), Box<dyn std::error::Error>> {
     event_loop()?.run_app(&mut app)?;
-    Ok(())
+    match app.halted_by() {
+        Some(refusal) => Err(refusal_message(refusal).into()),
+        None => Ok(()),
+    }
 }
 
 /// Raises the timer resolution as `pacing` asks, and says how it stands. The first value is held
