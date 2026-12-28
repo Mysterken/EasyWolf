@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import release_files  # noqa: E402
 TARGETS_DIR = ROOT / ".targets"
 
-# Mirrors the aliases of crates/wolf-tools/src/bin/explore_game.rs.
+# Mirrors the aliases of crates/wolf-tools/src/bin/explore_game/main.rs.
 TARGETS = {
     "sample": "wolf_game_v3691_en",
     "v3691": "wolf_game_v3691_en",

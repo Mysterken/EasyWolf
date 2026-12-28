@@ -20,6 +20,9 @@ tree, `wolf-android` included:
                1, +1 for each `if`, `while`, `for`, each `&&` / `||`, and n-1 for a
                `match` of n arms. The `?` operator is not counted.
 
+The offline tools (`crates/wolf-tools`) are held to the file limit only; their functions are
+not measured against the two complexity limits.
+
 Test code is left out: a file named `tests.rs` or `*_tests.rs`, a module declared under
 `#[cfg(test)]` (with its whole subtree), and any item carrying a `cfg` attribute that
 names `test` (`#[cfg(test)]`, `#[cfg(any(test, ...))]`, but not `#[cfg(not(test))]`).
@@ -51,6 +54,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# The offline tools: held to the file limit, not to the function limits.
+TOOLS_SRC = ROOT / "crates" / "wolf-tools"
 
 MAX_FILE_LOC = 1200
 MAX_COGNITIVE = 25
@@ -555,11 +560,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--loc", action="store_true", help="also list the production LOC of each file")
     args = ap.parse_args(argv)
 
-    # `wolf-tools` holds the offline QA/audit/diagnostic CLI binaries (formerly
-    # `crates/wolf-host/examples/`) and stays exempt like `examples/`.
-    src_roots = [
-        p for p in sorted((ROOT / "crates").glob("*/src")) if p.parent.name != "wolf-tools"
-    ]
+    src_roots = sorted((ROOT / "crates").glob("*/src"))
     targets = collect([p.resolve() for p in args.paths] if args.paths else src_roots)
     if not targets:
         print("lint-complexity: no Rust sources found", file=sys.stderr)
@@ -578,9 +579,10 @@ def main(argv: list[str] | None = None) -> int:
         if rep.prod_loc > MAX_FILE_LOC:
             violations.append(
                 f"{rel}:1: file — production LOC {rep.prod_loc} > {MAX_FILE_LOC}")
+        tool = path.is_relative_to(TOOLS_SRC)
         for f in rep.functions:
             all_funcs.append((rel, f))
-            if f.exempt:
+            if f.exempt or tool:
                 continue
             if f.cognitive > MAX_COGNITIVE or f.cyclomatic > MAX_CYCLOMATIC:
                 violations.append(
