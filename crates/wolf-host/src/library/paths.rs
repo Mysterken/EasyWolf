@@ -86,10 +86,11 @@ pub fn game_folder(data_dir: &Path) -> Option<&Path> {
 /// [`font_files_in`] and unwrapped in memory by the host), then the installed ones for the
 /// families the game names.
 pub fn load_game_fonts(host: &mut EngineHost, data_dir: Option<&Path>) {
-    if let Some(game_dir) = data_dir.and_then(game_folder) {
-        host.add_game_fonts(font_files_in(game_dir));
-    }
-    host.use_system_fonts();
+    let fonts = data_dir
+        .and_then(game_folder)
+        .map(font_files_in)
+        .unwrap_or_default();
+    host.add_fonts_of_game_and_system(fonts);
 }
 
 /// The font files directly inside `dir`, with their bytes, in path order: the fonts a game

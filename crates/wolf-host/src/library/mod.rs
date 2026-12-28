@@ -609,8 +609,7 @@ pub fn start_session(
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
     equip_host(&mut host, platform, audio.engine, save_folder);
-    host.add_game_fonts(fonts);
-    host.use_system_fonts();
+    host.add_fonts_of_game_and_system(fonts);
     seed_random(&mut host);
     Ok(Session {
         host,
