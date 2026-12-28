@@ -235,6 +235,14 @@ mod entry {
             soundfonts_dir(external.as_deref(), internal.as_deref()),
             Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
         );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let utc_offset = picker
+            .as_deref()
+            .map_or(0, |picker| picker.utc_offset_seconds(now));
         let launcher = |location: Box<dyn LibraryLocation>, legacy| {
             log::info!(
                 "Game library: {:?} ({})",
@@ -252,10 +260,11 @@ mod entry {
                 }),
                 with_audio: true,
                 registry: registry.clone(),
-                platform: Rc::new(
-                    AndroidPlatform::new(soundfonts.clone())
-                        .with_locale(app.config().language().as_deref()),
-                ),
+                platform: Rc::new(AndroidPlatform {
+                    utc_offset,
+                    ..AndroidPlatform::new(soundfonts.clone())
+                        .with_locale(app.config().language().as_deref())
+                }),
                 patches: patches_dir(external.as_deref(), internal.as_deref())
                     .map(wolf_host::PatchStore::new),
             }))

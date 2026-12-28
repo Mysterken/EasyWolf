@@ -113,6 +113,8 @@ pub mod rar_source;
 pub mod refusal;
 pub mod reopen;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod save_history;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod saves;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves_jobs;

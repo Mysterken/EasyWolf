@@ -12,6 +12,7 @@ use wolf_core::AudioEngine;
 use crate::game_controls::ControlsCache;
 use crate::game_metadata::{GameMetadata, MetadataStore};
 use crate::importer::RemoveJob;
+use crate::save_history::SaveHistory;
 use crate::saves::SaveStore;
 use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipGame, open_zip_game};
@@ -134,6 +135,12 @@ pub trait SessionPlatform {
     /// The language of the system ([`EngineHost::set_system_language`]).
     fn system_language(&self) -> wolf_core::SystemLanguage {
         wolf_core::SystemLanguage::default()
+    }
+
+    /// How far the local time is from UTC now, in seconds east: where the days of the kept
+    /// copies of the saves begin.
+    fn utc_offset_seconds(&self) -> i32 {
+        0
     }
 }
 
@@ -589,7 +596,11 @@ fn equip_host(
         host.set_audio(engine);
     }
     if let Some(dir) = save_folder {
-        host.set_game_folder(Rc::new(DiskGameFolder::with_data(dir, host.files.clone())));
+        let history =
+            SaveHistory::of_saves_folder(dir).at_utc_offset(platform.utc_offset_seconds());
+        host.set_game_folder(Rc::new(
+            DiskGameFolder::with_data(dir, host.files.clone()).keeping_history(history),
+        ));
     }
 }
 

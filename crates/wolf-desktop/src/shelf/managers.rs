@@ -24,6 +24,7 @@ use wolf_host_ui::slint_launcher::{ImportShown, LauncherUiEvent, PatchData};
 use super::Shelf;
 use super::actions::PickKind;
 use super::folders::can_save_into;
+use crate::engine::local_utc_offset as utc_offset;
 use crate::launch::{self, Source};
 
 /// The files of the computer, as the shared jobs ask for what a player picked: by path.
@@ -108,21 +109,6 @@ impl Picker for Paths {
     fn free_bytes(&self, _: &Path) -> Option<u64> {
         None
     }
-}
-
-/// How far this computer's local time is from UTC at `unix`, in seconds east.
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-fn utc_offset(unix: i64) -> i32 {
-    use chrono::{Offset, TimeZone};
-    chrono::Local
-        .timestamp_opt(unix, 0)
-        .single()
-        .map_or(0, |time| time.offset().fix().local_minus_utc())
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn utc_offset(_: i64) -> i32 {
-    0
 }
 
 fn unix_now() -> i64 {

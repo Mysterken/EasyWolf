@@ -21,6 +21,8 @@
 //! Names are guarded as the game and patch imports guard theirs ([`normalize_path`], the zip-slip
 //! check): nothing leaves the save folder.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::save_history::SaveHistory;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -884,6 +886,17 @@ impl SaveStore {
             Some((_, backup_dir)) => Some(backup_dir.clone()),
             None => is_plain_file_name(slug).then(|| self.backup_root.join(slug)),
         }
+    }
+
+    /// The earlier copies of the saves of game `slug`, as the running game keeps them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn history(&self, slug: &str) -> Option<SaveHistory> {
+        let save_dir = self.save_dir(slug)?;
+        Some(if self.bare {
+            SaveHistory::of_game_folder(save_dir.parent()?)
+        } else {
+            SaveHistory::of_saves_folder(save_dir)
+        })
     }
 
     /// How many saves game `slug` has and when the newest was made ([`folder_summary`]).

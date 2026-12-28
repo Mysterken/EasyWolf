@@ -14,6 +14,8 @@ pub struct AndroidPlatform {
     pub soundfonts: SoundFontPlan,
     /// The device locale's language; Japanese when it is not known.
     pub language: wolf_core::SystemLanguage,
+    /// The device's local time, in seconds east of UTC.
+    pub utc_offset: i32,
 }
 
 impl AndroidPlatform {
@@ -22,6 +24,7 @@ impl AndroidPlatform {
         Self {
             soundfonts,
             language: wolf_core::SystemLanguage::default(),
+            utc_offset: 0,
         }
     }
 
@@ -35,6 +38,10 @@ impl AndroidPlatform {
 }
 
 impl SessionPlatform for AndroidPlatform {
+    fn utc_offset_seconds(&self) -> i32 {
+        self.utc_offset
+    }
+
     fn system_language(&self) -> wolf_core::SystemLanguage {
         self.language
     }

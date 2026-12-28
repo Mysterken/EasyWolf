@@ -594,10 +594,12 @@ fn attach_saves_and_fonts(
         Some(archive) => {
             if let Some(dir) = &archive.save_dir {
                 println!("  Saves:       {}", dir.display());
-                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::with_data(
-                    dir,
-                    host.files.clone(),
-                )));
+                let history = wolf_host::save_history::SaveHistory::of_saves_folder(dir)
+                    .at_utc_offset(engine::local_utc_offset_now());
+                host.set_game_folder(std::rc::Rc::new(
+                    wolf_host::DiskGameFolder::with_data(dir, host.files.clone())
+                        .keeping_history(history),
+                ));
             } else {
                 println!("  Saves:       none (no writable folder; the game runs unsaved)");
             }
