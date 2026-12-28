@@ -15,6 +15,8 @@ system.
 - The edge around smoothed text (`\E`) is as heavy as the original's: at 1 and
   4 pixels wide it now fills the corners and no longer turns faint along soft
   letter edges.
+- In games made with editor 2.x, a moved picture still stays attached to the
+  map after F12 or a return to the title.
 - On Windows, Linux and macOS, music and video sound recorded at another rate
   than your device plays no longer has a tiny break just after it starts.
 - The video decoder is updated: some MP4 videos that were refused or showed

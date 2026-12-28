@@ -221,6 +221,17 @@ fn a_five_pattern_hero_stands_on_the_neutral_column_2() {
 }
 
 #[test]
+fn a_restart_of_the_game_keeps_how_its_version_moves_pictures() {
+    let mut runner = EventRunner::new();
+    // What a host sets for a version 2 game, once, at boot.
+    runner.world.pictures.set_legacy_move(true);
+    runner.reset_game();
+    let mut expected = crate::picture::Pictures::new();
+    expected.set_legacy_move(true);
+    assert_eq!(runner.world.pictures, expected);
+}
+
+#[test]
 fn action_key_needs_an_event_and_a_resting_player() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
