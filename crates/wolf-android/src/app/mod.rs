@@ -648,7 +648,9 @@ impl ApplicationHandler for MobileApp {
                     if let Some(presenter) = &mut self.presenter {
                         presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
                         let (width, height) = self.screen;
-                        // The settings modal is the only thing drawn over the library.
+                        // The settings modal is the only thing drawn over the library; closed, it
+                        // and the layer a game left behind hold nothing.
+                        self.session.release_frames();
                         let layer = self.session.is_open().then(|| {
                             self.session.compose(
                                 width,

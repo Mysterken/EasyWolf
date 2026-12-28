@@ -971,6 +971,30 @@ fn close_and_compose(session: &mut SettingsSession) {
 }
 
 #[test]
+fn a_screen_that_composes_no_overlay_gets_its_frames_back() {
+    let mut session = session();
+    session.open();
+    compose_once(&mut session);
+    let shown = session.layer().pixels().to_vec();
+
+    session.release_frames();
+    assert!(!session.layer().pixels().is_empty(), "the modal is open");
+
+    // Closed, with no compose after it.
+    session.close();
+    session.release_frames();
+    assert!(session.layer().pixels().is_empty());
+    let parked = session.slint_parked.as_ref().expect("put aside");
+    assert_eq!(parked.frame_len(), 0);
+    assert!(session.slint.is_none());
+
+    session.open();
+    compose_once(&mut session);
+    assert_eq!(session.layer().pixels(), shown, "drawn as before");
+    assert_eq!(session.layer().size(), WINDOW);
+}
+
+#[test]
 fn reopening_the_modal_reuses_it_and_draws_it_as_a_new_one() {
     let mut session = session();
     session.open();
