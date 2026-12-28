@@ -1105,3 +1105,39 @@ fn everything_that_is_swapped_is_on_disk_before_the_swap() {
     let removed = at("remove", backup_root.join(".replaced-game"), into_place);
     assert!(at("sync", saves_root.clone(), into_place) < removed);
 }
+
+#[test]
+fn a_store_of_a_save_folder_touches_nothing_else_of_the_game() {
+    let temp = TempDir::new();
+    temp.write("mine/Data.wolf", b"game");
+    temp.write("mine/Save/SaveData01.sav", b"old");
+    let game = temp.0.join("mine");
+    let save = game.join("Save");
+    let store = SaveStore::for_save_folder(&save, game.join("Save.backup"));
+    assert_eq!(store.summary("game").files, 1);
+    let exported = export_bytes(&store);
+    let source = MemorySource::new(&[("Save/SaveData01.sav", b"new")]);
+    import(&store, &source).unwrap();
+    assert_eq!(fs::read(save.join("SaveData01.sav")).unwrap(), b"new");
+    assert_eq!(fs::read(game.join("Data.wolf")).unwrap(), b"game");
+    store.undo("game").unwrap();
+    assert_eq!(fs::read(save.join("SaveData01.sav")).unwrap(), b"old");
+    let names: Vec<_> = fs::read_dir(&game)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let name = b"Save/SaveData01.sav";
+    assert!(exported.windows(name.len()).any(|bytes| bytes == name));
+}
+
+#[test]
+fn a_store_of_a_folder_holding_save_keeps_the_layout() {
+    let temp = TempDir::new();
+    temp.write("x.saves/Save/SaveData01.sav", b"old");
+    let saves = temp.0.join("x.saves");
+    let store = SaveStore::for_folder(&saves, temp.0.join("x.saves.backup"));
+    let source = MemorySource::new(&[("Save/SaveData01.sav", b"new")]);
+    import(&store, &source).unwrap();
+    assert_eq!(fs::read(saves.join("Save/SaveData01.sav")).unwrap(), b"new");
+}

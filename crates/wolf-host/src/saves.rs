@@ -663,6 +663,31 @@ fn windows_files(normalized: &[(usize, String)]) -> Result<Vec<(usize, String)>,
         .collect())
 }
 
+/// Renames the plan's files to be relative to the `Save` folder, and leaves out what is not
+/// below it.
+fn below_save_folder(plan: &mut SavePlan, entries: &[SourceEntry]) -> Result<(), SaveError> {
+    let before = plan.copies.len();
+    plan.copies = std::mem::take(&mut plan.copies)
+        .into_iter()
+        .filter_map(|(index, path)| {
+            let (folder, rest) = path.split_once('/')?;
+            folder
+                .eq_ignore_ascii_case(SAVE_FOLDER)
+                .then(|| (index, rest.to_owned()))
+        })
+        .collect();
+    plan.ignored += before - plan.copies.len();
+    plan.bytes = plan
+        .copies
+        .iter()
+        .map(|(index, _)| entries[*index].size)
+        .sum();
+    if plan.copies.is_empty() {
+        return Err(SaveError::NoSaves);
+    }
+    Ok(())
+}
+
 /// A source whose files may not yield more than `cap` bytes in all, whatever the listing said.
 struct CappedSource<'a> {
     inner: &'a dyn GameSource,
@@ -783,6 +808,12 @@ impl ImportedSaves {
 pub struct SaveStore {
     saves_root: PathBuf,
     backup_root: PathBuf,
+    /// The one game's save folder and backup folder, for a store of a game that keeps its
+    /// saves somewhere of its own ([`SaveStore::for_folder`]).
+    folders: Option<(PathBuf, PathBuf)>,
+    /// Whether that save folder is the game's `Save` folder itself, rather than the folder
+    /// holding it.
+    bare: bool,
     /// The most bytes an import may read, whatever its listing said.
     byte_cap: u64,
 }
@@ -794,7 +825,31 @@ impl SaveStore {
         Self {
             saves_root: saves_root.into(),
             backup_root: backup_root.into(),
+            folders: None,
+            bare: false,
             byte_cap: MAX_RESTORE_BYTES,
+        }
+    }
+
+    /// The store of one game whose saves are in `save_dir`, wherever that is, and whose replaced
+    /// saves go to `backup_dir`: the two are on one volume, and neither is inside the other. The
+    /// slug its methods are given is only the name in messages and markers.
+    pub fn for_folder(save_dir: impl Into<PathBuf>, backup_dir: impl Into<PathBuf>) -> Self {
+        let (save_dir, backup_dir) = (save_dir.into(), backup_dir.into());
+        let parent = |dir: &Path| dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        Self {
+            folders: Some((save_dir.clone(), backup_dir.clone())),
+            ..Self::new(parent(&save_dir), parent(&backup_dir))
+        }
+    }
+
+    /// [`SaveStore::for_folder`] for a game's `Save` folder itself, as a game used where it is
+    /// has it. Only that folder is copied and renamed, never the game's folder around it; the
+    /// archives hold the files below `Save/`, as every other export does.
+    pub fn for_save_folder(save_dir: impl Into<PathBuf>, backup_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            bare: true,
+            ..Self::for_folder(save_dir, backup_dir)
         }
     }
 
@@ -817,12 +872,18 @@ impl SaveStore {
 
     /// The save folder of game `slug`; `None` when `slug` is no plain folder name.
     pub fn save_dir(&self, slug: &str) -> Option<PathBuf> {
-        is_plain_file_name(slug).then(|| self.saves_root.join(slug))
+        match &self.folders {
+            Some((save_dir, _)) => Some(save_dir.clone()),
+            None => is_plain_file_name(slug).then(|| self.saves_root.join(slug)),
+        }
     }
 
     /// The backup folder of game `slug`.
     pub fn backup_dir(&self, slug: &str) -> Option<PathBuf> {
-        is_plain_file_name(slug).then(|| self.backup_root.join(slug))
+        match &self.folders {
+            Some((_, backup_dir)) => Some(backup_dir.clone()),
+            None => is_plain_file_name(slug).then(|| self.backup_root.join(slug)),
+        }
     }
 
     /// How many saves game `slug` has and when the newest was made ([`folder_summary`]).
@@ -900,7 +961,12 @@ impl SaveStore {
             }
             let mut input = fs::File::open(&file.path)
                 .map_err(|error| export_failed(&format_args!("{}: {error}", file.relative)))?;
-            zip.add_file(&file.relative, file.modified, &mut input)
+            let name = if self.bare {
+                format!("{SAVE_FOLDER}/{}", file.relative)
+            } else {
+                file.relative.clone()
+            };
+            zip.add_file(&name, file.modified, &mut input)
                 .map_err(|error| export_failed(&format_args!("{}: {error}", file.relative)))?;
             files_done += 1;
             bytes_done += file.size;
@@ -944,7 +1010,10 @@ impl SaveStore {
             .save_dir(slug)
             .zip(self.backup_dir(slug))
             .ok_or_else(|| failed(format!("\"{slug}\" is no game name")))?;
-        let (entries, plan) = plan_import(source)?;
+        let (entries, mut plan) = plan_import(source)?;
+        if self.bare {
+            below_save_folder(&mut plan, &entries)?;
+        }
         let capped = CappedSource {
             inner: source,
             used: Arc::new(AtomicU64::new(0)),
