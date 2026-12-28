@@ -92,6 +92,8 @@ If a game's folder was moved, renamed or is on a drive that is not plugged in, i
 
 ### The Game Sheet: Saves and Patches
 
+![A game's sheet on a computer: Play and the actions at the top, saves on the left and patches on the right](../images/game-sheet.png)
+
 **Saves Manager...** and **Patch Manager...** in a game's menu open that game's sheet. It shows **Play** at the top, then **Favorite**, **Settings**, **Edit** and **Package**, then the game's saves and patches side by side. In a small window they are three tabs instead: **Saves**, **Patches** and **Details**. **Remove from library** and the game's location are at the bottom, or on **Details**.
 
 Each save is listed by its name (**Save 1**, **Save 2**, ..., **Autosave**, **System data**) and when it was written. **Export** writes the saves to one `.zip` file, which the Android app can read too. **Import** restores a `.zip` or a folder of saves, after asking. The saves it replaces are kept in a `Save.backup` folder beside `Save` (for an archive, `<ArchiveName>.saves.backup`), and **Undo last import** brings them back.

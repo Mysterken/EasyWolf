@@ -37,6 +37,8 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
   - **Patches** tab: add translations or mods with **Add patch**, switch them on and off, and use a patch's three dots to **Move up**, **Move down** or **Remove** it. When two patches change the same file, the top one is used. **Reset to original** turns them all off.
   - **Details** tab: version, engine, controls, location and **Remove from library**. Saves and their earlier copies are kept, and adding the game again finds them.
 
+  <img src="../images/game-sheet-phone.png" alt="A game's sheet on a phone: Play, the actions, and the Saves tab" width="270">
+
 ### Home Screen Shortcuts
 
 Open a game's card menu and choose **Add to Home Screen**. Android asks you to confirm, then puts an icon with the game's picture and title on your home screen. Tapping it starts the game without opening the library first. The row is missing where your phone or its home screen app cannot take shortcuts, and packaged games do not have it.
