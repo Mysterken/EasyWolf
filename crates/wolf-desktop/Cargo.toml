@@ -76,8 +76,6 @@ tempfile = "3"
 # would pull an image decoder), and the Wayland data-control protocol besides X11. Where it cannot
 # be had the text is saved to a file instead, so no other platform needs it.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
-# The computer's offset from UTC, for the dates of saves.
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # The system's file dialogs for "Add Game" and "Change Icon": the portal on Linux, so no GTK is
 # linked. `pollster` waits for their answer on a thread of its own.
@@ -88,11 +86,16 @@ rfd = "0.18"
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 gilrs = "0.11.2"
 
+# The computer's offset from UTC at a given moment, for the dates of saves (`src/local_time.rs`).
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
 # Command 122's `<<MS_VOICE_PLAY` on Windows: the system's speech synthesizer (WinRT). Windows
 # only, as on Linux this crate links Speech Dispatcher; the other systems run its `say` or
 # `spd-say` command instead (see `src/speech.rs`).
 [target.'cfg(target_os = "windows")'.dependencies]
 tts = { version = "0.26.3", default-features = false }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gilrs = { version = "0.11.2", optional = true }

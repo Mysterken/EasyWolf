@@ -29,30 +29,7 @@ pub fn error_log_path(setting: Option<&str>, dev: bool) -> Option<PathBuf> {
     on.then(|| PathBuf::from(ERROR_LOG_FILE))
 }
 
-/// How far this computer's local time is from UTC at `unix`, in seconds east.
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-pub(crate) fn local_utc_offset(unix: i64) -> i32 {
-    use chrono::{Offset, TimeZone};
-    chrono::Local
-        .timestamp_opt(unix, 0)
-        .single()
-        .map_or(0, |time| time.offset().fix().local_minus_utc())
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-pub(crate) fn local_utc_offset(_: i64) -> i32 {
-    0
-}
-
-/// [`local_utc_offset`] of the present.
-pub(crate) fn local_utc_offset_now() -> i32 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        });
-    local_utc_offset(now)
-}
+pub(crate) use crate::local_time::{local_utc_offset, local_utc_offset_now};
 
 /// `loaded`'s runner, keeping saves and text files in the game folder of
 /// `data_dir` ([`game_folder`]) when there is one, and logging its faults

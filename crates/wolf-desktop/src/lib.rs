@@ -66,6 +66,7 @@ mod input_map;
 mod keys_file;
 mod launch;
 mod library_window;
+mod local_time;
 mod logger;
 mod manifest;
 mod midi;
