@@ -61,12 +61,27 @@ system.
   Updates** in Settings > System. The request carries nothing about you. Turn
   off **Check for Updates Automatically** to stop it.
 
+## A new game sheet
+
+- A game's sheet was redrawn. **Play** is at the top, and the actions are
+  buttons under it.
+- Saves and patches are shown at once: side by side in a large window, and as
+  the tabs **Saves**, **Patches** and **Details** on a phone or in a small
+  window.
+- Each save is listed by name (**Save 1**, **Autosave**, **System data**) with
+  its date and its earlier copies.
+- A patch's three dots move it up or down or remove it.
+- The keyboard and a controller reach everything on the sheet, and faint text is
+  easier to read.
+- A notice, such as a restored save, now shows above the sheet instead of
+  behind it.
+
 ## Earlier copies of your saves
 
 - EasyWolf now keeps an earlier copy of a save before a game writes over it, on
   Android and on computers: the last 5 copies of each file, and the newest of
   each of the last 3 days you played.
-- **Saves Manager** lists them by slot and date, and **Restore** brings one back
+- A game's sheet lists them under each save, and **Restore** brings one back
   after asking. The save it replaces is kept as a copy too.
 - The copies are stored outside the game's `Save` folder, and no packager takes
   them. The web player does not keep them.
@@ -92,7 +107,7 @@ system.
 
 ## Home screen shortcuts on Android
 
-- **Add to Home Screen** in a game's menu puts an icon with the game's picture
+- **Home screen** in a game's sheet puts an icon with the game's picture
   and title on your phone. Tapping it starts that game directly.
 - If another game is running, EasyWolf asks before leaving it.
 - Removing a game turns its icon off; adding it again turns it back on.
@@ -106,7 +121,7 @@ system.
 - **Add Game** uses a game where it is instead of copying it. Removing such a
   game only takes it off the list; your folder is not touched.
 - **Open Game Folder** and **Open Saves Folder** in a game's menu.
-- **Saves Manager** and **Patch Manager**, as on Android.
+- Saves and patches in the game's sheet, as on Android.
 - When a game closes, you are back in the library.
 - The library remembers its window, view, cover size and sort order.
 - With software drawing, a screen that does not change is no longer copied to

@@ -90,9 +90,11 @@ Removing a game you added with **Add Game** or by dropping it only takes it off 
 
 If a game's folder was moved, renamed or is on a drive that is not plugged in, its card says **Not found**. Plug the drive in, or remove the entry and add the game again. If the folder cannot be written to, the library warns you that the game could not save before it starts it.
 
-### Saves Manager and Patch Manager
+### The Game Sheet: Saves and Patches
 
-**Saves Manager** shows how many saves a game has. **Export ZIP** writes them to one file, which the Android app can read too. **Import Saves** restores a `.zip` or a folder of saves, after asking. The saves it replaces are kept in a `Save.backup` folder beside `Save` (for an archive, `<ArchiveName>.saves.backup`), and **Undo Last Import** brings them back.
+**Saves Manager...** and **Patch Manager...** in a game's menu open that game's sheet. It shows **Play** at the top, then **Favorite**, **Settings**, **Edit** and **Package**, then the game's saves and patches side by side. In a small window they are three tabs instead: **Saves**, **Patches** and **Details**. **Remove from library** and the game's location are at the bottom, or on **Details**.
+
+Each save is listed by its name (**Save 1**, **Save 2**, ..., **Autosave**, **System data**) and when it was written. **Export** writes the saves to one `.zip` file, which the Android app can read too. **Import** restores a `.zip` or a folder of saves, after asking. The saves it replaces are kept in a `Save.backup` folder beside `Save` (for an archive, `<ArchiveName>.saves.backup`), and **Undo last import** brings them back.
 
 A game folder reads and writes its own `Save` folder, so saves that came with it are there when you play. A game played from an archive keeps its saves in `<ArchiveName>.saves` instead. When the archive holds a `Save` folder and you have no saves for the game yet, **Play** asks once whether to import them.
 
@@ -100,11 +102,11 @@ A game folder reads and writes its own `Save` folder, so saves that came with it
 
 Before a game writes over a save or another file in its `Save` folder, EasyWolf keeps the old one. For each file it holds the last 5 copies, and the newest copy of each of the last 3 days you played, so a game that saves every minute does not push out yesterday's save. A file that did not change makes no new copy.
 
-**Saves Manager** lists the copies under **Earlier copies**, with their slot and date. **Restore** asks first, then puts that file back. The save you had is kept as a copy, so you can undo a restore the same way. Other slots stay as they are, including the system data (`System.sav`), which holds progress shared by all slots and has its own entries in the list.
+Select a save in the sheet to see its **Earlier copies** and their dates; the newest save's are already open. **Restore** asks first, then puts that file back. The save you had is kept as a copy, so you can undo a restore the same way. Other saves stay as they are, including the **System data** (`System.sav`), which holds progress shared by all saves and has its own entry.
 
-The copies are in a `Save.easywolf-history` folder beside `Save` (for an archive, `<ArchiveName>.saves.easywolf-history`). The game does not see them, **Export ZIP** and packaged games leave them out, and they are separate from the `Save.backup` an import makes. If a copy cannot be made, for example on a full disk, the game still saves. The web player keeps no copies.
+The copies are in a `Save.easywolf-history` folder beside `Save` (for an archive, `<ArchiveName>.saves.easywolf-history`). The game does not see them, **Export** and packaged games leave them out, and they are separate from the `Save.backup` an import makes. If a copy cannot be made, for example on a full disk, the game still saves. The web player keeps no copies.
 
-**Patch Manager** adds a patch from a folder or a file and turns patches on and off, without changing the game's own files. Patches apply when you play the game from the library. See [Patching Games](../guides/game_patches.md).
+Under **Patches**, **Add patch** takes a folder or a file, and each patch has an on/off switch and a menu (the three dots) with **Move up**, **Move down** and **Remove**. The game's own files are not changed. When two patches change the same file, the top one is used. Patches apply when you play the game from the library. See [Patching Games](../guides/game_patches.md).
 
 ### New Versions
 

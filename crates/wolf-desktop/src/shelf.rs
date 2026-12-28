@@ -797,7 +797,8 @@ impl Shelf {
         let columns = self.screen.columns();
         match key {
             NamedKey::ArrowLeft => self.screen.focus_prev(),
-            NamedKey::ArrowRight | NamedKey::Tab => self.screen.focus_next(),
+            NamedKey::ArrowRight => self.screen.focus_next(),
+            NamedKey::Tab => self.screen.focus_tab(),
             NamedKey::ArrowUp => self.screen.focus_up(columns),
             NamedKey::ArrowDown => self.screen.focus_down(columns),
             _ => {}

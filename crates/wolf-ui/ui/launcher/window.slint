@@ -5,8 +5,10 @@
 import { UserText } from "../user_text.slint";
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
-import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
-import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveCopy, Spot } from "../palette.slint";
+import { AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
+import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveRow, Spot } from "../palette.slint";
+import { GameSheet } from "game_sheet/sheet.slint";
+import { SheetControl, SheetKeys } from "game_sheet/keys.slint";
 import { ContextMenu } from "menu.slint";
 import { DesktopBar, ListHeader, SelectionBar, Sidebar, TableRow } from "desktop.slint";
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
@@ -43,12 +45,14 @@ export component LauncherWindow inherits Window {
     in property <string> update-text: "";
     in property <int> update-focus: 0;
 
-    // The saves sheet.
-    in property <string> saves-summary: "";
-    in property <[SaveCopy]> save-copies;
+    // The saves of the game whose sheet shows.
+    in property <[SaveRow]> saves: [];
+    // Which of them opens by itself (the newest that has earlier copies), -1 for none.
+    in property <int> newest-save-row: -1;
+    in property <bool> saves-can-export: false;
     callback restore-save-copy(int);
     in property <bool> saves-can-undo: false;
-    // The patches sheet.
+    // Its patches.
     in property <[PatchItem]> patch-items: [];
     in property <bool> patches-any-enabled: false;
 
@@ -139,7 +143,7 @@ export component LauncherWindow inherits Window {
     in-out property <bool> post-extract-archive-open: false;
 
     // ----- exporting a game (the desktop shelf) -----
-    // Whether the front end packages games: the game sheet then offers "Export / Package...".
+    // Whether the front end packages games: the game sheet then offers "Package".
     in property <bool> package-available: false;
     // The export sheet: the game, what the sheet edits, and how the work stands (see `ExportSheet`).
     in-out property <bool> export-open: false;
@@ -210,9 +214,8 @@ export component LauncherWindow inherits Window {
     in-out property <string> edit-version: "";
     in-out property <int> edit-icon-state: 0;
     in property <image> edit-icon;
-    // What the empty list says, and what the sheet's favorite row offers.
+    // What the empty list says.
     out property <string> empty-note: root.favorites-only && root.search-text == "" ? "No favorite games yet. Tap the star in a game's sheet to pin it here." : "No game matches the search";
-    out property <string> favorite-row-text: root.action-item.is-favorite ? "Unfavorite" : "Favorite";
     // A cursor is in one of the sheet's fields, or in the search field: the keyboard is up.
     out property <bool> text-focused: root.search-focused || (root.edit-open && details-sheet.text-focused) || (root.export-open && export-sheet.text-focused);
 
@@ -324,15 +327,6 @@ export component LauncherWindow inherits Window {
 
     background: Pal.bg;
 
-    public function patch-remove-spot(index: int) -> Spot { return action-sheet.patch-remove-spot(index); }
-    public function patch-down-spot(index: int) -> Spot { return action-sheet.patch-down-spot(index); }
-    public function patch-up-spot(index: int) -> Spot { return action-sheet.patch-up-spot(index); }
-    public function patch-switch-spot(index: int) -> Spot { return action-sheet.patch-switch-spot(index); }
-    out property <Spot> favorite-row-spot <=> action-sheet.favorite-row-spot;
-    out property <Spot> home-shortcut-spot <=> action-sheet.home-shortcut-spot;
-    out property <Spot> edit-row-spot <=> action-sheet.edit-row-spot;
-    out property <Spot> package-row-spot <=> action-sheet.package-row-spot;
-    out property <bool> package-row-shown <=> action-sheet.package-row-shown;
     out property <Spot> export-title-spot <=> export-sheet.title-field-spot;
     out property <Spot> export-out-spot <=> export-sheet.out-field-spot;
     out property <Spot> export-key-spot <=> export-sheet.key-field-spot;
@@ -348,21 +342,22 @@ export component LauncherWindow inherits Window {
     out property <Spot> export-save-profile-spot <=> export-sheet.save-profile-spot;
     out property <Spot> drop-play-spot <=> drop-offer-sheet.drop-play-spot;
     out property <Spot> drop-package-spot <=> drop-offer-sheet.drop-package-spot;
-    out property <bool> patch-list-fills <=> action-sheet.patch-list-fills;
-    out property <Spot> play-spot <=> action-sheet.play-spot;
-    out property <Spot> game-settings-row-spot <=> action-sheet.game-settings-row-spot;
-    out property <Spot> saves-row-spot <=> action-sheet.saves-row-spot;
-    out property <Spot> patches-row-spot <=> action-sheet.patches-row-spot;
-    out property <Spot> remove-row-spot <=> action-sheet.remove-row-spot;
-    out property <Spot> export-spot <=> action-sheet.export-spot;
-    out property <Spot> import-spot <=> action-sheet.import-spot;
-    out property <Spot> undo-spot <=> action-sheet.undo-spot;
-    out property <string> play-row-text <=> action-sheet.play-row-text;
-    out property <bool> game-settings-row-shown <=> action-sheet.game-settings-row-shown;
-    out property <bool> saves-row-shown <=> action-sheet.saves-row-shown;
-    out property <bool> patches-row-shown <=> action-sheet.patches-row-shown;
-    out property <Spot> add-patch-spot <=> action-sheet.add-patch-spot;
-    out property <Spot> reset-patches-spot <=> action-sheet.reset-patches-spot;
+    // ----- the game sheet, for the host's keys -----
+    out property <int> sheet-layout <=> game-sheet.layout;
+    out property <int> sheet-tab-shown <=> game-sheet.shown-tab;
+    in-out property <int> sheet-tab <=> game-sheet.tab;
+    in-out property <int> sheet-expanded <=> game-sheet.expanded;
+    out property <int> sheet-open-row <=> game-sheet.open-row;
+    in-out property <int> sheet-asked <=> game-sheet.asked;
+    out property <bool> sheet-extract-shown <=> game-sheet.extract-shown;
+    out property <bool> sheet-home-shown <=> game-sheet.home-shown;
+    out property <bool> sheet-package-shown <=> game-sheet.package-shown;
+    out property <bool> sheet-saves-shown <=> game-sheet.saves-shown;
+    out property <bool> sheet-patches-shown <=> game-sheet.patches-shown;
+    out property <string> play-row-text <=> game-sheet.play-text;
+    public function sheet-activate(control: SheetControl, at: int) {
+        game-sheet.activate(control, at);
+    }
     out property <Spot> add-folder-spot <=> add-game-sheet.add-folder-spot;
     out property <Spot> add-file-spot <=> add-game-sheet.add-file-spot;
     out property <Spot> title-field-spot <=> details-sheet.title-field-spot;
@@ -379,8 +374,6 @@ export component LauncherWindow inherits Window {
     out property <Spot> confirm-remove-spot <=> confirm-remove-sheet.confirm-remove-spot;
     out property <Spot> cancel-remove-spot <=> confirm-remove-sheet.cancel-remove-spot;
     out property <Spot> confirm-remove-patch-spot <=> confirm-remove-patch-sheet.confirm-remove-patch-spot;
-    out property <Spot> copy-restore-spot <=> action-sheet.copy-restore-spot;
-    out property <Spot> copy-confirm-spot <=> action-sheet.copy-confirm-spot;
     out property <Spot> replace-saves-spot <=> confirm-saves-sheet.replace-saves-spot;
     out property <Spot> keep-saves-spot <=> confirm-saves-sheet.keep-saves-spot;
     out property <Spot> allow-shared-spot <=> shared-folder-sheet.allow-shared-spot;
@@ -465,7 +458,7 @@ export component LauncherWindow inherits Window {
     out property <Spot> cancel-import-spot: cancel-import-btn.spot;
     out property <Spot> update-view-spot: { x: update-view.absolute-position.x + update-view.width / 2, y: update-view.absolute-position.y + update-view.height / 2 };
     out property <Spot> update-dismiss-spot: { x: update-dismiss.absolute-position.x + update-dismiss.width / 2, y: update-dismiss.absolute-position.y + update-dismiss.height / 2 };
-    out property <Spot> message-spot: { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
+    out property <Spot> message-spot: game-sheet.open ? { x: message-over.absolute-position.x + message-over.width - 32px, y: message-over.absolute-position.y + message-over.height / 2 } : { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
 
     // "/" opens the search from a keyboard, when no field has the keys.
     FocusScope {
@@ -1254,12 +1247,13 @@ export component LauncherWindow inherits Window {
     }
 
     // ----- the sheets -----
-    // The game sheet: its actions, and its saves and its patches as sections that open in place. It
-    // is up while the actions are, and while the saves or the patches of a game show (the host opens
-    // those with `show-saves` and `show-patches`, which also say whose they are in `action-item`).
-    action-sheet := ActionSheet {
+    // The game sheet. It is up while the actions are, and while the saves or the patches of a game
+    // are loaded (the host does that with `show-saves` and `show-patches`, which also say whose
+    // they are in `action-item`).
+    game-sheet := GameSheet {
         width: root.width;
         height: root.height;
+        open: root.action-open || root.saves-game >= 0 || root.patches-game >= 0;
         wide: root.wide;
         action-item <=> root.action-item;
         action-open <=> root.action-open;
@@ -1267,16 +1261,24 @@ export component LauncherWindow inherits Window {
         confirm-item <=> root.confirm-item;
         confirm-remove-open <=> root.confirm-remove-open;
         confirm-remove-patch <=> root.confirm-remove-patch;
-        edit-icon-state <=> root.edit-icon-state;
-        edit-open <=> root.edit-open;
-        edit-title <=> root.edit-title;
-        edit-version <=> root.edit-version;
+        import-saves-open <=> root.import-saves-open;
+        saves-game <=> root.saves-game;
+        patches-game <=> root.patches-game;
+        is-importing: root.is-importing;
+        extract-available: root.extract-available;
+        home-shortcuts-available: root.home-shortcuts-available;
+        package-available: root.package-available;
+        saves-available: root.saves-available;
+        patches-available: root.patches-available;
+        saves: root.saves;
+        newest-row: root.newest-save-row;
+        saves-can-export: root.saves-can-export;
+        saves-can-undo: root.saves-can-undo;
+        patch-items: root.patch-items;
+        patches-any-enabled: root.patches-any-enabled;
         export-saves(a0) => { root.export-saves(a0); }
         extract-game(a0) => { root.extract-game(a0); }
-        favorite-row-text: root.favorite-row-text;
-        home-shortcuts-available: root.home-shortcuts-available;
         add-home-shortcut(a0) => { root.add-home-shortcut(a0); }
-        import-saves-open <=> root.import-saves-open;
         install-game(a0) => { root.install-game(a0); }
         launch-game(a0) => { root.launch-game(a0); }
         move-patch-down(a0, a1) => { root.move-patch-down(a0, a1); }
@@ -1284,25 +1286,11 @@ export component LauncherWindow inherits Window {
         edit-details() => { root.open-edit(); }
         open-game-settings(a0) => { root.open-game-settings(a0); }
         open-package(a0) => { root.open-package(a0); }
-        package-available: root.package-available;
-        extract-available: root.extract-available;
-        is-importing: root.is-importing;
-        open-patches(a0) => { root.open-patches(a0); }
-        open-saves(a0) => { root.open-saves(a0); }
-        patch-items: root.patch-items;
-        patches-any-enabled: root.patches-any-enabled;
-        patches-available: root.patches-available;
-        patches-game <=> root.patches-game;
         reset-patches(a0) => { root.reset-patches(a0); }
-        saves-available: root.saves-available;
-        saves-can-undo: root.saves-can-undo;
-        saves-game <=> root.saves-game;
-        saves-summary: root.saves-summary;
-        save-copies: root.save-copies;
-        restore-save-copy(a0) => { root.restore-save-copy(a0); }
         toggle-favorite(a0) => { root.toggle-favorite(a0); }
         toggle-patch(a0, a1) => { root.toggle-patch(a0, a1); }
         undo-saves(a0) => { root.undo-saves(a0); }
+        restore-save-copy(a0) => { root.restore-save-copy(a0); }
     }
 
     // Adding a game.
@@ -1478,6 +1466,41 @@ export component LauncherWindow inherits Window {
         duplicate-cancel() => { root.duplicate-cancel(); }
         duplicate-keep-both() => { root.duplicate-keep-both(); }
         duplicate-replace() => { root.duplicate-replace(); }
+    }
+    // The message again, over a sheet: the strip below is behind it.
+    message-over := Rectangle {
+        visible: root.has-message && game-sheet.open;
+        y: root.height - self.height;
+        width: root.width;
+        height: 56px;
+        background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 8px;
+            spacing: 8px;
+            LabelView {
+                label: root.message;
+                font-size: 13px;
+                fg: Pal.text;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: 48px;
+                Text {
+                    text: "OK";
+                    color: Pal.text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    clicked => {
+                        root.dismiss-message();
+                    }
+                }
+            }
+        }
     }
     // The menu of a game at the pointer (a right click), over everything.
     context-menu := ContextMenu {

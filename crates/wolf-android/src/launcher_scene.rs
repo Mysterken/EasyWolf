@@ -14,8 +14,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
-use wolf_host::save_history::KeptSave;
-use wolf_host_ui::slint_launcher::copy_rows;
+use wolf_host::save_history::{CurrentSave, KeptSave};
+use wolf_host_ui::slint_launcher::saves_shown;
 
 use winit::event::TouchPhase;
 use wolf_host::ThemeMode;
@@ -198,14 +198,16 @@ pub struct PatchRow {
 /// What the saves sheet says of the game's saves.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SavesView {
-    /// "3 saves, newest 2026-10-31 18:20", or "No saves yet".
-    pub summary: String,
+    /// The save files the game has now.
+    pub current: Vec<CurrentSave>,
     /// There is an import to undo.
     pub can_undo: bool,
     /// The earlier copies of the saves, the newest first.
     pub copies: Vec<KeptSave>,
     /// The offset from UTC their dates are shown in, in seconds east.
     pub utc_offset: i32,
+    /// The time the dates are worded from, in Unix seconds.
+    pub now: i64,
 }
 
 /// The library screen for a list of games.
@@ -532,10 +534,8 @@ impl LauncherScene {
     /// Shows the saves sheet of game `game` of the list.
     pub fn show_saves(&mut self, game: usize, view: SavesView) {
         self.finger = None;
-        self.screen.show_saves(game, &view.summary, view.can_undo);
-        self.screen
-            .set_save_copies(&copy_rows(&view.copies, view.utc_offset));
-        self.saves_view = view;
+        self.screen.show_saves(game, view.can_undo);
+        self.list_saves(view);
         self.dirty = true;
     }
 
@@ -547,9 +547,17 @@ impl LauncherScene {
 
     /// Replaces what the saves sheet says, as the saves changed.
     pub fn set_saves_view(&mut self, view: SavesView) {
-        self.screen.update_saves(&view.summary, view.can_undo);
-        self.screen
-            .set_save_copies(&copy_rows(&view.copies, view.utc_offset));
+        self.screen.update_saves(view.can_undo);
+        self.list_saves(view);
+    }
+
+    fn list_saves(&mut self, view: SavesView) {
+        self.screen.set_saves(&saves_shown(
+            &view.current,
+            &view.copies,
+            view.utc_offset,
+            view.now,
+        ));
         self.saves_view = view;
         self.dirty = true;
     }
@@ -956,7 +964,7 @@ impl LauncherScene {
     /// Moves the focus one card (`dx`, +1 right, -1 left) or one row (`dy`) on; a sheet or a
     /// question that is up keeps the focus where it is.
     pub fn move_focus(&mut self, dx: i32, dy: i32) {
-        if self.screen.has_dialog() {
+        if self.screen.has_dialog() && !self.screen.sheet_has_keys() {
             return;
         }
         let columns = self.screen.columns();
@@ -1272,7 +1280,6 @@ mod tests {
         scene.show_saves(
             1,
             SavesView {
-                summary: "No saves yet".to_owned(),
                 can_undo: false,
                 ..SavesView::default()
             },

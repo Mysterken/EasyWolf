@@ -1721,6 +1721,8 @@ fn hold_card(app: &mut MobileApp, index: usize) -> (f64, f64) {
 fn ask_remove(app: &mut MobileApp, index: usize) {
     let at = hold_card(app, index);
     app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+    // On a phone, removing is on the sheet's Details tab.
+    tap_spot(app, LauncherSpot::Tab(2));
     tap_spot(app, LauncherSpot::RemoveRow);
 }
 
@@ -2893,6 +2895,7 @@ fn a_long_press_then_remove_deletes_the_game_and_keeps_its_saves() {
         rig.app.is_launcher(),
         "holding is not tapping: nothing started"
     );
+    tap_spot(&mut rig.app, LauncherSpot::Tab(2));
     tap_spot(&mut rig.app, LauncherSpot::RemoveRow);
     assert!(
         rig.removed.borrow().is_empty(),
@@ -4331,17 +4334,12 @@ impl PatchRig {
         self.app.scene().unwrap()
     }
 
-    /// Opens the first game's action sheet and taps Patch Manager. The patches open inside the
-    /// sheet and a second tap on the header would fold them up again, so a sheet that already
-    /// shows them is left as it is.
+    /// Opens the first game's sheet (unless it is up) on its Patches tab.
     fn open_patches(&mut self) {
-        if self.scene().patches_game().is_some() {
-            return;
-        }
         if !self.scene().has_dialog() {
             tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
         }
-        tap_spot(&mut self.app, LauncherSpot::PatchesRow);
+        tap_spot(&mut self.app, LauncherSpot::Tab(1));
     }
 
     /// Adds a patch of `files` by way of the picker, a folder named `name`.
@@ -4470,7 +4468,8 @@ fn turning_a_patch_off_moving_it_and_removing_it_change_what_the_game_starts_wit
     rig.open_patches();
 
     // Move Newer down: Older wins.
-    tap_spot(&mut rig.app, LauncherSpot::PatchDown(0));
+    tap_spot(&mut rig.app, LauncherSpot::PatchMenu(0));
+    tap_spot(&mut rig.app, LauncherSpot::MoveDown(0));
     assert_eq!(
         rig.rows(),
         [("Older".to_owned(), true), ("Newer".to_owned(), true)]
@@ -4485,7 +4484,8 @@ fn turning_a_patch_off_moving_it_and_removing_it_change_what_the_game_starts_wit
     rig.open_patches();
 
     // Remove Newer after the question: the base shows.
-    tap_spot(&mut rig.app, LauncherSpot::PatchRemove(1));
+    tap_spot(&mut rig.app, LauncherSpot::PatchMenu(1));
+    tap_spot(&mut rig.app, LauncherSpot::RemovePatch(1));
     assert_eq!(rig.rows().len(), 2, "not before it is confirmed");
     tap_spot(&mut rig.app, LauncherSpot::ConfirmRemovePatch);
     assert_eq!(rig.rows(), [("Older".to_owned(), false)]);
@@ -4746,15 +4746,12 @@ impl PatchRig {
         std::fs::read(file).ok()
     }
 
-    /// Opens the first game's action sheet (unless it is up) and taps Saves Manager.
+    /// Opens the first game's sheet (unless it is up) on its Saves tab.
     fn open_saves(&mut self) {
-        if self.scene().saves_game().is_some() {
-            return;
-        }
         if !self.scene().has_dialog() {
             tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
         }
-        tap_spot(&mut self.app, LauncherSpot::SavesRow);
+        tap_spot(&mut self.app, LauncherSpot::Tab(0));
     }
 
     /// Ticks until no work shows and a message is there that was not before.
@@ -4809,7 +4806,7 @@ fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     let mut rig = PatchRig::new();
     rig.open_saves();
     assert_eq!(rig.scene().saves_game(), Some(0));
-    assert_eq!(rig.scene().saves_view().summary, "No saves yet");
+    assert!(rig.scene().saves_view().current.is_empty());
     assert!(!rig.scene().saves_view().can_undo);
     rig.app.on_key(&back(), None, ElementState::Pressed, false);
     rig.app.on_key(&back(), None, ElementState::Released, false);
@@ -4818,8 +4815,15 @@ fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     rig.write_save("SaveData01.sav", b"one");
     rig.write_save("System.sav", b"sys");
     rig.open_saves();
-    let summary = rig.scene().saves_view().summary.clone();
-    assert!(summary.starts_with("1 save, newest 20"), "{summary}");
+    let mut files: Vec<String> = rig
+        .scene()
+        .saves_view()
+        .current
+        .iter()
+        .map(|save| save.file.clone())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["Save/SaveData01.sav", "Save/System.sav"]);
 }
 
 #[test]
@@ -4880,7 +4884,12 @@ fn with_no_saves_the_dialog_is_not_even_opened() {
     let mut rig = PatchRig::new();
     rig.open_saves();
     let out = rig.root.0.join("never.zip");
+    // The sheet offers no Export: a tap where it would be asks for nothing.
     let picker = rig.export_to(picked(PickedKind::File, "never.zip"), &out);
+    assert_eq!(rig.scene().message(), None);
+    assert!(picker.shown.lock().unwrap().is_empty());
+    // And the app refuses it, however it is asked.
+    rig.app.ask_saves_export();
     assert_eq!(
         rig.scene().message(),
         Some("There are no saves to export yet.")
@@ -4983,7 +4992,6 @@ fn the_cards_count_the_saves_after_an_import_an_undo_and_a_game() {
     assert_eq!(rig.scene().save_counts(), [0, 0]);
 
     tap_spot(&mut rig.app, LauncherSpot::CardMenu(1));
-    tap_spot(&mut rig.app, LauncherSpot::SavesRow);
     rig.pick_saves(
         "Backup",
         &[
@@ -7397,7 +7405,7 @@ fn an_earlier_copy_of_a_save_is_restored_after_asking() {
     }
     rig.open_saves();
     assert_eq!(rig.scene().saves_view().copies.len(), 1);
-    tap_spot(&mut rig.app, LauncherSpot::RestoreCopy);
+    tap_spot(&mut rig.app, LauncherSpot::RestoreCopy(0));
     assert_eq!(
         rig.read_save("SaveData01.sav").unwrap(),
         b"second",

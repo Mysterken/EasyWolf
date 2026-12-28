@@ -1,0 +1,333 @@
+// The parts the game sheet is built from, on a computer and on a phone alike: the pressable
+// control, the icons, the buttons, the switch, the tabs and the scrolling pane.
+import { Env, Pal, Spot } from "../../palette.slint";
+import { UserText } from "../../user_text.slint";
+import { SheetControl, SheetKeys } from "keys.slint";
+
+// The height of a button or a row: a finger's 48 pixels, less for a pointer.
+export global SheetSize {
+    out property <length> button: Env.desktop ? 36px : 48px;
+    out property <length> row: Env.desktop ? 40px : 48px;
+}
+
+export global Glyphs {
+    out property <string> star: "M 12 3 L 14.8 8.8 L 21 9.7 L 16.5 14 L 17.6 20.3 L 12 17.3 L 6.4 20.3 L 7.5 14 L 3 9.7 L 9.2 8.8 Z";
+    out property <string> gear: "M 19 10.1 L 21.7 10.6 L 21.7 13.4 L 19 13.9 L 18.2 15.6 L 19.8 17.9 L 17.9 19.8 L 15.6 18.2 L 13.9 19 L 13.4 21.7 L 10.6 21.7 L 10.1 19 L 8.4 18.2 L 6.1 19.8 L 4.2 17.9 L 5.8 15.6 L 5 13.9 L 2.3 13.4 L 2.3 10.6 L 5 10.1 L 5.8 8.4 L 4.2 6.1 L 6.1 4.2 L 8.4 5.8 L 10.1 5 L 10.6 2.3 L 13.4 2.3 L 13.9 5 L 15.6 5.8 L 17.9 4.2 L 19.8 6.1 L 18.2 8.4 Z M 12 9 A 3 3 0 1 0 12 15 A 3 3 0 1 0 12 9 Z";
+    out property <string> pencil: "M 4 20 L 5 15.5 L 16 4.5 L 19.5 8 L 8.5 19 Z M 14 6.5 L 17.5 10";
+    // The archive box: the one icon of packaging a game.
+    out property <string> box: "M 3 4 L 21 4 L 21 8.5 L 3 8.5 Z M 4.5 8.5 L 4.5 20 L 19.5 20 L 19.5 8.5 M 9.5 12.5 L 14.5 12.5";
+    out property <string> home-screen: "M 7 3 L 17 3 L 17 21 L 7 21 Z M 9.5 14.5 L 14.5 9.5 M 10.5 9.5 L 14.5 9.5 L 14.5 13.5";
+    out property <string> import-saves: "M 12 4 L 12 15 M 7.5 10.5 L 12 15 L 16.5 10.5 M 5 16 L 5 20 L 19 20 L 19 16";
+    out property <string> export-saves: "M 12 15 L 12 4 M 7.5 8.5 L 12 4 L 16.5 8.5 M 5 16 L 5 20 L 19 20 L 19 16";
+    out property <string> play: "M 8 5 L 19 12 L 8 19 Z";
+    out property <string> cross: "M 6 6 L 18 18 M 18 6 L 6 18";
+    out property <string> plus: "M 12 5 L 12 19 M 5 12 L 19 12";
+    out property <string> dots: "M 12 4 A 1.5 1.5 0 1 0 12 7 A 1.5 1.5 0 1 0 12 4 Z M 12 10.5 A 1.5 1.5 0 1 0 12 13.5 A 1.5 1.5 0 1 0 12 10.5 Z M 12 17 A 1.5 1.5 0 1 0 12 20 A 1.5 1.5 0 1 0 12 17 Z";
+    out property <string> down: "M 6 9 L 12 15 L 18 9";
+    out property <string> up: "M 6 15 L 12 9 L 18 15";
+    out property <string> right: "M 9 6 L 15 12 L 9 18";
+}
+
+export component Glyph inherits Path {
+    in property <color> fg: Pal.secondary;
+    in property <bool> solid: false;
+    in property <length> size: 18px;
+    width: root.size;
+    height: root.size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.fg;
+    stroke-width: root.size / 12;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: root.solid ? root.fg : transparent;
+}
+
+// Everything that can be pressed: it takes the press, shows the keys' ring and tells its place.
+export component Hit inherits Rectangle {
+    in property <SheetControl> control;
+    in property <int> at;
+    in property <bool> enabled: true;
+    out property <bool> hovered: root.enabled && Env.desktop && touch.has-hover;
+    out property <bool> lit: root.enabled && (touch.pressed || root.hovered);
+    property <bool> focused: SheetKeys.ring && SheetKeys.focus == root.control && SheetKeys.focus-at == root.at;
+    property <bool> probed: SheetKeys.probe == root.control && SheetKeys.probe-at == root.at;
+    property <Spot> own: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
+
+    // Whether the question this button answers has been brought into view: once, so that
+    // the player's own scrolling is left alone afterwards.
+    property <bool> revealed;
+
+    function report() {
+        if (root.control == SheetControl.restore-confirm && !root.revealed && root.own.y > 0px) {
+            root.revealed = true;
+            SheetKeys.reveal-spot = root.own;
+        }
+        if (root.probed) {
+            SheetKeys.found = root.own;
+        }
+        if (root.focused) {
+            SheetKeys.focused-spot = root.own;
+        }
+    }
+
+    init => {
+        root.report();
+    }
+    changed probed => {
+        root.report();
+    }
+    changed focused => {
+        root.report();
+    }
+    changed own => {
+        root.report();
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            SheetKeys.activate(root.control, root.at);
+        }
+    }
+
+    @children
+
+    Rectangle {
+        visible: root.focused;
+        background: transparent;
+        border-width: 2px;
+        border-color: Pal.focus-ring;
+        border-radius: root.border-radius;
+    }
+}
+
+// A button with its words, and an icon before them when `glyph` names one.
+export component SheetButton inherits Hit {
+    in property <string> text;
+    in property <string> glyph;
+    // Outlined on a raised ground, or words alone.
+    in property <bool> flat: false;
+    in property <color> fg: Pal.text;
+    in property <length> font-size: 13px;
+    min-width: row.preferred-width;
+    preferred-width: row.preferred-width;
+    height: SheetSize.button;
+    border-radius: 8px;
+    border-width: root.flat ? 0px : 1px;
+    border-color: Pal.outline;
+    background: root.lit ? Pal.surface-hi : root.flat ? transparent : Pal.surface-raised;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: 14px;
+        padding-right: 14px;
+        if root.glyph != "": VerticalLayout {
+            alignment: center;
+            Glyph {
+                commands: root.glyph;
+                size: 16px;
+                fg: root.fg;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.fg;
+            font-size: root.font-size;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The main button: Play, Install.
+export component PlayButton inherits Hit {
+    in property <string> text;
+    border-radius: 8px;
+    background: root.lit ? Pal.primary-pressed : Pal.primary;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Glyph {
+                commands: Glyphs.play;
+                fg: Pal.on-primary;
+                solid: true;
+                size: 18px;
+            }
+        }
+        UserText {
+            text: root.text;
+            color: Pal.on-primary;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// An icon alone: the way out, the patch's menu.
+export component GlyphButton inherits Hit {
+    in property <string> glyph;
+    in property <bool> solid: false;
+    width: SheetSize.button;
+    height: SheetSize.button;
+    border-radius: 8px;
+    background: root.lit ? Pal.surface-hi : transparent;
+    Glyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: root.glyph;
+        solid: root.solid;
+        size: 20px;
+    }
+}
+
+// One action of the game: the icon beside its word, or above it where the width is a phone's.
+export component ActionButton inherits Hit {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> stacked;
+    // The star of a favorite: filled and amber.
+    in property <bool> marked: false;
+    min-width: root.stacked ? 56px : row.preferred-width;
+    height: root.stacked ? 56px : SheetSize.button;
+    border-radius: 8px;
+    background: root.lit ? Pal.surface-hi : transparent;
+    row := HorizontalLayout {
+        visible: !root.stacked;
+        alignment: center;
+        spacing: 7px;
+        padding-left: 12px;
+        padding-right: 12px;
+        VerticalLayout {
+            alignment: center;
+            Glyph {
+                commands: root.glyph;
+                solid: root.marked;
+                fg: root.marked ? Pal.amber : Pal.secondary;
+            }
+        }
+        Text {
+            text: root.stacked ? "" : root.text;
+            color: root.marked ? Pal.text : Pal.secondary;
+            font-size: 14px;
+            vertical-alignment: center;
+        }
+    }
+    if root.stacked: VerticalLayout {
+        alignment: center;
+        spacing: 5px;
+        HorizontalLayout {
+            alignment: center;
+            Glyph {
+                commands: root.glyph;
+                solid: root.marked;
+                fg: root.marked ? Pal.amber : Pal.secondary;
+                size: 20px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.marked ? Pal.text : Pal.secondary;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// An on / off switch, green when on.
+export component SheetSwitch inherits Hit {
+    in property <bool> on;
+    width: 56px;
+    height: SheetSize.button;
+    border-radius: 8px;
+    Rectangle {
+        width: 44px;
+        height: 26px;
+        x: 6px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 13px;
+        background: root.on ? Pal.ok : Pal.outline-hover;
+        animate background { duration: 120ms; }
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: 4px;
+            x: root.on ? 22px : 4px;
+            border-radius: 9px;
+            background: #ffffff;
+            animate x { duration: 120ms; }
+        }
+    }
+}
+
+export component Tab inherits Hit {
+    in property <string> text;
+    // How many there are, after the word; empty for none.
+    in property <string> count;
+    in property <bool> current;
+    width: row.preferred-width + 24px;
+    height: 48px;
+    border-radius: 6px;
+    row := HorizontalLayout {
+        x: 12px;
+        width: self.preferred-width;
+        height: parent.height;
+        spacing: 6px;
+        Text {
+            text: root.text;
+            color: root.current ? Pal.text : Pal.secondary;
+            font-size: 14px;
+            font-weight: root.current ? 600 : 400;
+            vertical-alignment: center;
+        }
+        if root.count != "": Text {
+            text: root.count;
+            color: Pal.faint;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+    if root.current: Rectangle {
+        x: 12px;
+        y: parent.height - 2px;
+        width: parent.width - 24px;
+        height: 2px;
+        background: Pal.primary;
+    }
+}
+
+// A column that scrolls when it is longer than its room, and follows the keys.
+export component Pane inherits Flickable {
+    property <Spot> spot: SheetKeys.focused-spot;
+    // A question that has just come up, wherever the keys are.
+    property <Spot> asked: SheetKeys.reveal-spot;
+
+    function show(at: Spot) {
+        let left = root.absolute-position.x;
+        let top = root.absolute-position.y;
+        if (at.x >= left && at.x <= left + root.width) {
+            if (at.y - 28px < top) {
+                root.content-y = min(0px, root.content-y + (top - at.y + 28px));
+            } else if (at.y + 28px > top + root.height) {
+                root.content-y = max(min(0px, root.height - root.content-height), root.content-y - (at.y + 28px - top - root.height));
+            }
+        }
+    }
+
+    changed spot => {
+        if (SheetKeys.ring) {
+            root.show(root.spot);
+        }
+    }
+    changed asked => {
+        root.show(root.asked);
+    }
+}
+
+export component Hairline inherits Rectangle {
+    height: 1px;
+    background: Pal.outline;
+}

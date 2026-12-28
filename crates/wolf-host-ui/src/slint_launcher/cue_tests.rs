@@ -109,8 +109,12 @@ fn a_game_started_from_its_sheet_is_a_thud_then_the_chime_and_the_chime_wins() {
     assert!(launcher.open_focused_actions());
     assert_eq!(launcher.take_ui_cues(), [UiCue::SheetThud]);
     assert!(launcher.press_primary());
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(1)]);
-    assert_eq!(launcher.take_ui_cues(), [UiCue::LaunchChime]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::Launch(1)]);
+    // The sheet goes down with it; a front end plays the stronger of the two.
+    assert_eq!(
+        launcher.take_ui_cues(),
+        [UiCue::LaunchChime, UiCue::SheetThud]
+    );
 }
 
 #[test]
@@ -121,7 +125,7 @@ fn a_touch_on_the_play_button_of_the_sheet_chimes_too() {
     launcher.refresh();
     assert_eq!(launcher.take_ui_cues(), [UiCue::SheetThud]);
     tap(&mut launcher, LauncherSpot::Play);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::Launch(0)]);
     assert!(launcher.take_ui_cues().contains(&UiCue::LaunchChime));
 }
 
@@ -145,7 +149,7 @@ fn a_sheet_thuds_once_when_it_opens_and_once_when_it_closes() {
 #[test]
 fn a_sheet_the_host_raises_thuds_too_and_a_question_over_it_thuds_again() {
     let mut launcher = launcher(2, WIDE);
-    launcher.show_saves(0, "3 files", false);
+    launcher.show_saves(0, false);
     assert_eq!(launcher.take_ui_cues(), [UiCue::SheetThud]);
     launcher.ask_import_saves(3, "backup");
     launcher.refresh();
@@ -163,7 +167,7 @@ fn a_switched_patch_latches() {
     launcher.refresh();
     launcher.take_ui_cues();
     tap(&mut launcher, LauncherSpot::PatchSwitch(0));
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::TogglePatch(0)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::TogglePatch(0)]);
     assert_eq!(launcher.take_ui_cues(), [UiCue::ToggleLatch]);
 }
 

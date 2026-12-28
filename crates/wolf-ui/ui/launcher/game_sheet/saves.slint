@@ -1,0 +1,261 @@
+// The saves of a game: one row each, which opens on the earlier copies of that save, and the
+// buttons that bring saves in and out.
+import { Pal, SaveRow } from "../../palette.slint";
+import { UserText } from "../../user_text.slint";
+import { SheetControl } from "keys.slint";
+import { Glyph, Glyphs, Hairline, Hit, SheetButton, SheetSize } from "parts.slint";
+
+// One earlier copy, or the question before it is put back.
+component CopyRows inherits VerticalLayout {
+    in property <SaveRow> save;
+    // The copy the player is asked about (its place in the flat list), -1 for none.
+    in property <int> asked;
+    // In a phone's card rather than a computer's row.
+    in property <bool> cards;
+    // The line beside the copies starts under the save's name, and they end where the
+    // rows above end.
+    padding-left: root.cards ? 24px : 48px;
+    padding-right: root.cards ? 14px : 24px;
+    padding-top: root.cards ? 6px : 2px;
+    padding-bottom: 8px;
+    HorizontalLayout {
+        Rectangle {
+            width: 1px;
+            background: Pal.outline;
+        }
+        VerticalLayout {
+            padding-left: 12px;
+                Text {
+                    text: "Earlier copies";
+                    height: 28px;
+                    color: Pal.faint;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                for copy[index] in root.save.copies: VerticalLayout {
+                    if root.cards && index > 0: Hairline { }
+                    if root.asked != copy.at: HorizontalLayout {
+                        height: SheetSize.row + 4px;
+                        spacing: 8px;
+                        UserText {
+                            horizontal-stretch: 1;
+                            text: copy.when;
+                            color: Pal.secondary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            SheetButton {
+                                control: SheetControl.restore;
+                                at: copy.at;
+                                text: "Restore";
+                                font-size: 12px;
+                                height: Math.min(SheetSize.button, 48px) - (SheetSize.button < 48px ? 6px : 0px);
+                            }
+                        }
+                    }
+                    if root.asked == copy.at: VerticalLayout {
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 8px;
+                        UserText {
+                            text: "Restore " + root.save.name + " from " + copy.when + "?";
+                            color: Pal.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "The save you have now is kept as a copy. Other saves and the system data stay as they are.";
+                            color: Pal.secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SheetButton {
+                                control: SheetControl.restore-cancel;
+                                text: "Cancel";
+                                horizontal-stretch: 1;
+                            }
+                            SheetButton {
+                                control: SheetControl.restore-confirm;
+                                text: "Restore";
+                                horizontal-stretch: 1;
+                                border-color: Pal.primary;
+                            }
+                        }
+                    }
+                }
+        }
+    }
+}
+
+component SaveHeader inherits Hit {
+    in property <SaveRow> save;
+    in property <bool> open;
+    // Two lines (a phone), or one with the date at the end.
+    in property <bool> stacked;
+    property <int> count: root.save.copies.length;
+    property <string> copies-text: root.count == 0 ? "No earlier copies" : root.count == 1 ? "1 earlier copy" : root.count + " earlier copies";
+    control: SheetControl.save;
+    enabled: root.count > 0;
+    height: root.stacked ? 62px : SheetSize.row;
+    background: root.lit ? Pal.surface-hi : transparent;
+    HorizontalLayout {
+        padding-left: root.stacked ? 14px : 22px;
+        padding-right: root.stacked ? 14px : 24px;
+        spacing: 10px;
+        if !root.stacked: VerticalLayout {
+            width: 16px;
+            alignment: center;
+            if root.count > 0: Glyph {
+                commands: root.open ? Glyphs.down : Glyphs.right;
+                size: 16px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                UserText {
+                    text: root.save.name;
+                    color: Pal.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.save.newest: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: badge.preferred-width + 12px;
+                        height: 18px;
+                        border-radius: 4px;
+                        border-width: root.stacked ? 0px : 1px;
+                        border-color: Pal.outline;
+                        badge := Text {
+                            text: "Newest";
+                            color: Pal.faint;
+                            font-size: 11px;
+                        }
+                    }
+                }
+                if !root.stacked && !root.open: Text {
+                    text: root.copies-text;
+                    color: Pal.faint;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            if root.stacked: UserText {
+                text: root.save.when + (root.open ? "" : " \u{00B7} " + root.copies-text);
+                color: Pal.secondary;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        if !root.stacked: UserText {
+            text: root.save.when;
+            color: Pal.secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if root.stacked: VerticalLayout {
+            width: 20px;
+            alignment: center;
+            if root.count > 0: Glyph {
+                commands: root.open ? Glyphs.up : Glyphs.down;
+                size: 18px;
+            }
+        }
+    }
+}
+
+export component SavesList inherits VerticalLayout {
+    in property <[SaveRow]> saves;
+    // The row that shows its copies, and the copy asked about.
+    in property <int> open-row;
+    in property <int> asked;
+    // Cards on a phone, ruled rows on a computer.
+    in property <bool> cards;
+    spacing: root.cards ? 8px : 0px;
+    alignment: start;
+    if root.saves.length == 0: VerticalLayout {
+        padding-left: root.cards ? 0px : 24px;
+        padding-right: root.cards ? 0px : 24px;
+        padding-top: root.cards ? 4px : 0px;
+        spacing: 6px;
+        Text {
+            text: "No saves yet";
+            color: Pal.text;
+            font-size: 14px;
+        }
+        Text {
+            text: "They appear here once you save in the game. Already have some? Import them.";
+            color: Pal.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    for save[row] in root.saves: Rectangle {
+        border-radius: root.cards ? 8px : 0px;
+        border-width: root.cards ? 1px : 0px;
+        border-color: Pal.outline;
+        background: root.cards ? Pal.surface-raised : transparent;
+        clip: root.cards;
+        VerticalLayout {
+            SaveHeader {
+                save: save;
+                at: row;
+                open: root.open-row == row && save.copies.length > 0;
+                stacked: root.cards;
+                border-radius: root.cards ? 8px : 0px;
+            }
+            if root.open-row == row && save.copies.length > 0: VerticalLayout {
+                Hairline { }
+                CopyRows {
+                    save: save;
+                    asked: root.asked;
+                    cards: root.cards;
+                }
+            }
+            if !root.cards: Hairline { }
+        }
+    }
+}
+
+export component SaveActions inherits HorizontalLayout {
+    in property <bool> can-export;
+    in property <bool> can-undo;
+    in property <bool> icons;
+    spacing: 8px;
+    SheetButton {
+        control: SheetControl.import-saves;
+        text: "Import";
+        glyph: root.icons ? Glyphs.import-saves : "";
+        horizontal-stretch: 0;
+    }
+    if root.can-export: SheetButton {
+        control: SheetControl.export-saves;
+        text: "Export";
+        glyph: root.icons ? Glyphs.export-saves : "";
+        horizontal-stretch: 0;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+    }
+    if root.can-undo: SheetButton {
+        control: SheetControl.undo-import;
+        text: "Undo last import";
+        font-size: 12px;
+        flat: true;
+        fg: Pal.secondary;
+        horizontal-stretch: 0;
+    }
+}

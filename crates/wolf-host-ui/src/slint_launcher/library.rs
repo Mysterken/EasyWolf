@@ -43,17 +43,23 @@ impl SlintLauncher {
 
     /// The component's item for game `at` of the list, its title drawn for `title_size` pixels.
     pub(super) fn game_item(&self, at: usize, game: &Game, title_size: f32) -> GameItem {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let played = super::desktop::played_text(game.last_played, now);
+        let last_played = match game.last_played {
+            Some(_) => format!("Last played {}", played.to_lowercase()),
+            None => "Never played".to_owned(),
+        };
         let (played, details) = if self.desktop {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs());
-            let played = super::desktop::played_text(game.last_played, now);
             let details = Self::details_line(game, &played);
             (played, details)
         } else {
             (String::new(), String::new())
         };
         GameItem {
+            location: SharedString::from(shortened(&game.path)),
+            last_played: SharedString::from(last_played),
             played: SharedString::from(played),
             details: SharedString::from(details),
             id: index(at),
@@ -297,3 +303,25 @@ pub(super) const LIGHT_TEXT_COLOR: Color = Color::rgba(0x11, 0x13, 0x18, 255);
 
 /// White, for the text on the message strip.
 pub(super) const WHITE: Color = Color::rgba(255, 255, 255, 255);
+
+/// `path` with its folders left out from the front until it is short enough for one line: the end
+/// is what tells one game from another.
+fn shortened(path: &str) -> String {
+    const LONGEST: usize = 44;
+    let mut rest = path;
+    while rest.chars().count() > LONGEST {
+        let Some((at, _)) = rest
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| matches!(c, '/' | '\\'))
+        else {
+            break;
+        };
+        rest = &rest[at..];
+    }
+    if rest.len() < path.len() {
+        format!("\u{2026}{rest}")
+    } else {
+        path.to_owned()
+    }
+}

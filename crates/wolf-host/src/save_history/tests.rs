@@ -240,17 +240,18 @@ fn saves_kept_apart_from_the_game_have_their_copies_beside_them() {
 }
 
 #[test]
-fn slots_are_named_as_players_know_them() {
+fn saves_are_named_as_players_know_them() {
     let named = |file: &str| {
         KeptSave {
             file: file.to_owned(),
             saved_millis: 0,
             bytes: 0,
         }
-        .slot_name()
+        .name()
     };
-    assert_eq!(named("Save/SaveData01.sav"), "Slot 1");
-    assert_eq!(named("Save/AutoSave.sav"), "Auto save");
+    assert_eq!(named("Save/SaveData01.sav"), "Save 1");
+    assert_eq!(named("Save/AutoSave.sav"), "Autosave");
     assert_eq!(named("Save/System.sav"), "System data");
-    assert_eq!(named("Save/flags.txt"), "Save/flags.txt");
+    assert_eq!(named("Save/flags.txt"), "flags.txt");
+    assert_eq!(named("Extra/data.sav"), "Extra/data.sav");
 }

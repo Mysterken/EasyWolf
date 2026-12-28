@@ -2,6 +2,7 @@
 //! the confirmations, the back key, and the search text input.
 
 use super::*;
+use crate::slint_ui::{SaveRow, SheetKeys};
 use slint::{ModelRc, VecModel};
 
 impl SlintLauncher {
@@ -10,19 +11,13 @@ impl SlintLauncher {
     /// focus, or opens the sheet of an archive to install. A question whose main button deletes
     /// something is not answered: that stays a touch. True when it did something.
     pub fn press_primary(&mut self) -> bool {
+        if self.sheet_has_keys() {
+            self.press_sheet();
+            return true;
+        }
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
-        if ui.get_action_open() {
-            let item = ui.get_action_item();
-            let Some(at) = place(item.id) else {
-                return false;
-            };
-            events.push(if item.is_installable {
-                LauncherUiEvent::InstallGame(at)
-            } else {
-                LauncherUiEvent::Launch(at)
-            });
-        } else if ui.get_shared_ask_open() {
+        if ui.get_shared_ask_open() {
             ui.set_shared_ask_open(false);
             events.push(LauncherUiEvent::AllowSharedFolder);
         } else if ui.get_post_extract_archive_open() {
@@ -185,14 +180,14 @@ impl SlintLauncher {
         true
     }
 
-    /// Whether the game sheet offers the Saves Manager.
-    pub fn saves_row_shown(&self) -> bool {
-        self.ui.get_saves_row_shown()
+    /// Whether the game sheet offers the saves of its game.
+    pub fn saves_shown_on_sheet(&self) -> bool {
+        self.ui.get_sheet_saves_shown()
     }
 
-    /// Whether the game sheet offers the Patch Manager.
-    pub fn patches_row_shown(&self) -> bool {
-        self.ui.get_patches_row_shown()
+    /// Whether the game sheet offers the patches of its game.
+    pub fn patches_shown_on_sheet(&self) -> bool {
+        self.ui.get_sheet_patches_shown()
     }
 
     /// Says whether the work shown can be cancelled: its cancel button shows only then. Taking
@@ -245,19 +240,19 @@ impl SlintLauncher {
         }
     }
 
-    /// Opens the saves section of the game sheet for game `game` (an index of the list) with what it
-    /// says of them.
-    pub fn show_saves(&mut self, game: usize, summary: &str, can_undo: bool) {
+    /// Loads the saves of game `game` (an index of the list) into its sheet, opening the sheet on
+    /// them when it is not up. [`Self::set_saves`] says what they are.
+    pub fn show_saves(&mut self, game: usize, can_undo: bool) {
+        self.sheet_on_tab(0);
         self.set_action_game(game);
         self.ui.set_import_saves_open(false);
-        self.ui.set_saves_summary(SharedString::from(summary));
         self.ui.set_saves_can_undo(can_undo);
         self.ui.set_saves_game(index(game));
+        self.fresh = true;
     }
 
-    /// Replaces what the saves sheet says, as the saves changed.
-    pub fn update_saves(&mut self, summary: &str, can_undo: bool) {
-        self.ui.set_saves_summary(SharedString::from(summary));
+    /// Says whether there is an import of saves to undo, as the saves changed.
+    pub fn update_saves(&mut self, can_undo: bool) {
         self.ui.set_saves_can_undo(can_undo);
     }
 
@@ -266,24 +261,42 @@ impl SlintLauncher {
         self.ui.set_home_shortcuts_available(available);
     }
 
-    /// Lists the earlier copies the saves sheet offers, the newest first. A question about one
-    /// closes: the list it pointed into changed.
-    pub fn set_save_copies(&mut self, copies: &[SaveCopyData]) {
-        let items: Vec<SaveCopy> = copies
+    /// Lists the saves of the sheet's game. A question about a copy closes: the list it pointed
+    /// into changed.
+    pub fn set_saves(&mut self, saves: &SavesShown) {
+        let rows: Vec<SaveRow> = saves
+            .rows
             .iter()
-            .map(|copy| SaveCopy {
-                slot: SharedString::from(copy.slot.as_str()),
-                when: SharedString::from(copy.when.as_str()),
+            .map(|row| SaveRow {
+                name: SharedString::from(row.name.as_str()),
+                when: SharedString::from(row.when.as_str()),
+                newest: row.newest,
+                copies: ModelRc::new(VecModel::from(
+                    row.copies
+                        .iter()
+                        .map(|copy| SaveCopy {
+                            when: SharedString::from(copy.when.as_str()),
+                            at: index(copy.at),
+                        })
+                        .collect::<Vec<_>>(),
+                )),
             })
             .collect();
-        self.ui.set_save_copies(ModelRc::new(VecModel::from(items)));
-        self.save_copies = copies.to_vec();
+        let opens = saves
+            .rows
+            .iter()
+            .position(|row| row.newest && !row.copies.is_empty());
+        self.ui.set_saves(ModelRc::new(VecModel::from(rows)));
+        self.ui.set_newest_save_row(opens.map_or(-1, index));
+        self.ui.set_saves_can_export(saves.can_export);
+        self.ui.set_sheet_asked(-1);
+        self.saves = saves.clone();
         self.fresh = true;
     }
 
-    /// The earlier copies the saves sheet lists.
-    pub fn save_copies(&self) -> &[SaveCopyData] {
-        &self.save_copies
+    /// The saves the sheet lists.
+    pub fn saves(&self) -> &SavesShown {
+        &self.saves
     }
 
     /// The game whose saves sheet is up.
@@ -291,8 +304,10 @@ impl SlintLauncher {
         place(self.ui.get_saves_game())
     }
 
-    /// Opens the patches section of the game sheet for game `game` with `patches`, the top one first.
+    /// Loads the patches of game `game` into its sheet, the top one first, opening the sheet on
+    /// them when it is not up.
     pub fn show_patches(&mut self, game: usize, patches: &[PatchData]) {
+        self.sheet_on_tab(1);
         self.set_action_game(game);
         self.ui.set_add_patch_open(false);
         self.ui.set_confirm_remove_patch(-1);
@@ -422,13 +437,12 @@ impl SlintLauncher {
         self.ui.get_play_row_text().to_string()
     }
 
-    /// Whether the game sheet shows the rows of the settings, the saves and the patches.
+    /// Whether the game sheet shows the saves and the patches of its game.
     #[cfg(test)]
-    pub(super) fn sheet_rows_shown(&self) -> (bool, bool, bool) {
+    pub(super) fn sheet_parts_shown(&self) -> (bool, bool) {
         (
-            self.ui.get_game_settings_row_shown(),
-            self.ui.get_saves_row_shown(),
-            self.ui.get_patches_row_shown(),
+            self.ui.get_sheet_saves_shown(),
+            self.ui.get_sheet_patches_shown(),
         )
     }
 
@@ -469,8 +483,6 @@ impl SlintLauncher {
             ui.get_edit_open(),
             ui.get_export_open(),
             ui.get_drop_open(),
-            ui.get_saves_game() >= 0,
-            ui.get_patches_game() >= 0,
             ui.get_confirm_saves_open(),
             ui.get_shared_ask_open(),
             ui.get_post_extract_archive_open(),
@@ -533,6 +545,10 @@ impl SlintLauncher {
 
     /// Closes the menu, sheet or question that is on top. True when one was.
     fn close_top(&mut self) -> bool {
+        if self.close_in_sheet() {
+            self.fresh = true;
+            return true;
+        }
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
         if ui.get_menu_open() {
@@ -562,14 +578,6 @@ impl SlintLauncher {
             ui.set_confirm_remove_patch(-1);
         } else if ui.get_confirm_remove_open() {
             ui.set_confirm_remove_open(false);
-        } else if ui.get_add_patch_open() && ui.get_patches_game() >= 0 {
-            ui.set_add_patch_open(false);
-        } else if ui.get_import_saves_open() && ui.get_saves_game() >= 0 {
-            ui.set_import_saves_open(false);
-        } else if ui.get_saves_game() >= 0 {
-            ui.set_saves_game(-1);
-        } else if ui.get_patches_game() >= 0 {
-            ui.set_patches_game(-1);
         } else if ui.get_add_open() {
             ui.set_add_open(false);
         } else if ui.get_options_open() {
@@ -589,12 +597,48 @@ impl SlintLauncher {
         true
     }
 
+    /// Closes what is on top of the game sheet's content, then the sheet itself, when none of
+    /// the questions that lie over a sheet is up. True when something was closed.
+    fn close_in_sheet(&self) -> bool {
+        let ui = &self.ui;
+        let covered = ui.get_menu_open()
+            || ui.get_duplicate_open()
+            || ui.get_confirm_saves_open()
+            || ui.get_post_extract_archive_open()
+            || ui.get_shared_ask_open()
+            || ui.get_export_open()
+            || ui.get_drop_open()
+            || ui.get_edit_open()
+            || ui.get_confirm_remove_patch() >= 0
+            || ui.get_confirm_remove_open();
+        if covered {
+            return false;
+        }
+        if ui.get_add_patch_open() && ui.get_patches_game() >= 0 {
+            ui.set_add_patch_open(false);
+        } else if ui.get_import_saves_open() && ui.get_saves_game() >= 0 {
+            ui.set_import_saves_open(false);
+        } else if ui.global::<SheetKeys<'_>>().get_menu_patch() >= 0 {
+            ui.global::<SheetKeys<'_>>().set_menu_patch(-1);
+        } else if ui.get_sheet_asked() >= 0 {
+            ui.set_sheet_asked(-1);
+        } else if ui.get_saves_game() >= 0 || ui.get_patches_game() >= 0 {
+            ui.set_saves_game(-1);
+            ui.set_patches_game(-1);
+            ui.set_action_open(false);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// What the player pressed since the last call.
     pub fn take_events(&mut self) -> Vec<LauncherUiEvent> {
         let mut events = std::mem::take(&mut *self.events.borrow_mut());
         self.cues.extend(events.iter().filter_map(cue_of));
         self.apply_search();
         // The details sheet coming up is one event, however long it stays.
+        self.announce_sheet(&mut events);
         let editing = self.ui.get_edit_open();
         if editing && !self.details_announced {
             self.details_announced = true;

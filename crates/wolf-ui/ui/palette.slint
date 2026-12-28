@@ -68,6 +68,11 @@ export global Pal {
     out property <color> muted: root.light ? #6b7280 : #94a3b8;
     out property <color> dim: root.light ? #9ca3af : #64748b;
 
+    // Small print that still reads on every surface (at least 4.5 : 1), which `dim` does not; and
+    // the text one step above it, for a label beside its value.
+    out property <color> faint: root.light ? #5f6775 : #8492a8;
+    out property <color> secondary: root.light ? #4b5563 : #94a3b8;
+
     // The dimmed backdrop of a sheet.
     out property <color> scrim: root.light ? #00000066 : #000000b8;
 }
@@ -138,6 +143,10 @@ export struct GameItem {
     is-favorite: bool,
     // Added by an import and not played since: a green dot on its card until it is started.
     is-new: bool,
+    // Where the game is, shortened for the foot of its sheet.
+    location: string,
+    // "Last played 5 min ago", or "Never played".
+    last-played: string,
     // What a computer's library says of it: when it was last played, and the line under its
     // title in the bar of the selected game.
     played: string,
@@ -146,8 +155,18 @@ export struct GameItem {
 
 // An earlier copy of a save, as the Saves Manager lists it.
 export struct SaveCopy {
-    slot: string,
     when: string,
+    // Its place in the host's flat list of copies, which a restore names.
+    at: int,
+}
+
+// One save of the game whose sheet shows, with the earlier copies of it.
+export struct SaveRow {
+    name: string,
+    // When the save the game reads now was made.
+    when: string,
+    newest: bool,
+    copies: [SaveCopy],
 }
 
 export struct PatchItem {

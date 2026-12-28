@@ -3,8 +3,8 @@
 
 pub(crate) use wolf_ui::{
     DeveloperHud, Env, GameItem, GamepadRow, HudCellData, HudRowData, Label, LauncherWindow,
-    Motion, OptionItem, Pal, PatchItem, SaveCopy, SettingsModal, Shown, SliderTrack, Spot,
-    TabEntry, TouchEditor,
+    Motion, OptionItem, Pal, PatchItem, SaveCopy, SaveRow, SettingsModal, SheetControl, SheetKeys,
+    Shown, SliderTrack, Spot, TabEntry, TouchEditor,
 };
 
 #[cfg(test)]

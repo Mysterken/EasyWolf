@@ -1,0 +1,180 @@
+// The patches of a game, the top one first: each with its switch and its menu, and the menu itself.
+import { Pal, PatchItem } from "../../palette.slint";
+import { UserText } from "../../user_text.slint";
+import { LabelView } from "../../widgets.slint";
+import { SheetControl, SheetKeys } from "keys.slint";
+import { GlyphButton, Glyphs, Hit, SheetSize, SheetSwitch } from "parts.slint";
+
+component PatchRow inherits Rectangle {
+    in property <PatchItem> patch;
+    in property <int> at;
+    in property <bool> cards;
+    // A long name takes as many lines as it needs, so that patches which differ only at
+    // the end can be told apart.
+    height: Math.max(root.cards ? 68px : SheetSize.button + 16px, row.preferred-height + (root.cards ? 24px : 10px));
+    border-radius: 8px;
+    border-width: root.cards ? 1px : 0px;
+    border-color: Pal.outline;
+    background: root.cards ? Pal.surface-raised : transparent;
+    row := HorizontalLayout {
+        // Its own width, so that the name's lines do not size the row.
+        x: 0;
+        width: parent.width;
+        padding-left: root.cards ? 14px : 0px;
+        padding-right: root.cards ? 6px : 0px;
+        spacing: 4px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            if !root.patch.name.has-art: UserText {
+                text: root.patch.name.text;
+                color: Pal.text;
+                font-size: 14px;
+                font-weight: root.cards ? 600 : 400;
+                wrap: word-wrap;
+            }
+            if root.patch.name.has-art: LabelView {
+                label: root.patch.name;
+                font-size: 14px;
+                weight: root.cards ? 600 : 400;
+            }
+            Text {
+                text: root.patch.enabled ? "On" : "Off";
+                color: root.patch.enabled ? Pal.secondary : Pal.faint;
+                font-size: 12px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SheetSwitch {
+                control: SheetControl.patch-switch;
+                at: root.at;
+                on: root.patch.enabled;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            dots := GlyphButton {
+                control: SheetControl.patch-menu;
+                at: root.at;
+                glyph: Glyphs.dots;
+                solid: true;
+                property <bool> opened: SheetKeys.menu-patch == root.at;
+                changed opened => {
+                    if (self.opened) {
+                        SheetKeys.menu-anchor = { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height / 2 };
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PatchList inherits VerticalLayout {
+    in property <[PatchItem]> patches;
+    in property <bool> cards;
+    spacing: root.cards ? 8px : 4px;
+    alignment: start;
+    if root.patches.length == 0: VerticalLayout {
+        padding-top: root.cards ? 4px : 0px;
+        spacing: 6px;
+        Text {
+            text: "No patches yet";
+            color: Pal.text;
+            font-size: 14px;
+        }
+        Text {
+            text: "Add a translation or a fix from a folder or a .zip, .7z or .rar file.";
+            color: Pal.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if root.patches.length > 1 && root.cards: Text {
+        text: "If two patches change the same file, the top one is used.";
+        color: Pal.faint;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    for patch[i] in root.patches: PatchRow {
+        patch: patch;
+        at: i;
+        cards: root.cards;
+    }
+    if root.patches.length > 1 && !root.cards: VerticalLayout {
+        padding-top: 8px;
+        Text {
+            text: "If two patches change the same file, the top one is used.";
+            color: Pal.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component MenuItem inherits Hit {
+    in property <string> text;
+    in property <color> fg: Pal.text;
+    height: SheetSize.row;
+    border-radius: 6px;
+    background: root.lit ? Pal.surface-hi : transparent;
+    Text {
+        x: 14px;
+        width: parent.width - 28px;
+        height: parent.height;
+        text: root.text;
+        color: root.enabled ? root.fg : Pal.faint;
+        opacity: root.enabled ? 1 : 0.5;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+}
+
+// The menu of one patch, under its dots. Whoever shows it covers the sheet with it.
+export component PatchMenu inherits Rectangle {
+    // The place of the patch in the list, and how many there are.
+    in property <int> at;
+    in property <int> count;
+    property <length> panel-w: 180px;
+    property <length> panel-h: 3 * SheetSize.row + 8px;
+    property <length> anchor-x: SheetKeys.menu-anchor.x - root.absolute-position.x;
+    property <length> anchor-y: SheetKeys.menu-anchor.y - root.absolute-position.y;
+    TouchArea {
+        clicked => {
+            SheetKeys.menu-patch = -1;
+        }
+    }
+    Rectangle {
+        x: Math.max(8px, Math.min(root.width - root.panel-w - 8px, root.anchor-x - root.panel-w + 20px));
+        y: root.anchor-y + 22px + root.panel-h < root.height ? root.anchor-y + 22px : Math.max(8px, root.anchor-y - 22px - root.panel-h);
+        width: root.panel-w;
+        height: root.panel-h;
+        background: Pal.surface-raised;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Pal.outline-hover;
+        TouchArea { }
+        VerticalLayout {
+            padding: 4px;
+            MenuItem {
+                control: SheetControl.move-up;
+                at: root.at;
+                text: "Move up";
+                enabled: root.at > 0;
+            }
+            MenuItem {
+                control: SheetControl.move-down;
+                at: root.at;
+                text: "Move down";
+                enabled: root.at + 1 < root.count;
+            }
+            MenuItem {
+                control: SheetControl.remove-patch;
+                at: root.at;
+                text: "Remove";
+                fg: Pal.danger;
+            }
+        }
+    }
+}

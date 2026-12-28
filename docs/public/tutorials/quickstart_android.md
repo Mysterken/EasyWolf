@@ -30,14 +30,12 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
 
 - **Search, Filter, and Sort:** Filter titles with the search box, toggle between **ALL** and **FAVORITES**, or change the sort order (title, recent, favorites first, most saves, or most patches).
 - **Add Games & Card Indicators:** Tap **Add Game** to import via **Pick Game Folder** or **Pick Archive (`.zip` / `.7z` / `.rar`)**. Archives that must be unpacked before first launch display a **TAP TO INSTALL** label; newly added ready games show a green dot until first launch.
-- **Game Card Menu (⋮ or Long-Press):**
-  - **Play** / **Install Game** and **Extract Game** (unpacks `.zip` archives in place for faster startup).
-  - **Game Settings:** Per-game configuration overrides (display, controls, speed, fonts).
-  - **Favorite** / **Unfavorite** and **Edit Details:** Customize title, subtitle, or cover art.
-  - **Saves Manager:** Back up and restore saves with **Export ZIP**, **Import Saves**, and **Undo Last Import**, or restore an [earlier copy of a save](#earlier-copies-of-your-saves).
-  - **Patch Manager:** Layer translation or gameplay mods non-destructively (**+ Add patch**, reorder load priority `#1`, `#2`, …, or **Reset to original**).
-  - **Add to Home Screen:** An icon on your phone's home screen that [starts this game directly](#home-screen-shortcuts).
-  - **Remove from Library:** Remove the entry from your shelf (or delete imported files). Saves and their earlier copies are kept, and adding the game again finds them.
+- **Game Sheet (⋮ or Long-Press on a card):** **Play** (or **Install** for an archive that has to be unpacked first), the actions under it, and three tabs.
+  - **Extract** (for a `.zip` game) unpacks it, so the game starts faster.
+  - **Favorite**, **Settings** (display, controls, speed and fonts for this game), **Edit** (title, version and icon), **Package** and **Home screen**, an icon on your phone's home screen that [starts this game directly](#home-screen-shortcuts).
+  - **Saves** tab: each save with its date. **Import**, **Export** and **Undo last import**, and the [earlier copies](#earlier-copies-of-your-saves) of each save.
+  - **Patches** tab: add translations or mods with **Add patch**, switch them on and off, and use a patch's three dots to **Move up**, **Move down** or **Remove** it. When two patches change the same file, the top one is used. **Reset to original** turns them all off.
+  - **Details** tab: version, engine, controls, location and **Remove from library**. Saves and their earlier copies are kept, and adding the game again finds them.
 
 ### Home Screen Shortcuts
 

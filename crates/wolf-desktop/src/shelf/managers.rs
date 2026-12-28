@@ -22,7 +22,7 @@ use wolf_host::saves_jobs::{
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::{ArchiveNames, resolve_ignoring_case};
 use wolf_host_ui::slint_launcher::{
-    ImportShown, LauncherUiEvent, PatchData, copy_rows, restore_text,
+    ImportShown, LauncherUiEvent, PatchData, restore_text, saves_shown,
 };
 
 use super::Shelf;
@@ -285,9 +285,8 @@ impl Shelf {
             self.say("The saves of this game cannot be reached: its folder was not found.");
             return;
         };
-        let summary = store.summary(&game.slug).text(utc_offset(unix_now()));
         let can_undo = store.has_backup(&game.slug);
-        self.screen.show_saves(at, &summary, can_undo);
+        self.screen.show_saves(at, can_undo);
         self.list_copies(&store, &game.slug);
     }
 
@@ -295,8 +294,14 @@ impl Shelf {
         self.work.managing.copies = store
             .history(slug)
             .map_or_else(Vec::new, |history| history.copies());
-        let rows = copy_rows(&self.work.managing.copies, utc_offset(unix_now()));
-        self.screen.set_save_copies(&rows);
+        let now = unix_now();
+        let shown = saves_shown(
+            &store.current_saves(slug),
+            &self.work.managing.copies,
+            utc_offset(now),
+            now,
+        );
+        self.screen.set_saves(&shown);
     }
 
     /// Puts back earlier copy `at` of the list the Saves Manager shows.
@@ -322,9 +327,7 @@ impl Shelf {
     fn refresh_saves(&mut self) {
         self.refresh();
         if let Some((store, game)) = self.saves_target() {
-            let summary = store.summary(&game.slug).text(utc_offset(unix_now()));
-            self.screen
-                .update_saves(&summary, store.has_backup(&game.slug));
+            self.screen.update_saves(store.has_backup(&game.slug));
             self.list_copies(&store, &game.slug);
         }
     }

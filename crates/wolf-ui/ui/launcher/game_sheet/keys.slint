@@ -1,0 +1,53 @@
+// What the game sheet's controls share with the host: which one a keyboard or a controller is on,
+// which one a test asks the place of, and the press of any of them.
+import { Spot } from "../../palette.slint";
+
+// Every control of the game sheet. With a number (the save, the patch, the copy, the tab) it names
+// one control of the sheet.
+export enum SheetControl {
+    none,
+    play,
+    close,
+    favorite,
+    settings,
+    edit,
+    package,
+    home,
+    extract,
+    tab,
+    import-saves,
+    export-saves,
+    undo-import,
+    save,
+    restore,
+    restore-cancel,
+    restore-confirm,
+    patch-switch,
+    patch-menu,
+    add-patch,
+    reset-patches,
+    remove,
+    move-up,
+    move-down,
+    remove-patch,
+}
+
+export global SheetKeys {
+    // The control the keys are on; its ring shows while `ring` (a finger has no focus).
+    in property <SheetControl> focus;
+    in property <int> focus-at;
+    in property <bool> ring;
+    // The control whose place is asked for, and the answer, in window pixels.
+    in property <SheetControl> probe;
+    in property <int> probe-at;
+    in-out property <Spot> found;
+    // Where the focused control is, for the list it is in to scroll to it.
+    in-out property <Spot> focused-spot;
+    // Where a question that just came up has its answer, for its list to show it.
+    in-out property <Spot> reveal-spot;
+    // The patch whose menu is open (-1 for none), and where its dots are.
+    in-out property <int> menu-patch: -1;
+    in-out property <Spot> menu-anchor;
+    // A control was pressed; the host hands it back to the sheet.
+    callback activate(SheetControl, int);
+}

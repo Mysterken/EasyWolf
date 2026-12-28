@@ -45,12 +45,13 @@ impl MobileApp {
     pub(super) fn saves_view(&self, store: &SaveStore, slug: &str) -> SavesView {
         let offset = self.utc_offset(unix_now());
         SavesView {
-            summary: store.summary(slug).text(offset),
+            current: store.current_saves(slug),
             can_undo: store.has_backup(slug),
             copies: store
                 .history(slug)
                 .map_or_else(Vec::new, |history| history.copies()),
             utc_offset: offset,
+            now: unix_now(),
         }
     }
 

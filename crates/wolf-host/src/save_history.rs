@@ -35,6 +35,47 @@ const COPY_SUFFIX: &str = ".bak";
 /// The folder of saves a game has inside its own folder.
 const SAVE_FOLDER: &str = "Save";
 
+/// What the player calls the save `file` (as the game names it): "Save 1", "Autosave", "System
+/// data", else the file's name.
+#[must_use]
+pub fn save_name(file: &str) -> String {
+    if let Some(number) = save_number(file) {
+        return format!("Save {number}");
+    }
+    let shown = file
+        .split_once('/')
+        .filter(|(folder, _)| folder.eq_ignore_ascii_case(SAVE_FOLDER))
+        .map_or(file, |(_, rest)| rest);
+    match stem_of(file).as_str() {
+        "autosave" => "Autosave".to_owned(),
+        "system" => "System data".to_owned(),
+        _ => shown.to_owned(),
+    }
+}
+
+/// The number of a numbered save: 1 of `Save/SaveData01.sav`.
+#[must_use]
+pub fn save_number(file: &str) -> Option<u32> {
+    stem_of(file).strip_prefix("savedata")?.parse().ok()
+}
+
+/// The file's name without its folders and extension, in lower case.
+fn stem_of(file: &str) -> String {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    name.rsplit_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .to_ascii_lowercase()
+}
+
+/// A save as the game has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentSave {
+    /// The file, as the game names it (`Save/SaveData01.sav`).
+    pub file: String,
+    /// When it was last written, in milliseconds since 1970.
+    pub saved_millis: u64,
+}
+
 /// The copies of the saves of one game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveHistory {
@@ -58,24 +99,10 @@ pub struct KeptSave {
 }
 
 impl KeptSave {
-    /// What the player calls the file: "Slot 1", "Auto save", "System data", else its name.
+    /// What the player calls the file ([`save_name`]).
     #[must_use]
-    pub fn slot_name(&self) -> String {
-        let name = self.file.rsplit('/').next().unwrap_or(&self.file);
-        let stem = name
-            .rsplit_once('.')
-            .map_or(name, |(stem, _)| stem)
-            .to_ascii_lowercase();
-        if let Some(number) = stem.strip_prefix("savedata")
-            && let Ok(number) = number.parse::<u32>()
-        {
-            return format!("Slot {number}");
-        }
-        match stem.as_str() {
-            "autosave" => "Auto save".to_owned(),
-            "system" => "System data".to_owned(),
-            _ => self.file.clone(),
-        }
+    pub fn name(&self) -> String {
+        save_name(&self.file)
     }
 
     /// When it was saved, on the clock `utc_offset` seconds east of UTC.

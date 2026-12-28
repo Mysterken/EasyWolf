@@ -75,6 +75,9 @@ fn tap(shelf: &mut Shelf, spot: LauncherSpot) -> Option<PathBuf> {
 fn open_sheet(shelf: &mut Shelf) {
     assert!(shelf.screen.open_focused_actions());
     draw(shelf);
+    // The sheet asks for the game's saves and patches as it comes up.
+    shelf.pump();
+    draw(shelf);
 }
 
 fn title_of(shelf: &Shelf, at: usize) -> String {
@@ -547,8 +550,8 @@ fn every_button_the_desktop_shows_does_something() {
         (At::Menu, S::MenuSettings, settings),
         (At::Menu, S::MenuEdit, sheet),
         (At::Menu, S::MenuExport, sheet),
-        (At::Sheet, S::SavesRow, sheet),
-        (At::Sheet, S::PatchesRow, sheet),
+        (At::Sheet, S::ImportSaves, sheet),
+        (At::Sheet, S::AddPatch, sheet),
         (At::Menu, S::MenuSavesManager, sheet),
         (At::Menu, S::MenuPatchManager, sheet),
     ];
@@ -628,7 +631,6 @@ fn saves_are_exported_restored_and_undone_where_the_player_keeps_them() {
     let mut shelf = rig.shelf();
     add(&mut shelf, &mine);
     open_sheet(&mut shelf);
-    tap(&mut shelf, LauncherSpot::SavesRow);
     assert_eq!(shelf.screen.saves_game(), Some(0));
 
     let zip = rig.root.join("export.zip");
@@ -705,16 +707,15 @@ fn an_earlier_copy_of_a_save_is_restored_after_asking_and_nothing_else_changes()
     let mut shelf = rig.shelf();
     add(&mut shelf, &mine);
     open_sheet(&mut shelf);
-    tap(&mut shelf, LauncherSpot::SavesRow);
-    assert_eq!(shelf.screen.save_copies().len(), 1);
-    assert_eq!(shelf.screen.save_copies()[0].slot, "Slot 1");
+    assert_eq!(shelf.screen.saves().rows[0].name, "Save 1");
+    assert_eq!(shelf.screen.saves().rows[0].copies.len(), 1);
     let save = mine.join("Save/SaveData01.sav");
-    tap(&mut shelf, LauncherSpot::RestoreCopy);
+    tap(&mut shelf, LauncherSpot::RestoreCopy(0));
     assert_eq!(std::fs::read(&save).unwrap(), b"newer", "asked first");
     tap(&mut shelf, LauncherSpot::ConfirmRestoreCopy);
     assert_eq!(std::fs::read(&save).unwrap(), b"save");
     assert_eq!(
-        shelf.screen.save_copies().len(),
+        shelf.screen.saves().rows[0].copies.len(),
         2,
         "the replaced one is kept"
     );

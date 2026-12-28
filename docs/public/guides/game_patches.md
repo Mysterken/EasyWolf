@@ -45,8 +45,8 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
   <div class="tab-content active" data-tab="gui">
     <p><strong>Interactive Patch Management in the Launcher:</strong></p>
     <ol>
-      <li><strong>Open the Patches Sheet:</strong> On the launcher game shelf, open a game's card menu and tap <strong>Patch Manager</strong> (it shows the count, e.g. <em>"2 Patches"</em>).</li>
-      <li><strong>Add a Patch:</strong> Tap <strong>+ Add patch</strong> and choose between:
+      <li><strong>Open the Patches Tab:</strong> On the launcher game shelf, open a game's sheet and tap the <strong>Patches</strong> tab (it shows how many there are, e.g. <em>"Patches 2"</em>). A large computer window shows the patches beside the saves.</li>
+      <li><strong>Add a Patch:</strong> Tap <strong>Add patch</strong> and choose between:
         <ul>
           <li><strong>Patch folder:</strong> Select an uncompressed folder of patch files.</li>
           <li><strong>Zip file:</strong> Select a <code>.zip</code>, <code>.7z</code>, or <code>.rar</code> archive containing the patch files.</li>
@@ -54,8 +54,8 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
         The importer automatically detects files destined for <code>Data/</code> (even if nested inside a <code>Data/</code> wrapper), copies them atomically into the library store, and assigns a clean display name.
       </li>
       <li><strong>Toggle On/Off:</strong> Use the toggle switch beside any patch to enable or disable it instantly. Disabled patches remain stored on disk without loading into the game.</li>
-      <li><strong>Reorder Layer Priority:</strong> Use the <strong>▲ Move Up</strong> and <strong>▼ Move Down</strong> buttons to adjust precedence. The patch at the top of the list takes priority when two patches contain the same file.</li>
-      <li><strong>Remove &amp; Reset:</strong> Tap the delete icon to remove a patch cleanly, or tap <strong>Reset to original</strong> to turn all patches off.</li>
+      <li><strong>Reorder Layer Priority:</strong> Open a patch's three dots and choose <strong>Move up</strong> or <strong>Move down</strong>. The patch at the top of the list takes priority when two patches contain the same file.</li>
+      <li><strong>Remove &amp; Reset:</strong> Choose <strong>Remove</strong> from a patch's three dots, or tap <strong>Reset to original</strong> (<strong>Reset</strong> beside the saves on a computer) to turn all patches off.</li>
       <li><strong>Sort Library (Android):</strong> Sort your game library by <strong>Most Patches</strong> to quickly find your heavily customized games.</li>
     </ol>
   </div>
@@ -63,7 +63,7 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
     <p><strong>Manual File Organization in the Library Store:</strong></p>
     <p>Patches belong to the library store rather than inside the game's installation folder:</p>
     <ul>
-      <li><strong>Android:</strong> Managed through the game's <strong>Patch Manager</strong> in the launcher (stored in internal app storage under <code>Patches/&lt;game-slug&gt;/</code>). On Windows, Linux and macOS the library's <strong>Patch Manager</strong> works the same way; its patches apply when you play the game from the library.</li>
+      <li><strong>Android:</strong> Managed on the <strong>Patches</strong> tab of the game's sheet in the launcher (stored in internal app storage under <code>Patches/&lt;game-slug&gt;/</code>). On Windows, Linux and macOS the library's game sheet works the same way; its patches apply when you play the game from the library.</li>
     </ul>
     <p><strong>Directory Structure inside <code>&lt;patches-root&gt;/&lt;game-slug&gt;/</code>:</strong></p>
     <pre><code class="language-text">&lt;patches-root&gt;/&lt;game-slug&gt;/

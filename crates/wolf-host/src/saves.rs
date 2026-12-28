@@ -22,7 +22,7 @@
 //! check): nothing leaves the save folder.
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::save_history::SaveHistory;
+use crate::save_history::{CurrentSave, SaveHistory};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -293,12 +293,12 @@ pub fn folder_summary(dir: &Path) -> SaveSummary {
 // ----- walking folders -----
 
 /// A file below a folder.
-struct Found {
+pub(crate) struct Found {
     /// `/` separated, relative to the folder.
-    relative: String,
+    pub(crate) relative: String,
     path: PathBuf,
     size: u64,
-    modified: i64,
+    pub(crate) modified: i64,
 }
 
 fn modified_seconds(meta: &fs::Metadata) -> i64 {
@@ -310,7 +310,7 @@ fn modified_seconds(meta: &fs::Metadata) -> i64 {
 
 /// Every file below `root`, sorted by relative name; a folder that is missing has none. Links are
 /// not followed.
-fn walk(root: &Path) -> io::Result<Vec<Found>> {
+pub(crate) fn walk(root: &Path) -> io::Result<Vec<Found>> {
     let mut found = Vec::new();
     let mut folders = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, prefix)) = folders.pop() {
@@ -897,6 +897,25 @@ impl SaveStore {
         } else {
             SaveHistory::of_saves_folder(save_dir)
         })
+    }
+
+    /// The `.sav` files game `slug` has now, `System.sav` among them, each under the name the
+    /// game gives it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn current_saves(&self, slug: &str) -> Vec<CurrentSave> {
+        let Some(dir) = self.save_dir(slug) else {
+            return Vec::new();
+        };
+        let prefix = if self.bare { "Save/" } else { "" };
+        walk(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|found| is_save_file(&found.relative))
+            .map(|found| CurrentSave {
+                file: format!("{prefix}{}", found.relative),
+                saved_millis: u64::try_from(found.modified).unwrap_or(0) * 1000,
+            })
+            .collect()
     }
 
     /// How many saves game `slug` has and when the newest was made ([`folder_summary`]).

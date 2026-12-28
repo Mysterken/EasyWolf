@@ -48,10 +48,11 @@ mod forms;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 mod progress;
+mod sheet;
 use self::library::*;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use copies::{copy_rows, restore_text};
+pub use copies::{restore_text, saves_shown, when_text};
 pub use desktop::{CARD_SIZES, SortColumn};
 mod frame;
 
@@ -284,10 +285,6 @@ pub enum LauncherSpot {
     Play,
     /// "Game Settings" of the action sheet.
     GameSettings,
-    /// "Saves Manager" of the action sheet.
-    SavesRow,
-    /// "Patch Manager" of the action sheet.
-    PatchesRow,
     /// "Remove Game" of the action sheet.
     RemoveRow,
     /// "Pick Game Folder" of the add sheet.
@@ -310,8 +307,8 @@ pub enum LauncherSpot {
     ImportSaves,
     /// "Undo last import" of the saves sheet.
     UndoSaves,
-    /// "Restore" of the newest earlier copy of the saves sheet.
-    RestoreCopy,
+    /// "Restore" of earlier copy `n` of the sheet's saves.
+    RestoreCopy(usize),
     /// "Restore" on the question that follows it.
     ConfirmRestoreCopy,
     /// "Folder" of the import sheet.
@@ -336,12 +333,22 @@ pub enum LauncherSpot {
     ResetPatches,
     /// The switch of patch `n`.
     PatchSwitch(usize),
-    /// "Move up" of patch `n`.
-    PatchUp(usize),
-    /// "Move down" of patch `n`.
-    PatchDown(usize),
-    /// "Remove" of patch `n`.
-    PatchRemove(usize),
+    /// The three dots of patch `n`.
+    PatchMenu(usize),
+    /// "Move up" of the menu of patch `n`.
+    MoveUp(usize),
+    /// "Move down" of that menu.
+    MoveDown(usize),
+    /// "Remove" of that menu.
+    RemovePatch(usize),
+    /// The row of save `n`, which opens and closes its copies.
+    SaveRow(usize),
+    /// Tab `n` of the sheet: 0 Saves, 1 Patches, 2 Details.
+    Tab(usize),
+    /// The cross of the sheet.
+    Close,
+    /// "Extract" of a `.zip` game's sheet.
+    Extract,
     /// "Remove" of the patch removal question.
     ConfirmRemovePatch,
     /// Library option `n`.
@@ -504,13 +511,35 @@ impl PackageState {
     }
 }
 
-/// An earlier copy of a save, as the saves sheet lists it.
+/// An earlier copy of a save, as the game sheet lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveCopyData {
-    /// "Slot 1".
-    pub slot: String,
     /// When it was saved.
     pub when: String,
+    /// Its place in the flat list of copies the front end keeps, which a restore names.
+    pub at: usize,
+}
+
+/// One save of a game, as the game sheet lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveRowData {
+    /// "Save 1", "Autosave", "System data" or the file's name.
+    pub name: String,
+    /// When the save the game reads now was made.
+    pub when: String,
+    /// It is the game's newest save.
+    pub newest: bool,
+    /// The earlier copies of it, the newest first.
+    pub copies: Vec<SaveCopyData>,
+}
+
+/// The saves of a game, as the game sheet lists them ([`saves_shown`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SavesShown {
+    /// One row a save.
+    pub rows: Vec<SaveRowData>,
+    /// There is a save file to export.
+    pub can_export: bool,
 }
 
 /// A patch of the game whose patches show.
@@ -687,7 +716,8 @@ pub struct SlintLauncher {
     /// The details sheet has been up since [`LauncherUiEvent::OpenDetails`] was raised.
     details_announced: bool,
     patches: Vec<PatchData>,
-    save_copies: Vec<SaveCopyData>,
+    saves: SavesShown,
+    sheet: sheet::SheetState,
     texts: Texts,
     message_is_notice: bool,
     /// When the notice shown goes by itself, on the clock of [`slint_platform::now`]; `None` for
@@ -762,7 +792,8 @@ impl SlintLauncher {
             controls: std::collections::HashMap::new(),
             details_announced: false,
             patches: Vec::new(),
-            save_copies: Vec::new(),
+            saves: SavesShown::default(),
+            sheet: sheet::SheetState::default(),
             texts: Texts::default(),
             message_is_notice: false,
             notice_expires_at: None,
@@ -788,6 +819,15 @@ impl SlintLauncher {
     /// Wires the component's callbacks to the event queue.
     fn connect(&self) {
         let ui = &self.ui;
+        // A press on the sheet comes back to the sheet, which knows what it does.
+        ui.global::<crate::slint_ui::SheetKeys<'_>>().on_activate({
+            let weak = ui.as_weak();
+            move |control, at| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_sheet_activate(control, at);
+                }
+            }
+        });
         let push = |event: LauncherUiEvent| {
             let events = Rc::clone(&self.events);
             move || events.borrow_mut().push(event)
@@ -1155,6 +1195,12 @@ impl SlintLauncher {
 
     /// The focus moves to the next card.
     pub fn focus_next(&mut self) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.sheet_sideways(1);
+            }
+            return;
+        }
         let past_the_cards = self.shown_count() == 0 || self.focused + 1 >= self.shown_count();
         if self.update_focus > 0 || (past_the_cards && self.update_line().is_some()) {
             self.focus_update((self.update_focus + 1).min(2));
@@ -1165,6 +1211,12 @@ impl SlintLauncher {
 
     /// The focus moves to the previous card.
     pub fn focus_prev(&mut self) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.sheet_sideways(-1);
+            }
+            return;
+        }
         match self.update_focus {
             0 => {}
             1 => {
@@ -1181,6 +1233,12 @@ impl SlintLauncher {
 
     /// The focus moves up a row of `cols` cards (to the first card from the first row).
     pub fn focus_up(&mut self, cols: usize) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.step_sheet(-1);
+            }
+            return;
+        }
         if self.leave_update() {
             return;
         }
@@ -1191,6 +1249,12 @@ impl SlintLauncher {
     /// The focus moves down a row of `cols` cards; the last row's short end takes it to the last
     /// card.
     pub fn focus_down(&mut self, cols: usize) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.step_sheet(1);
+            }
+            return;
+        }
         if self.update_focus > 0 {
             return;
         }
@@ -1204,6 +1268,15 @@ impl SlintLauncher {
             return;
         }
         self.set_focused_index(self.focused.saturating_add(step));
+    }
+
+    /// The Tab key: the next control of the sheet, or the next card.
+    pub fn focus_tab(&mut self) {
+        if self.sheet_has_keys() {
+            self.step_sheet(1);
+        } else {
+            self.focus_next();
+        }
     }
 
     /// The place in the library of the game the focus is on.
