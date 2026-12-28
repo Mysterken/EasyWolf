@@ -64,7 +64,7 @@ pub use slint_editor::{
 pub use slint_launcher::{DetailsForm, IconEdit};
 pub use slint_launcher::{
     ExportProfile, ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent,
-    LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher,
+    LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher, SortColumn,
 };
 pub use slint_overlay::{
     About, GamepadPickerView, GamepadRemapRow, ModalSpot, PointerPhase, SettingsPresentation,

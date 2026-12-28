@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
@@ -56,6 +56,7 @@ use crate::window_scale::keep_size_across_scale_change;
 
 mod actions;
 mod folders;
+mod memory;
 mod play;
 mod updates;
 
@@ -65,6 +66,7 @@ pub use actions::{FilePicker, PickKind};
 pub use play::Play;
 
 use folders::{ShelfFolders, can_save_into, game_folder_of, save_folder_of};
+use memory::{Memory, Spot};
 
 /// How many pixels one line of a mouse wheel scrolls.
 const WHEEL_LINE_PIXELS: f32 = 56.0;
@@ -159,6 +161,8 @@ pub struct Shelf {
     game_scope: Option<actions::GameScope>,
     /// The game chosen, until it is started.
     chosen: Option<Play>,
+    /// How the library shows and where its window was.
+    memory: Memory,
     /// The game that was warned about a folder it cannot save into: pressing Play again runs it.
     warned: Option<PathBuf>,
 }
@@ -203,10 +207,15 @@ impl Shelf {
             work: actions::Work::default(),
             game_scope: None,
             chosen: None,
+            memory: Memory::default(),
             warned: None,
         };
         shelf.screen.set_package_available(true);
         shelf.refresh();
+        if let Some(root) = shelf.library_root() {
+            shelf.memory = Memory::load(&root);
+            shelf.memory.show_on(&mut shelf.screen);
+        }
         shelf
     }
 
@@ -681,6 +690,21 @@ impl Shelf {
         }
     }
 
+    /// Writes how the library shows and where the window is, when either changed.
+    fn remember(&mut self, window: Option<Spot>) {
+        let mut memory = self.memory.clone();
+        memory.take_from(&self.screen);
+        if window.is_some() {
+            memory.window = window;
+        }
+        if memory != self.memory {
+            self.memory = memory;
+            if let Some(root) = self.library_root() {
+                self.memory.save(&root);
+            }
+        }
+    }
+
     /// Answers every press the screen has seen. `Some` is the game chosen.
     pub fn pump(&mut self) -> Option<PathBuf> {
         let mut chosen = None;
@@ -875,6 +899,29 @@ impl Shelf {
     }
 }
 
+/// Puts `window` back where it was left, when that place is still on a screen; else it stays
+/// where [`library_window::fit_to_screen`] put it.
+fn put_back(window: &Window, spot: Option<Spot>) {
+    let Some(spot) = spot else {
+        return;
+    };
+    let screens: Vec<_> = window
+        .available_monitors()
+        .map(|monitor| {
+            let at = monitor.position();
+            let size = monitor.size();
+            ((at.x, at.y), (size.width, size.height))
+        })
+        .collect();
+    if memory::is_reachable(spot, &screens) {
+        let _ = window.request_inner_size(PhysicalSize::new(spot.size.0, spot.size.1));
+        window.set_outer_position(PhysicalPosition::new(spot.position.0, spot.position.1));
+    }
+    if spot.maximized {
+        window.set_maximized(true);
+    }
+}
+
 /// A window's scale factor as the launcher takes it.
 fn narrowed(scale: f64) -> f32 {
     // Scale factors are small numbers.
@@ -909,7 +956,35 @@ impl ShelfApp {
         }
     }
 
+    /// Where the window is now; `None` while there is none or it is minimised.
+    fn spot(&self) -> Option<Spot> {
+        let window = self.window.as_ref()?;
+        if window.is_minimized() == Some(true) {
+            return None;
+        }
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        let maximized = window.is_maximized();
+        // A maximised window keeps the place it had before.
+        if maximized && let Some(before) = self.shelf.memory.window {
+            return Some(Spot {
+                maximized,
+                ..before
+            });
+        }
+        let position = window.outer_position().ok()?;
+        Some(Spot {
+            position: (position.x, position.y),
+            size: (size.width, size.height),
+            maximized,
+        })
+    }
+
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
+        let spot = self.spot();
+        self.shelf.remember(spot);
         self.shelf.flush_settings();
         event_loop.exit();
     }
@@ -930,6 +1005,8 @@ impl ShelfApp {
         if self.running.is_some() {
             return;
         }
+        let spot = self.spot();
+        self.shelf.remember(spot);
         self.shelf.flush_settings();
         self.shelf.settle();
         match play.start(&self.options) {
@@ -1036,7 +1113,7 @@ impl ShelfApp {
 
 impl ShelfApp {
     /// A key went down: the settings modal and the shortcuts first, then the shelf.
-    fn keyboard(&mut self, event_loop: &ActiveEventLoop, event: &winit::event::KeyEvent) {
+    fn keyboard(&mut self, event: &winit::event::KeyEvent) {
         let command = if cfg!(target_os = "macos") {
             self.modifiers.super_key()
         } else {
@@ -1141,6 +1218,7 @@ impl ApplicationHandler for ShelfApp {
             }
         };
         library_window::fit_to_screen(&window);
+        put_back(&window, self.shelf.memory.window);
         window.set_visible(true);
         let surface = softbuffer::Context::new(window.clone())
             .and_then(|context| Surface::new(&context, window.clone()));
@@ -1230,7 +1308,7 @@ impl ApplicationHandler for ShelfApp {
             }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                self.keyboard(event_loop, &event);
+                self.keyboard(&event);
             }
             _ => {}
         }
@@ -1252,6 +1330,7 @@ impl ApplicationHandler for ShelfApp {
         }
         self.watch_the_game();
         self.answer_timers();
+        self.shelf.remember(None);
         event_loop.set_control_flow(ControlFlow::wait_duration(TICK));
     }
 }

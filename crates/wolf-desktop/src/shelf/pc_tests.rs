@@ -588,3 +588,22 @@ fn the_add_sheet_opens_the_right_dialog_and_the_menu_asks_before_removing() {
     tap(&mut shelf, LauncherSpot::ConfirmRemove);
     assert!(shelf.games.is_empty());
 }
+
+#[test]
+fn the_view_and_the_card_size_are_as_the_player_left_them() {
+    let rig = Rig::new("memory", &["Alpha", "Beta"]);
+    let mut shelf = rig.shelf();
+    tap(&mut shelf, LauncherSpot::SizeEnd);
+    tap(&mut shelf, LauncherSpot::LayoutToggle);
+    shelf
+        .screen
+        .set_sort_order(wolf_host_ui::SortColumn::Saves, true);
+    shelf.remember(None);
+    let again = rig.shelf();
+    assert_eq!(again.screen.layout_mode(), wolf_host_ui::LayoutMode::List);
+    assert!(again.screen.card_size() > 250.0);
+    assert_eq!(
+        again.screen.sort_order(),
+        (wolf_host_ui::SortColumn::Saves, true)
+    );
+}
