@@ -353,6 +353,188 @@ fn disk_library(temp: &TempDir) -> DiskLibrary {
     }
 }
 
+/// The app's folders, with the list of the games used where they are.
+struct Linking(AppFolders, PathBuf);
+
+impl LibraryLocation for Linking {
+    fn game_dirs(&self) -> Vec<PathBuf> {
+        self.0.game_dirs()
+    }
+    fn media_marker_root(&self) -> Option<PathBuf> {
+        None
+    }
+    fn soundfont_dirs(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    fn describe(&self) -> String {
+        String::new()
+    }
+    fn linked_games(&self) -> Option<LinkedGames> {
+        Some(LinkedGames::new(self.1.clone()))
+    }
+}
+
+/// Every file and folder below `root`, with what each file holds and when it was written.
+fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, std::time::SystemTime)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = meta.is_file().then(|| std::fs::read(&path).unwrap());
+            if meta.is_dir() {
+                folders.push(path.clone());
+            }
+            found.push((path, bytes, meta.modified().unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The player's own folder, with a game, a save and an archive, beside the app's.
+fn players_own(temp: &TempDir) -> PathBuf {
+    temp.write("Mine/My Game/Data/BasicData/Game.dat", &game_dat());
+    temp.write("Mine/My Game/Save/SaveData01.sav", b"save");
+    temp.write(
+        "Mine/Packed.zip",
+        &zip(&[(b"P/Data/BasicData/Game.dat", &game_dat(), true)]),
+    );
+    temp.write("Mine/Kept.7z", b"7z");
+    temp.0.join("Mine")
+}
+
+fn linking_library(temp: &TempDir) -> DiskLibrary {
+    let mut library = disk_library(temp);
+    library.location = Box::new(Linking(
+        AppFolders::new(Some(temp.0.clone())),
+        temp.0.join("internal/linked_games.txt"),
+    ));
+    library
+}
+
+#[test]
+fn a_game_added_where_it_is_is_listed_and_not_copied() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let mut library = linking_library(&temp);
+    let before = snapshot(&mine);
+    let listed = library.link_game(&mine.join("My Game")).unwrap();
+    library.link_game(&mine.join("Packed.zip")).unwrap();
+    library.link_game(&mine.join("Kept.7z")).unwrap();
+    let games = library.scan();
+    assert!(games.iter().any(|game| game.source_path == listed));
+    assert!(
+        games
+            .iter()
+            .all(|game| !game.is_installable || !library.is_linked(&game.source_path))
+    );
+    assert!(!temp.0.join("Games/My Game").exists());
+    assert_eq!(snapshot(&mine), before);
+    assert!(
+        library.link_game(&mine.join("My Game")).is_err(),
+        "it is there already"
+    );
+    assert!(
+        library
+            .link_game(&temp.0.join("Games/Fixture Game"))
+            .is_err()
+    );
+    assert!(library.link_game(&temp.0.join("Games/Empty")).is_err());
+}
+
+/// The safety rule: nothing outside the app's `Games` folder is ever deleted, moved or changed.
+#[test]
+fn removing_a_game_used_where_it_is_only_forgets_it() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let mut library = linking_library(&temp);
+    for name in ["My Game", "Packed.zip", "Kept.7z"] {
+        library.link_game(&mine.join(name)).unwrap();
+    }
+    let before = snapshot(&mine);
+    let games = snapshot(&temp.0.join("Games"));
+    let linked: Vec<GameDescriptor> = library
+        .scan()
+        .into_iter()
+        .filter(|game| game.source_path.starts_with(&mine))
+        .collect();
+    assert_eq!(linked.len(), 3);
+    for game in &linked {
+        assert!(
+            library.removal(game).is_none(),
+            "no deleting job is offered"
+        );
+        assert!(library.delete_archive_file(&game.source_path).is_err());
+        library.remove(game).unwrap();
+        // A second removal of a game already forgotten deletes nothing either.
+        assert!(library.remove(game).is_err());
+    }
+    assert_eq!(snapshot(&mine), before);
+    assert_eq!(snapshot(&temp.0.join("Games")), games);
+    assert!(
+        library
+            .scan()
+            .iter()
+            .all(|game| !game.source_path.starts_with(&mine))
+    );
+}
+
+#[test]
+fn a_moved_game_stays_listed_as_not_found_and_can_be_forgotten() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let mut library = linking_library(&temp);
+    library.link_game(&mine.join("My Game")).unwrap();
+    let title = library
+        .scan()
+        .into_iter()
+        .find(|game| game.slug == "my-game")
+        .unwrap()
+        .title;
+    std::fs::rename(mine.join("My Game"), mine.join("Renamed")).unwrap();
+    let gone = library
+        .scan()
+        .into_iter()
+        .find(|game| game.slug == "my-game")
+        .unwrap();
+    assert_eq!(gone.engine_version, NOT_FOUND_LABEL);
+    assert_eq!(gone.title, title);
+    library.remove(&gone).unwrap();
+    assert!(mine.join("Renamed/Save/SaveData01.sav").is_file());
+}
+
+/// A link put into `Games` by hand is removed as a link: what it points at stays.
+#[test]
+fn removing_a_link_in_the_games_folder_keeps_what_it_points_at() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let link = temp.0.join("Games/Linked Folder");
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(mine.join("My Game"))
+        .output()
+        .unwrap()
+        .status
+        .success();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(mine.join("My Game"), &link).is_ok();
+    assert!(made, "the link is made");
+    let mut library = disk_library(&temp);
+    let before = snapshot(&mine);
+    let game = library
+        .scan()
+        .into_iter()
+        .find(|game| game.source_path == link)
+        .unwrap();
+    library.remove(&game).unwrap();
+    assert!(!link.exists());
+    assert_eq!(snapshot(&mine), before);
+}
+
 #[test]
 fn the_original_archive_is_deleted_and_the_installed_game_stays() {
     let temp = library();

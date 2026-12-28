@@ -17,11 +17,13 @@ use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipGame, open_zip_game};
 use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
 
+mod links;
 mod location;
 mod paths;
 mod start;
 mod state;
 
+pub use links::{LinkedGame, LinkedGames, NOT_FOUND_LABEL, describe_source};
 #[cfg(any(test, feature = "test-support"))]
 pub use location::test_support;
 pub use location::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
@@ -647,6 +649,64 @@ impl DiskLibrary {
         Some(self.paths.as_ref()?.saves_dir.join(&game.slug))
     }
 
+    /// Whether the game at `path` is one used where it is.
+    pub fn is_linked(&self, path: &Path) -> bool {
+        self.location
+            .linked_games()
+            .is_some_and(|links| links.list().iter().any(|game| game.path == path))
+    }
+
+    /// Adds the game at `path` (a folder, a `.zip`, `.7z`, `.rar` or `Data.wolf`) to the library
+    /// where it is, without a copy, and gives the folder or file it is listed as.
+    ///
+    /// # Errors
+    ///
+    /// A message for the player: there is no game there, it is in the library already, or the
+    /// library keeps no such list.
+    pub fn link_game(&mut self, path: &Path) -> Result<PathBuf, String> {
+        let links = self
+            .location
+            .linked_games()
+            .ok_or_else(|| "This library takes no games from other places.".to_owned())?;
+        // A lone `Data.wolf` is the game of the folder it is in.
+        let is_data_wolf = path.is_file()
+            && path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Data.wolf"));
+        let path = match path.parent() {
+            Some(parent) if is_data_wolf => parent,
+            _ => path,
+        };
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let names = crate::ArchiveNames::of(&self.registry);
+        let game = describe_source(&path, names)
+            .ok_or_else(|| format!("{name} is not a game EasyWolf can read."))?;
+        let listed = self.scan();
+        let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+        let same = canonical(&path);
+        if let Some(there) = listed
+            .iter()
+            .find(|there| there.source_path == path || canonical(&there.source_path) == same)
+        {
+            return Err(format!("{} is in the library already.", there.title));
+        }
+        let taken: HashSet<&str> = listed.iter().map(|game| game.slug.as_str()).collect();
+        let slug = std::iter::once(game.slug.clone())
+            .chain((2..).map(|n| format!("{}-{n}", game.slug)))
+            .find(|slug| !taken.contains(slug.as_str()))
+            .unwrap_or_else(|| game.slug.clone());
+        links.add(LinkedGame {
+            slug,
+            title: game.title,
+            path: path.clone(),
+        })?;
+        Ok(path)
+    }
+
     /// True if `game` sits directly in one of the folders the app keeps its games in, which is
     /// what makes it the app's to delete.
     fn holds(&self, game: &GameDescriptor) -> bool {
@@ -691,11 +751,13 @@ impl GameLibrary for DiskLibrary {
     }
 
     fn scan(&mut self) -> Vec<GameDescriptor> {
-        let mut games = scan_dirs_reading(
-            &self.location.game_dirs(),
-            self.legacy.as_slice(),
-            crate::ArchiveNames::of(&self.registry),
-        );
+        let names = crate::ArchiveNames::of(&self.registry);
+        let mut games =
+            scan_dirs_reading(&self.location.game_dirs(), self.legacy.as_slice(), names);
+        if let Some(links) = self.location.linked_games() {
+            games.extend(links.list().iter().map(|linked| linked.describe(names)));
+            games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
+        }
         if let Some(store) = self.metadata_store() {
             store.apply_all(&mut games);
         }
@@ -745,6 +807,10 @@ impl GameLibrary for DiskLibrary {
     }
 
     fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        // A game used where it is is only forgotten: there is nothing to delete.
+        if self.is_linked(&game.source_path) {
+            return None;
+        }
         if !self.holds(game) {
             return Some(Err(
                 "Only a game added to the app can be removed.".to_owned()
@@ -761,6 +827,13 @@ impl GameLibrary for DiskLibrary {
     }
 
     fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
+        // Looked at first: a game used where it is is only taken off the list, wherever it lies.
+        // Its files, its saves and its patches stay.
+        if let Some(links) = self.location.linked_games()
+            && links.forget(&game.source_path)?
+        {
+            return Ok(());
+        }
         if !self.holds(game) {
             return Err("Only a game added to the app can be removed.".to_owned());
         }
@@ -783,6 +856,9 @@ impl GameLibrary for DiskLibrary {
     }
 
     fn delete_archive_file(&mut self, path: &Path) -> Result<(), String> {
+        if self.is_linked(path) {
+            return Err("Only an archive copied into the games folder can be deleted.".to_owned());
+        }
         let is_archive = path.extension().is_some_and(|extension| {
             ["zip", "7z", "rar"]
                 .iter()

@@ -49,6 +49,11 @@ pub trait LibraryLocation {
     /// answer changes; nothing is moved or deleted. A failure is logged and the app goes on.
     fn prepare(&self) {}
 
+    /// The games used where they are, for a library that takes them; by default none does.
+    fn linked_games(&self) -> Option<super::LinkedGames> {
+        None
+    }
+
     /// What the Settings screen says of the shared folder.
     fn shared_folder(&self) -> SharedFolderState {
         SharedFolderState::Hidden
