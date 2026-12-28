@@ -81,6 +81,8 @@ export component DesktopBar inherits Rectangle {
     in-out property <length> card-size;
     in property <bool> has-games;
     in property <bool> show-keycap;
+    // The keys that move to the search, as the keyboard names them.
+    in property <string> search-key;
     callback settings();
     callback add();
     callback escaped();
@@ -107,6 +109,7 @@ export component DesktopBar inherits Rectangle {
         visible: root.has-games;
         text <=> root.search-text;
         show-keycap: root.show-keycap;
+        placeholder: "Search games  (\{root.search-key})";
         escaped => {
             root.escaped();
         }

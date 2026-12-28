@@ -608,6 +608,7 @@ export component LauncherWindow inherits Window {
             card-size <=> root.card-size;
             has-games: root.library-count > 0;
             show-keycap: root.input-hint-mode == 1;
+            search-key: root.search-key;
             settings => {
                 root.open-settings();
             }

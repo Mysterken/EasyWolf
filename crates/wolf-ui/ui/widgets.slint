@@ -419,6 +419,8 @@ export component SearchField inherits Rectangle {
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     // The keycap shows while there is text to clear or the cursor is in the field.
     // It is a keyboard's: a touch-only window leaves it out.
+    // What the empty field says.
+    in property <string> placeholder: "Search games";
     in property <bool> show-keycap: true;
     property <bool> keycap-shown: root.show-keycap && (root.text != "" || input.has-focus);
     // What the right end holds: the clear button, then the keycap.
@@ -440,7 +442,7 @@ export component SearchField inherits Rectangle {
     if root.text == "": Text {
         x: 40px;
         height: parent.height;
-        text: "Search games";
+        text: root.placeholder;
         color: Pal.dim;
         font-size: 14px;
         vertical-alignment: center;
