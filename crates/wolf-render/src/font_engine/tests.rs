@@ -1882,7 +1882,10 @@ fn a_supersampled_glyph_starts_on_the_pixel_its_origin_rounds_to() {
         203
     );
     assert_eq!(placed.coverage[placed.width * (placed.height / 2)], 255);
-    for (origin, pixel) in [(0, 0), (5, 0), (6, 1), (13, 1), (14, 2)] {
+    let cases = [(0, 0), (5, 0), (6, 1), (13, 1), (14, 2)];
+    // Left of the pen: rounding toward zero would put -3 and -11 a pixel to the right.
+    let left = [(-2, 0), (-3, -1), (-7, -1), (-11, -2)];
+    for (origin, pixel) in cases.into_iter().chain(left) {
         assert_eq!(crate::font_face::reduced_left(origin, 8), pixel, "{origin}");
     }
 }

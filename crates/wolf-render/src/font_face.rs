@@ -724,9 +724,12 @@ const MAX_CURVE_LINES: f32 = 256.0;
 
 /// The pixel a glyph's left column lands on when its bitmap starts `origin` supersampled pixels
 /// right of the pen: the bitmap is reduced from its own left edge and placed at the nearest
-/// quarter-biased whole pixel, so the fraction of the left bearing is rounded away.
+/// quarter-biased whole pixel, so the fraction of the left bearing is rounded away. A glyph
+/// reaching left of the pen rounds down too, not toward the pen.
 pub(crate) fn reduced_left(origin: i32, supersample: i32) -> i32 {
-    origin.saturating_add(supersample / 4) / supersample
+    origin
+        .saturating_add(supersample / 4)
+        .div_euclid(supersample)
 }
 
 /// Collects an outline as a `zeno` path of lines, y-down (the outline is y-up).
