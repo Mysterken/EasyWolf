@@ -88,3 +88,33 @@ fn a_pictured_title_takes_two_lines_on_its_sheet() {
         assert_eq!(lines(&title, 1), 2, "{size:?}");
     }
 }
+
+#[test]
+fn the_question_mark_follows_the_name() {
+    for title in ["Tower", JAPANESE] {
+        let mut launcher = shelf(title, (1280, 720));
+        launcher.set_focused_index(0);
+        assert!(launcher.open_focused_actions());
+        launcher.refresh();
+        tap(&mut launcher, LauncherSpot::RemoveRow);
+        launcher.refresh();
+        let cancel = launcher.spot(LauncherSpot::CancelRemove);
+        let confirm = launcher.spot(LauncherSpot::ConfirmRemove);
+        let half = (confirm.0 - cancel.0) / 2;
+        let above = (
+            cancel.1 - logical(&launcher, 250.0),
+            cancel.1 - logical(&launcher, 40.0),
+        );
+        let ink = ink(&mut launcher, (cancel.0 - half, confirm.0 + half), above);
+        // The last line of the question ends in the mark: no hole before it.
+        let bottom = ink.iter().map(|&(_, y)| y).max().expect("a question");
+        let mut columns: Vec<i32> = ink
+            .iter()
+            .filter(|&&(_, y)| y > bottom - logical(&launcher, 14.0))
+            .map(|&(x, _)| x)
+            .collect();
+        columns.sort_unstable();
+        let hole = columns.windows(2).map(|pair| pair[1] - pair[0]).max();
+        assert!(hole < Some(logical(&launcher, 16.0)), "{title}: {hole:?}");
+    }
+}

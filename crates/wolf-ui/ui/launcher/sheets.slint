@@ -446,35 +446,23 @@ export component ConfirmRemoveSheet inherits Sheet {
 
     wide: true;
     open: root.confirm-remove-open;
-    card-height: 20px + 28px + 8px + 72px + 8px + 52px + 20px;
+    card-height: 20px + question.full-height + 8px + 72px + 8px + 52px + 20px;
     dismiss => {
         root.confirm-remove-open = false;
     }
     VerticalLayout {
         padding: 20px;
         spacing: 8px;
-        HorizontalLayout {
-            spacing: 4px;
-            Text {
-                text: "Remove";
-                color: Pal.text;
-                font-size: 19px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
-            LabelView {
-                horizontal-stretch: 1;
-                label: root.confirm-item.title;
-                font-size: 19px;
-                weight: 700;
-            }
-            Text {
-                text: "?";
-                color: Pal.text;
-                font-size: 19px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
+        question := LabelView {
+            height: self.full-height;
+            whole: true;
+            label: {
+                text: "Remove " + root.confirm-item.title.text + "?",
+                has-art: root.confirm-item.title.has-art,
+                art: root.confirm-item.title.art,
+            };
+            font-size: 19px;
+            weight: 700;
         }
         UserText {
             text: root.confirm-item.remove-note;
@@ -514,35 +502,23 @@ export component ConfirmRemovePatchSheet inherits Sheet {
 
     wide: true;
     open: root.confirm-remove-patch >= 0;
-    card-height: 20px + 28px + 8px + 56px + 8px + 52px + 20px;
+    card-height: 20px + question.full-height + 8px + 56px + 8px + 52px + 20px;
     dismiss => {
         root.confirm-remove-patch = -1;
     }
     VerticalLayout {
         padding: 20px;
         spacing: 8px;
-        HorizontalLayout {
-            spacing: 4px;
-            Text {
-                text: "Remove";
-                color: Pal.text;
-                font-size: 19px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
-            LabelView {
-                horizontal-stretch: 1;
-                label: root.patch-items[root.confirm-remove-patch].name;
-                font-size: 19px;
-                weight: 700;
-            }
-            Text {
-                text: "?";
-                color: Pal.text;
-                font-size: 19px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
+        question := LabelView {
+            height: self.full-height;
+            whole: true;
+            label: {
+                text: "Remove " + root.patch-items[root.confirm-remove-patch].name.text + "?",
+                has-art: root.patch-items[root.confirm-remove-patch].name.has-art,
+                art: root.patch-items[root.confirm-remove-patch].name.art,
+            };
+            font-size: 19px;
+            weight: 700;
         }
         Text {
             text: "This deletes the patch's files from the app. The game itself is not changed.";
