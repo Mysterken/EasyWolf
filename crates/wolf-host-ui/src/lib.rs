@@ -48,13 +48,15 @@ pub mod slint_editor;
 pub mod slint_hud;
 pub mod slint_launcher;
 pub mod slint_overlay;
+mod slint_panel;
 mod slint_platform;
 mod slint_ui;
 
 pub use quick_bar::{QuickBar, QuickBarLayout, QuickBarPolicy, QuickButton, QuickHit};
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{
-    GamepadRemapSetup, HudClip, SettingsContext, SettingsSession, StorageRequest,
+    GamepadRemapSetup, HudClip, MomentFilesDebug, PlayPanelKind, SettingsContext, SettingsSession,
+    StorageRequest,
 };
 pub use slint_editor::{
     EditorChrome, EditorEvent, EditorInspector, EditorPopup, EditorSelection, PopupKind,

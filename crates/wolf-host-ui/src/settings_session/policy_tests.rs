@@ -309,6 +309,7 @@ fn the_manifests_quick_bar_keys_and_fast_forward_reach_the_pill() {
         session.quick_bar().buttons(),
         [
             QuickButton::Settings,
+            QuickButton::Messages,
             QuickButton::FastForward,
             QuickButton::Key(QuickKey::Ctrl),
             QuickButton::Key(QuickKey::Sub),
@@ -321,6 +322,7 @@ fn the_manifests_quick_bar_keys_and_fast_forward_reach_the_pill() {
     ));
     let listed = [
         QuickButton::Settings,
+        QuickButton::Messages,
         QuickButton::Key(key(0x32)),
         QuickButton::Key(QuickKey::PadButton(6)),
     ];

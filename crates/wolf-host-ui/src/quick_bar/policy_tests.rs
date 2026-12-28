@@ -27,10 +27,15 @@ fn an_unpackaged_game_has_every_button() {
     assert!(bar.is_enabled());
     assert_eq!(
         bar.buttons(),
-        [QuickButton::Settings, QuickButton::FastForward]
-            .into_iter()
-            .chain(OWN_KEYS)
-            .collect::<Vec<_>>()
+        [
+            QuickButton::Settings,
+            QuickButton::Save,
+            QuickButton::Messages,
+            QuickButton::FastForward,
+        ]
+        .into_iter()
+        .chain(OWN_KEYS)
+        .collect::<Vec<_>>()
     );
 }
 
@@ -43,6 +48,8 @@ fn a_commercial_touch_pack_keeps_settings_and_fast_forward() {
         QuickBarPolicy {
             enabled: true,
             settings: true,
+            save: false,
+            messages: true,
             fast_forward: true,
         }
     );
@@ -60,7 +67,7 @@ fn fast_forward_goes_when_developer_mode_and_the_speed_are_locked() {
     let bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
     assert_eq!(
         bar.buttons(),
-        [QuickButton::Settings]
+        [QuickButton::Settings, QuickButton::Messages]
             .into_iter()
             .chain(OWN_KEYS)
             .collect::<Vec<_>>()
@@ -87,7 +94,7 @@ fn without_a_settings_menu_the_strip_has_no_settings_button() {
     );
     assert_eq!(
         layout.buttons.first().map(|&(b, _)| b),
-        Some(QuickButton::FastForward)
+        Some(QuickButton::Messages)
     );
 }
 
@@ -167,6 +174,7 @@ fn listed_keys_replace_ctrl_sub_and_the_games_own() {
         bar.buttons(),
         [
             QuickButton::Settings,
+            QuickButton::Messages,
             QuickButton::FastForward,
             QuickButton::Key(KEY_Q),
             QuickButton::Key(QuickKey::PadButton(5)),
@@ -180,6 +188,7 @@ fn listed_keys_replace_ctrl_sub_and_the_games_own() {
         bar.buttons(),
         [
             QuickButton::Settings,
+            QuickButton::Messages,
             QuickButton::FastForward,
             QuickButton::Key(KEY_M),
             QuickButton::Key(QuickKey::Sub),
@@ -190,7 +199,7 @@ fn listed_keys_replace_ctrl_sub_and_the_games_own() {
     let mut bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
     bar.set_expanded(true);
     let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
-    assert_eq!(layout.buttons.len(), 5);
+    assert_eq!(layout.buttons.len(), 6);
 }
 
 #[test]
@@ -201,15 +210,22 @@ fn an_empty_list_leaves_settings_and_fast_forward() {
     assert_eq!(bar.listed_keys(), Some(&[][..]));
     assert_eq!(
         bar.buttons(),
-        [QuickButton::Settings, QuickButton::FastForward]
+        [
+            QuickButton::Settings,
+            QuickButton::Messages,
+            QuickButton::FastForward,
+        ]
     );
     let without = "[controls]\nquick_bar_keys = []\nquick_bar_fast_forward = false\n";
     let bar = QuickBar::with_policy(&policy(without, TargetPlatform::Android));
-    assert_eq!(bar.buttons(), [QuickButton::Settings]);
+    assert_eq!(
+        bar.buttons(),
+        [QuickButton::Settings, QuickButton::Messages]
+    );
     // Still a pill, with its handle.
     assert!(bar.is_enabled());
     let none = "[controls]\nquick_bar_keys = []\nquick_bar_fast_forward = false\n\
-                [ui]\nsettings_menu = false\n";
+                [ui]\nsettings_menu = false\nmessage_history = false\n";
     let mut bar = QuickBar::with_policy(&policy(none, TargetPlatform::Android));
     assert_eq!(bar.buttons(), []);
     bar.set_expanded(true);
@@ -290,6 +306,7 @@ fn a_new_list_redraws_and_drops_the_keys_it_took_away() {
         bar.buttons(),
         [
             QuickButton::Settings,
+            QuickButton::Messages,
             QuickButton::FastForward,
             QuickButton::Key(QuickKey::Ctrl),
             QuickButton::Key(QuickKey::Sub),

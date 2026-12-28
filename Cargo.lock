@@ -7171,6 +7171,7 @@ name = "wolf-host-ui"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "log",
  "png",
  "pretty_assertions",
  "slint",

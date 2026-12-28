@@ -1,0 +1,381 @@
+// The two panels a player opens over a running game: "Save anywhere" and "Message history". Docked
+// at the right of a wide screen, a sheet from the bottom of a tall one. The game dimmed around
+// them shows through, and a press there closes the panel.
+
+import { UserText } from "../user_text.slint";
+import { Pal } from "../palette.slint";
+import { CloseButton, FocusRing, ModalButton } from "../widgets.slint";
+import { TrashIcon } from "../icons.slint";
+
+// One saved moment.
+export struct MomentRow {
+    // When it was made ("Today 18:42").
+    when: string,
+    // How long the game had been played ("3 h 12 min played").
+    played: string,
+    // Why it cannot be opened; empty when it can.
+    problem: string,
+    // Made by going back, not by the player.
+    automatic: bool,
+    picture: image,
+}
+
+// One entry of the message history.
+export struct HistoryRow {
+    speaker: string,
+    text: string,
+    // Something that happened to the game, not something said.
+    note: bool,
+}
+
+component SaveButton inherits Rectangle {
+    in property <bool> allowed;
+    in property <bool> focused;
+    callback clicked();
+    height: 44px;
+    border-radius: 8px;
+    background: !root.allowed ? Pal.surface-hi : touch.pressed ? Pal.primary-pressed : Pal.primary;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 12px;
+                height: 16px;
+                viewbox-width: 12;
+                viewbox-height: 16;
+                stroke: root.allowed ? Pal.on-primary : Pal.dim;
+                stroke-width: 1.5px;
+                stroke-line-join: round;
+                commands: "M 1.5 1.5 L 10.5 1.5 L 10.5 14 L 6 11 L 1.5 14 Z";
+            }
+        }
+        Text {
+            text: "Save this moment";
+            color: root.allowed ? Pal.on-primary : Pal.dim;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.allowed;
+        clicked => {
+            root.clicked();
+        }
+    }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 8px;
+    }
+}
+
+component RemoveButton inherits Rectangle {
+    in property <bool> focused;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    background: touch.pressed ? Pal.danger-tint : transparent;
+    TrashIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        fg: Pal.muted;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+    FocusRing {
+        host-width: root.width;
+        host-height: root.height;
+        focused: root.focused;
+        radius: 8px;
+    }
+}
+
+component Moment inherits Rectangle {
+    in property <MomentRow> moment;
+    in property <bool> open-focused;
+    in property <bool> remove-focused;
+    callback open();
+    callback remove();
+    private property <bool> openable: root.moment.problem == "";
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Pal.outline;
+    background: Pal.surface-raised;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 72px;
+                height: 54px;
+                border-radius: 4px;
+                background: #000000;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.moment.picture;
+                    image-fit: contain;
+                    opacity: root.openable ? 1 : 0.4;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.moment.when;
+                color: Pal.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.moment.automatic ? "Kept automatically" : root.moment.played;
+                color: Pal.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if !root.openable: Text {
+                text: root.moment.problem;
+                color: Pal.amber;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        if root.openable: VerticalLayout {
+            alignment: center;
+            ModalButton {
+                width: 108px;
+                height: 36px;
+                text: "Continue here";
+                focused: root.open-focused;
+                clicked => {
+                    root.open();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            RemoveButton {
+                focused: root.remove-focused;
+                clicked => {
+                    root.remove();
+                }
+            }
+        }
+    }
+}
+
+export component PlayPanel inherits Window {
+    default-font-family: "EasyWolf UI";
+    background: transparent;
+    no-frame: true;
+
+    // 0 "Save anywhere", 1 "Message history".
+    in property <int> panel: 0;
+    // The panel rises from the bottom instead of standing at the right.
+    in property <bool> sheet: false;
+    // How much of the window the panel takes, across when docked and down as a sheet.
+    in property <length> extent: 440px;
+    in-out property <bool> light <=> Pal.light;
+
+    // "Save anywhere".
+    in property <[MomentRow]> moments;
+    // Why a moment cannot be saved now; empty when it can.
+    in property <string> blocker;
+    // What the last action came to; empty for nothing.
+    in property <string> notice;
+    // A question waiting for an answer, and the words of the button that says yes.
+    in property <string> question;
+    in property <string> yes;
+
+    // "Message history".
+    in property <[HistoryRow]> history;
+
+    // The control a pad or a keyboard has selected: 0 "Save this moment", then for row n
+    // 1 + 2n "Continue here" and 2 + 2n remove; with a question, 0 no and 1 yes. -1 for none.
+    in property <int> focused: -1;
+
+    callback dismiss();
+    callback save();
+    callback open-moment(int);
+    callback remove-moment(int);
+    callback answer(bool);
+
+    // Moves the list by `amount`, for a pad or keys.
+    public function scroll(amount: length) {
+        list.content-y = clamp(list.content-y + amount, min(0px, list.height - list.content-height), 0px);
+    }
+    // The newest message is at the end.
+    public function show-newest() {
+        list.content-y = min(0px, list.height - list.content-height);
+    }
+
+    Rectangle {
+        background: Pal.scrim;
+        TouchArea {
+            clicked => {
+                root.dismiss();
+            }
+        }
+    }
+
+    card := Rectangle {
+        x: root.sheet ? 0px : root.width - self.width;
+        y: root.sheet ? root.height - self.height : 0px;
+        width: root.sheet ? root.width : min(root.extent, root.width);
+        height: root.sheet ? min(root.extent, root.height) : root.height;
+        background: Pal.surface;
+        border-top-left-radius: root.sheet ? 16px : 0px;
+        border-top-right-radius: root.sheet ? 16px : 0px;
+        // A press on the panel itself does not reach the game behind.
+        TouchArea { }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.panel == 0 ? "Save anywhere" : "Message history";
+                    color: Pal.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                CloseButton {
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+            }
+            if root.panel == 0 && root.question == "": SaveButton {
+                allowed: root.blocker == "";
+                focused: root.focused == 0;
+                clicked => {
+                    root.save();
+                }
+            }
+            if root.panel == 0 && root.question == "" && root.blocker != "": Text {
+                text: root.blocker;
+                color: Pal.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.question != "": Rectangle {
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Pal.outline;
+                background: Pal.surface-raised;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+                    Text {
+                        text: root.question;
+                        color: Pal.text;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ModalButton {
+                            height: 40px;
+                            text: "Cancel";
+                            focused: root.focused == 0;
+                            clicked => {
+                                root.answer(false);
+                            }
+                        }
+                        ModalButton {
+                            height: 40px;
+                            text: root.yes;
+                            primary: true;
+                            focused: root.focused == 1;
+                            clicked => {
+                                root.answer(true);
+                            }
+                        }
+                    }
+                }
+            }
+            if root.notice != "": Text {
+                text: root.notice;
+                color: Pal.text;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            list := Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, content.preferred-height);
+                content := VerticalLayout {
+                    width: list.width;
+                    // The history reads up from the bottom, as it was said.
+                    alignment: root.panel == 0 ? start : end;
+                    spacing: root.panel == 0 ? 10px : 0px;
+                    if root.panel == 1 && root.history.length == 0: Text {
+                        text: "Nothing yet. Some games draw their text as pictures, and it cannot be listed here.";
+                        color: Pal.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    for row[index] in root.panel == 0 ? root.moments : []: Moment {
+                        moment: row;
+                        open-focused: root.question == "" && root.focused == 1 + 2 * index;
+                        remove-focused: root.question == "" && root.focused == 2 + 2 * index;
+                        open => {
+                            root.open-moment(index);
+                        }
+                        remove => {
+                            root.remove-moment(index);
+                        }
+                    }
+                    for entry[index] in root.panel == 1 ? root.history : []: VerticalLayout {
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 3px;
+                        if index > 0: Rectangle {
+                            height: 1px;
+                            background: Pal.outline;
+                        }
+                        if entry.speaker != "": UserText {
+                            text: entry.speaker;
+                            color: Pal.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        UserText {
+                            text: entry.text;
+                            color: entry.note ? Pal.dim : Pal.secondary;
+                            font-size: entry.note ? 12px : 15px;
+                            horizontal-alignment: entry.note ? center : left;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            Text {
+                text: root.panel == 0
+                    ? "Your 10 newest moments are kept, plus the last 3 kept automatically."
+                    : "Messages since you opened the game. Nothing is written to disk.";
+                color: Pal.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}

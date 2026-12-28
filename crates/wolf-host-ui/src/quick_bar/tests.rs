@@ -136,7 +136,7 @@ fn the_game_keys_leave_out_ctrl_sub_and_repeats_and_stop_at_four() {
             QuickKey::PadButton(6),
         ]
     );
-    assert_eq!(bar.buttons().len(), 8);
+    assert_eq!(bar.buttons().len(), 10);
     let revision = bar.revision();
     bar.set_game_keys(bar.game_keys().to_vec());
     assert_eq!(bar.revision(), revision, "the same keys change nothing");

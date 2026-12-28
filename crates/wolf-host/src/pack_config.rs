@@ -215,6 +215,10 @@ pub struct UiOverrides {
     pub settings_menu: Option<bool>,
     /// The Quick Actions edge pill.
     pub quick_bar: Option<bool>,
+    /// "Save anywhere": its panel, key and button.
+    pub save_anywhere: Option<bool>,
+    /// The message history: its panel, key and button.
+    pub message_history: Option<bool>,
     /// The diagnostic HUD, `F3` and the Diagnostic Panel.
     pub dev_hud: Option<bool>,
     /// "Return to Library" in Settings.
@@ -230,10 +234,12 @@ pub struct UiOverrides {
 }
 
 impl UiOverrides {
-    fn switches(&self) -> [(&'static str, Option<bool>); 6] {
+    fn switches(&self) -> [(&'static str, Option<bool>); 8] {
         [
             ("settings_menu", self.settings_menu),
             ("quick_bar", self.quick_bar),
+            ("save_anywhere", self.save_anywhere),
+            ("message_history", self.message_history),
             ("dev_hud", self.dev_hud),
             ("show_return_to_library", self.show_return_to_library),
             ("show_update_check", self.show_update_check),
@@ -245,6 +251,8 @@ impl UiOverrides {
         let slot = match key {
             "settings_menu" => &mut self.settings_menu,
             "quick_bar" => &mut self.quick_bar,
+            "save_anywhere" => &mut self.save_anywhere,
+            "message_history" => &mut self.message_history,
             "dev_hud" => &mut self.dev_hud,
             "show_return_to_library" => &mut self.show_return_to_library,
             "show_update_check" => &mut self.show_update_check,

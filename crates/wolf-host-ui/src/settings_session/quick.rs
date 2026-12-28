@@ -4,6 +4,7 @@
 use wolf_core::{InputSnapshot, QuickKey};
 use wolf_host::engine::EngineHost;
 
+use super::play_panel::PlayPanelKind;
 use super::{HudBounds, SettingsSession};
 use crate::quick_bar::{QuickBar, QuickBarLayout, QuickBarStamp, QuickButton, QuickHit};
 use crate::slint_overlay::scale_for;
@@ -64,6 +65,14 @@ impl SettingsSession {
             QuickHit::Button(QuickButton::Settings) => {
                 self.quick_bar.set_expanded(false);
                 self.open();
+            }
+            QuickHit::Button(QuickButton::Save) => {
+                self.quick_bar.set_expanded(false);
+                self.open_panel(PlayPanelKind::SaveAnywhere);
+            }
+            QuickHit::Button(QuickButton::Messages) => {
+                self.quick_bar.set_expanded(false);
+                self.open_panel(PlayPanelKind::Messages);
             }
             QuickHit::Button(QuickButton::FastForward) => {
                 // Not saved, so nothing to report; the host reads it each frame.

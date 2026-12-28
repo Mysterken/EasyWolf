@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 use wolf_core::{InputSnapshot, QuickKey};
 use wolf_host::pack_config::{PackPreset, RgbColor, SettingsPolicy};
-use wolf_render::overlay::{HudBounds, OverlayCanvas};
+use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon};
 use wolf_render::{Color, FontFace};
 
 use crate::accent;
@@ -22,7 +22,7 @@ use crate::accent;
 /// The handle's size in logical pixels: a narrow tab against the screen's edge.
 const HANDLE_SIZE: (f32, f32) = (24.0, 56.0);
 /// A button of the strip, in logical pixels.
-const BUTTON_SIZE: (f32, f32) = (52.0, 36.0);
+const BUTTON_SIZE: (f32, f32) = (58.0, 46.0);
 /// The space between the buttons, around them, and between the strip and the handle, in logical
 /// pixels.
 const GAP: f32 = 4.0;
@@ -31,6 +31,9 @@ const MARGIN: f32 = 8.0;
 /// The size of the labels drawn with a face, in logical pixels per em: like the 11 px bold text of
 /// the HUD's chips, a little larger for a thumb's reach.
 const LABEL_SIZE: f32 = 13.0;
+
+/// The share of a button's height its icon takes; its word is below.
+const ICON_SHARE: f32 = 0.55;
 /// The room a label leaves on each side of its button, in window pixels.
 const LABEL_INSET: u32 = 2;
 /// The most game keys the strip shows besides its own four buttons.
@@ -50,6 +53,10 @@ const LABEL: Color = Color::rgb(0xF1, 0xF5, 0xF9);
 pub enum QuickButton {
     /// Opens the settings.
     Settings,
+    /// Opens "Save anywhere".
+    Save,
+    /// Opens the message history.
+    Messages,
     /// Turns the latched Fast-Forward on or off.
     FastForward,
     /// Holds a key while the finger stays down.
@@ -60,9 +67,25 @@ impl QuickButton {
     /// The button's label.
     pub fn label(self) -> Cow<'static, str> {
         match self {
-            Self::Settings => "SET".into(),
-            Self::FastForward => "FF".into(),
+            Self::Settings => "Settings".into(),
+            Self::Save => "Save".into(),
+            Self::Messages => "Messages".into(),
+            Self::FastForward => "Fast".into(),
+            // Holding Ctrl runs through messages.
+            Self::Key(QuickKey::Ctrl) => "Skip".into(),
             Self::Key(key) => key.label(),
+        }
+    }
+
+    /// The icon drawn over the word; a key of the game has none.
+    fn icon(self) -> Option<VectorIcon> {
+        match self {
+            Self::Settings => Some(VectorIcon::Gear),
+            Self::Save => Some(VectorIcon::Bookmark),
+            Self::Messages => Some(VectorIcon::Messages),
+            Self::FastForward => Some(VectorIcon::FastForward),
+            Self::Key(QuickKey::Ctrl) => Some(VectorIcon::Skip),
+            Self::Key(_) => None,
         }
     }
 }
@@ -85,6 +108,10 @@ pub struct QuickBarPolicy {
     pub enabled: bool,
     /// The strip has the Settings button.
     pub settings: bool,
+    /// The strip has the "Save anywhere" button.
+    pub save: bool,
+    /// The strip has the message history button.
+    pub messages: bool,
     /// The strip has the Fast-Forward button.
     pub fast_forward: bool,
 }
@@ -95,6 +122,8 @@ impl Default for QuickBarPolicy {
         Self {
             enabled: true,
             settings: true,
+            save: true,
+            messages: true,
             fast_forward: true,
         }
     }
@@ -111,6 +140,8 @@ impl QuickBarPolicy {
         Self {
             enabled: policy.quick_bar_enabled(),
             settings: policy.settings_menu_enabled(),
+            save: policy.save_anywhere_enabled(),
+            messages: policy.message_history_enabled(),
             fast_forward: policy
                 .controls()
                 .quick_bar_fast_forward()
@@ -174,6 +205,7 @@ pub struct QuickBarStamp {
 /// See the [module](self).
 #[derive(Debug, Default)]
 pub struct QuickBar {
+    moments_unkept: bool,
     expanded: bool,
     /// The game's own keys, at most [`MAX_GAME_KEYS`], neither Ctrl nor Sub.
     game_keys: Vec<QuickKey>,
@@ -243,6 +275,15 @@ impl QuickBar {
         self.accent
     }
 
+    /// Whether the game's moments have somewhere to be kept; without, the strip has no "Save"
+    /// button.
+    pub fn set_moments_kept(&mut self, kept: bool) {
+        if self.moments_unkept == kept {
+            self.moments_unkept = !kept;
+            self.changed();
+        }
+    }
+
     /// What of the pill the game's policy allows.
     pub fn policy(&self) -> QuickBarPolicy {
         self.policy
@@ -303,6 +344,8 @@ impl QuickBar {
     /// the game's: an empty list leaves only Settings and Fast-Forward.
     pub fn buttons(&self) -> Vec<QuickButton> {
         let settings = self.policy.settings.then_some(QuickButton::Settings);
+        let save = (self.policy.save && !self.moments_unkept).then_some(QuickButton::Save);
+        let messages = self.policy.messages.then_some(QuickButton::Messages);
         let fast_forward = self.policy.fast_forward.then_some(QuickButton::FastForward);
         let keys: Vec<QuickKey> = match &self.listed_keys {
             Some(listed) => listed.clone(),
@@ -313,6 +356,8 @@ impl QuickBar {
         };
         settings
             .into_iter()
+            .chain(save)
+            .chain(messages)
             .chain(fast_forward)
             .chain(keys.into_iter().map(QuickButton::Key))
             .collect()
@@ -534,7 +579,7 @@ impl QuickBar {
             let lit = match button {
                 QuickButton::FastForward => fast_forward,
                 QuickButton::Key(key) => self.holds(key),
-                QuickButton::Settings => false,
+                QuickButton::Settings | QuickButton::Save | QuickButton::Messages => false,
             };
             let bounds = at(bounds);
             let accent = self.accent.filter(|_| lit);
@@ -553,7 +598,35 @@ impl QuickBar {
                 radius,
                 fill,
             );
-            draw_label(canvas, &button.label(), bounds, layout, ink);
+            let Some(icon) = button.icon() else {
+                draw_label(canvas, &button.label(), bounds, layout, ink);
+                continue;
+            };
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            let upper = (bounds.height as f32 * ICON_SHARE) as u32;
+            canvas.draw_vector_icon(
+                icon,
+                bounds.x + signed(bounds.width / 2),
+                bounds.y + signed(upper / 2) + signed(upper / 8),
+                upper * 2 / 3,
+                ink,
+            );
+            let below = HudBounds {
+                y: bounds.y + signed(upper),
+                height: bounds.height - upper,
+                ..bounds
+            };
+            let small = QuickBarLayout {
+                label_px: (layout.label_px * 4 / 5).max(1),
+                text_scale: (layout.text_scale * 4 / 5).max(1),
+                buttons: Vec::new(),
+                ..*layout
+            };
+            draw_label(canvas, &button.label(), below, &small, ink);
         }
     }
 

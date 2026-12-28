@@ -1,0 +1,270 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io;
+use std::rc::Rc;
+
+use pretty_assertions::assert_eq;
+use wolf_host::AssetLoader;
+use wolf_host::settings::PlayerSettings;
+use wolf_render::overlay::HudStats;
+
+use super::*;
+
+#[derive(Debug, Default, Clone)]
+struct Files(Rc<RefCell<BTreeMap<String, Vec<u8>>>>);
+
+impl MomentFiles for Files {
+    fn names(&self) -> Vec<String> {
+        self.0.borrow().keys().cloned().collect()
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.0.borrow().get(name).cloned()
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.borrow_mut().insert(name.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        self.0.borrow_mut().remove(name);
+        Ok(())
+    }
+}
+
+const WINDOW: (u32, u32) = (960, 540);
+
+fn frame(session: &mut SettingsSession, host: &mut EngineHost) {
+    session.sync_host(host, false);
+    session.compose(WINDOW.0, WINDOW.1, &HudStats::default());
+}
+
+fn setup() -> (SettingsSession, EngineHost, Files) {
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    let files = Files::default();
+    session.set_moment_files(Some(Box::new(files.clone())));
+    session.set_moment_time(1_700_000_000_000, 0);
+    let mut host = EngineHost::new(AssetLoader::load_from(None));
+    for _ in 0..5 {
+        session.sync_host(&mut host, false);
+        host.step();
+    }
+    (session, host, files)
+}
+
+#[test]
+fn the_pad_saves_goes_back_and_removes() {
+    let (mut session, mut host, files) = setup();
+    assert!(session.open_panel(PlayPanelKind::SaveAnywhere));
+    assert!(session.freezes_game());
+    frame(&mut session, &mut host);
+    // To the button, and press it.
+    session.nav(SettingsNav::Down);
+    session.nav(SettingsNav::Confirm);
+    frame(&mut session, &mut host);
+    assert_eq!(files.names().len(), 1);
+
+    // "Continue here" on the first row: the game goes back and the panel closes.
+    session.nav(SettingsNav::Down);
+    session.nav(SettingsNav::Confirm);
+    frame(&mut session, &mut host);
+    assert_eq!(session.panel(), None);
+    assert!(!session.freezes_game());
+    assert_eq!(files.names().len(), 2, "the game left is kept");
+
+    // Removing asks first.
+    assert!(session.open_panel(PlayPanelKind::SaveAnywhere));
+    frame(&mut session, &mut host);
+    session.nav(SettingsNav::Down);
+    session.nav(SettingsNav::Down);
+    session.nav(SettingsNav::Right);
+    session.nav(SettingsNav::Confirm);
+    frame(&mut session, &mut host);
+    assert_eq!(files.names().len(), 2);
+    session.nav(SettingsNav::Right);
+    session.nav(SettingsNav::Confirm);
+    frame(&mut session, &mut host);
+    assert_eq!(files.names().len(), 1);
+    session.nav(SettingsNav::Back);
+    assert_eq!(session.panel(), None);
+}
+
+#[test]
+fn save_anywhere_needs_somewhere_to_keep_and_messages_do_not() {
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    assert!(!session.open_panel(PlayPanelKind::SaveAnywhere));
+    assert!(session.open_panel(PlayPanelKind::Messages));
+}
+
+#[test]
+fn play_time_and_day_are_told_in_words() {
+    assert_eq!(played(59_000), "0 min played");
+    assert_eq!(played(3 * 3_600_000 + 12 * 60_000), "3 h 12 min played");
+    let now = 1_700_000_000_000; // 2023-11-14 22:13 UTC
+    assert_eq!(when(now - 3_600_000, (now, 0)), "Today 21:13");
+    assert_eq!(when(now - 86_400_000, (now, 0)), "Yesterday 22:13");
+    assert_eq!(when(now - 3 * 86_400_000, (now, 0)), "2023-11-11 22:13");
+}
+
+/// Writes the layer over a flat scene to `path`.
+fn picture(session: &mut SettingsSession, host: &mut EngineHost, size: (u32, u32), path: &str) {
+    session.sync_host(host, false);
+    session.compose(size.0, size.1, &HudStats::default());
+    session.sync_host(host, false);
+    // The list lays out on one frame and scrolls to its newest entry on the next.
+    session.compose(size.0, size.1, &HudStats::default());
+    let layer = session.compose(size.0, size.1, &HudStats::default());
+    let mut rgb = Vec::new();
+    for (at, pixel) in layer.pixels().iter().enumerate() {
+        // The sample scene behind: two bands, so that the scrim shows.
+        let y = u32::try_from(at).unwrap_or(0) / size.0;
+        let behind: [u8; 3] = if y < size.1 / 2 {
+            [110, 150, 190]
+        } else {
+            [96, 128, 72]
+        };
+        let alpha = u16::from(pixel.a);
+        for (channel, back) in [pixel.r, pixel.g, pixel.b].into_iter().zip(behind) {
+            let over = u16::from(channel) + u16::from(back) * (255 - alpha) / 255;
+            rgb.push(u8::try_from(over).unwrap_or(u8::MAX));
+        }
+    }
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, size.0, size.1);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&rgb)
+        .unwrap();
+}
+
+/// The pictures of every panel state, on a PC, an upright phone and a phone on its side, from a
+/// made-up game. Run with `EASYWOLF_PANEL_PICTURES=<folder>`.
+#[test]
+#[ignore = "writes pictures"]
+fn pictures_of_every_panel_state() {
+    let folder = std::env::var("EASYWOLF_PANEL_PICTURES").expect("a folder for the pictures");
+    let shapes = [
+        ("pc", (1280, 720)),
+        ("phone-upright", (1080, 2400)),
+        ("phone-sideways", (2400, 1080)),
+    ];
+    for (shape, size) in shapes {
+        let path = |state: &str| format!("{folder}/{state}-{shape}.png");
+        let (mut session, mut host, files) = setup();
+        session.open_panel(PlayPanelKind::Messages);
+        picture(&mut session, &mut host, size, &path("history-empty"));
+        session.close_panel();
+        session.open_panel(PlayPanelKind::Messages);
+        picture(&mut session, &mut host, size, &path("history-empty"));
+        let sample = sample_history();
+        let view = session.panels.view.as_mut().expect("the panel is drawn");
+        view.set_history(sample.entries().map(history_row));
+        picture(&mut session, &mut host, size, &path("history"));
+        session.close_panel();
+
+        session.open_panel(PlayPanelKind::SaveAnywhere);
+        picture(&mut session, &mut host, size, &path("save-empty"));
+        sample_moments(&mut host, &files);
+        session.close_panel();
+        session.open_panel(PlayPanelKind::SaveAnywhere);
+        picture(&mut session, &mut host, size, &path("save-rows"));
+        session.panels.events.push(PanelEvent::Save);
+        picture(&mut session, &mut host, size, &path("save-saved"));
+        session.panels.events.push(PanelEvent::Remove(0));
+        picture(&mut session, &mut host, size, &path("save-remove-question"));
+        session.panels.events.push(PanelEvent::Answer(false));
+        session.sync_host(&mut host, false);
+        session.panels.question = Some(Question::GoBackUnkept(String::new()));
+        picture(
+            &mut session,
+            &mut host,
+            size,
+            &path("save-go-back-question"),
+        );
+        session.panels.question = None;
+        host.events.world.screen_transition.frozen = true;
+        session.panels.notice.clear();
+        picture(&mut session, &mut host, size, &path("save-not-now"));
+        host.events.world.screen_transition.frozen = false;
+    }
+}
+
+/// A made-up conversation.
+fn sample_history() -> wolf_host::history::MessageHistory {
+    use wolf_core::Said;
+    let mut history = wolf_host::history::MessageHistory::default();
+    for said in [
+        Said::Message("Mira\n「The bridge is out. You will have to go round by the mill.」".to_owned()),
+        Said::Message("「Take the lantern. It gets dark early in the valley,\n  and the miller keeps no light.」".to_owned()),
+        Said::Message("Old Tam\n Sit down a moment.\n I have something to tell you about the well.".to_owned()),
+        Said::Choice("Listen".to_owned()),
+    ] {
+        history.record(said);
+    }
+    history.push(HistoryEntry::WentBack);
+    history.record(Said::Message(
+        "The door is shut. It will not move.".to_owned(),
+    ));
+    history
+}
+
+/// Three moments: two the player made, one of them in a game since changed, and one automatic.
+fn sample_moments(host: &mut EngineHost, files: &Files) {
+    let now = 1_700_000_000_000;
+    let good = host.capture_moment(now).unwrap().encode();
+    let moment = moments::parse(&good).unwrap();
+    let pixels: Vec<u8> = (0..192 * 144)
+        .flat_map(|at| {
+            let (x, y) = (at % 192, at / 192);
+            if y < 80 {
+                [110, 150, 200]
+            } else if (60..90).contains(&x) && y < 110 {
+                [160, 90, 60]
+            } else {
+                [90, 130, 70]
+            }
+        })
+        .collect();
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 192, 144);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    let make = |at: u64, played: u64, kind: MomentKind, changed: bool| {
+        let mut header = moment.header.clone();
+        header.created_ms = at;
+        header.play_ms = played;
+        if changed {
+            header.game.base ^= 1;
+        }
+        moments::add(
+            files,
+            at,
+            kind,
+            &moments::encode(&header, &png, moment.state),
+        )
+        .unwrap();
+    };
+    make(now - 2 * 86_400_000, 41 * 60_000, MomentKind::Player, true);
+    make(now - 86_400_000, 2 * 3_600_000, MomentKind::Player, false);
+    make(
+        now - 3_600_000,
+        3 * 3_600_000 + 12 * 60_000,
+        MomentKind::Automatic,
+        false,
+    );
+    make(
+        now - 60_000,
+        3 * 3_600_000 + 40 * 60_000,
+        MomentKind::Player,
+        false,
+    );
+}

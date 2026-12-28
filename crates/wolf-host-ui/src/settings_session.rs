@@ -160,53 +160,6 @@ pub enum SettingsContext {
     },
 }
 
-/// What the modal's bottom-left button does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Footer {
-    /// Closes the modal (the system settings).
-    Close,
-    /// Ends the running game for the library (a game's settings, opened in the game).
-    ReturnToLauncher,
-    /// Ends the running game and the app with it (opened in the game, with no library to return to).
-    QuitGame,
-    /// Drops the game's overrides (a game's settings, opened from the library).
-    ResetToDefaults,
-}
-
-impl SettingsContext {
-    fn footer(&self, in_game: bool, has_launcher: bool) -> Footer {
-        match (self, in_game) {
-            (_, true) if has_launcher => Footer::ReturnToLauncher,
-            (_, true) => Footer::QuitGame,
-            (Self::System, false) => Footer::Close,
-            (Self::Game { .. }, false) => Footer::ResetToDefaults,
-        }
-    }
-
-    /// The eyebrow, title and subtitle of the modal's header.
-    fn header(&self) -> (&str, &str, &str) {
-        match self {
-            Self::System => (
-                "EASYWOLF SYSTEM",
-                "System Settings",
-                "Global defaults applied to all games",
-            ),
-            Self::Game { title, .. } => ("GAME OVERRIDE", "Game Settings", title),
-        }
-    }
-}
-
-impl Footer {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Close => "Close",
-            Self::ReturnToLauncher => "Return to Launcher",
-            Self::QuitGame => "Quit Game",
-            Self::ResetToDefaults => "Reset to Defaults",
-        }
-    }
-}
-
 /// See the [module](self).
 #[derive(Debug)]
 pub struct SettingsSession {
@@ -318,6 +271,7 @@ pub struct SettingsSession {
     /// What of the pill the layer holds: its stamp, and whether it is alone on the layer (`false`
     /// when it shares the layer with the HUD). `None` when the layer does not hold it.
     quick_bar_drawn: Option<(QuickBarStamp, bool)>,
+    panels: play_panel::PlayPanels,
 }
 
 /// What a copy button of the Developer HUD's panel wants on the clipboard.
@@ -353,6 +307,9 @@ impl SettingsSession {
     pub fn with_policy(mut settings: PlayerSettings, policy: SettingsPolicy) -> Self {
         policy.apply_locks(&mut settings);
         let speech_gain = SpeechGain::new(Volumes::from_settings(&settings));
+        let mut quick_bar = QuickBar::with_policy(&policy);
+        // Until a host says where moments are kept.
+        quick_bar.set_moments_kept(false);
         Self {
             speech_gain,
             settings,
@@ -399,9 +356,10 @@ impl SettingsSession {
             synced_sys_audio: None,
             synced_sys_keys: None,
             synced_sys_filter: None,
-            quick_bar: QuickBar::with_policy(&policy),
+            quick_bar,
             quick_bar_visible: false,
             quick_bar_drawn: None,
+            panels: play_panel::PlayPanels::default(),
             policy,
         }
     }
@@ -804,12 +762,15 @@ impl SettingsSession {
 
     /// Whether the game must stand still: the modal is open.
     pub fn freezes_game(&self) -> bool {
-        self.is_open()
+        self.is_open() || self.panels.open_panel().is_some()
     }
 
     /// A keyboard or gamepad input for the modal. True when the modal took it (every input while
     /// it is open, none while it is closed).
     pub fn nav(&mut self, nav: SettingsNav) -> bool {
+        if self.panel_nav(nav) {
+            return true;
+        }
         let before = self.settings.clone();
         let taken = self
             .overlay
@@ -829,19 +790,24 @@ impl SettingsSession {
     /// inside the window, since its backdrop covers it all; what the press does (a button, a
     /// switch, a tab) is decided as the pointer is lifted, in [`Self::release`].
     pub fn press(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        self.is_open() && self.slint_pointer(x, y, width, height, PointerPhase::Press)
+        self.panel_pointer(x, y, PointerPhase::Press)
+            || self.is_open() && self.slint_pointer(x, y, width, height, PointerPhase::Press)
     }
 
     /// The pointer or finger that pressed the modal moved to window pixel `(x, y)` of a `width` x
     /// `height` window: a slider follows it, a list scrolls. True when the open modal took it;
     /// always false while the modal is closed.
     pub fn drag(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        self.slint_pointer(x, y, width, height, PointerPhase::Move)
+        self.panel_pointer(x, y, PointerPhase::Move)
+            || self.slint_pointer(x, y, width, height, PointerPhase::Move)
     }
 
     /// The pointer or finger that pressed the modal was taken back by the system: nothing it held
     /// is activated.
     pub fn cancel(&mut self) {
+        if self.panel_pointer(0, 0, PointerPhase::Cancel) {
+            return;
+        }
         if self.is_open()
             && let Some(slint) = &mut self.slint
         {
@@ -942,6 +908,9 @@ impl SettingsSession {
         width: u32,
         height: u32,
     ) -> bool {
+        if self.panels.scroll(x, y, delta_x, delta_y) {
+            return true;
+        }
         if !self.is_open() {
             return false;
         }
@@ -1158,6 +1127,7 @@ impl SettingsSession {
     /// options are unlocked.
     pub fn sync_host(&mut self, host: &mut EngineHost, held_no_clip: bool) {
         self.serve_hud(host);
+        self.serve_panel(host);
         // A return to the title or a restart put the game's variables back to their defaults:
         // the player's are pushed again before anything is read from them.
         if self.seen_title_returns != host.title_returns {
@@ -1494,6 +1464,15 @@ impl SettingsSession {
         host: Option<&EngineHost>,
     ) -> &OverlayLayer {
         self.sync_slint();
+        if self
+            .panels
+            .compose(&mut self.layer, width, height, self.settings.ui_scale)
+        {
+            self.layer_is_slint = false;
+            self.hud_drawn = None;
+            self.quick_bar_drawn = None;
+            return &self.layer;
+        }
         if self.slint.is_some() {
             self.compose_slint(width, height);
             self.layer_is_slint = self.layer.size() == (width, height);
@@ -1566,7 +1545,11 @@ impl SettingsSession {
     }
 }
 
+mod footer;
 mod gamepad;
+mod play_panel;
+use footer::Footer;
+pub use play_panel::{MomentFilesDebug, PlayPanelKind};
 mod quick;
 mod slint_frame;
 mod touch_editor;

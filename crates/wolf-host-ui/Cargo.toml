@@ -16,11 +16,12 @@ wolf-host = { path = "../wolf-host" }
 # Slint's software renderer into the host's overlay pixel buffer; Slint owns no window, event loop
 # or GPU context.
 wolf-ui = { path = "../wolf-ui" }
+log = "0.4"
+# The pictures of saved moments.
+png = "0.18.1"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
 
 [dev-dependencies]
-# PNG fixtures of the launcher and overlay tests.
-png = "0.18.1"
 pretty_assertions = "1.4"
 # `test_support::command`, and the command's string, for a settings test that runs an event.
 wolf-core = { path = "../wolf-core", features = ["test-support"] }
