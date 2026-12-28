@@ -973,7 +973,9 @@ impl GpuPresenter {
             // raised to what the adapter has so the foldable's 2344 pixels
             // fit (the downlevel limit is 2048).
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::default(),
+            // A player holds few textures: blocks sized for a large renderer would
+            // be left mostly empty.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| init_error("request device", e))?;
