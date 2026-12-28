@@ -1313,6 +1313,90 @@ fn borders_grow_glyphs_by_the_disc_of_their_radius() {
     }
 }
 
+/// A bitmap of `rows` by itself, its corner at the pen.
+fn pattern(rows: &[&[u8]]) -> Raster {
+    Raster {
+        xmin: 0,
+        ymin: 0,
+        width: rows[0].len(),
+        height: rows.len(),
+        coverage: rows.concat(),
+    }
+}
+
+#[test]
+fn a_smooth_outline_of_one_pixel_blends_the_glyph_over_all_eight_neighbours() {
+    let rows = blended_rows(1).unwrap();
+    // Two half-covered pixels side by side: where both reach, 1 - (127/255)^2 = 192/255.
+    let grown = pattern(&[&[128, 128]]).blended(1, rows);
+    assert_eq!((grown.xmin, grown.ymin, grown.width), (-1, -1, 4));
+    assert_eq!(grown.coverage, [[128, 192, 192, 128]; 3].concat());
+    // A diagonal: the corners are reached, and 1 - (155/255)(55/255) = 222/255 in the middle.
+    let grown = pattern(&[&[100, 0], &[0, 200]]).blended(1, rows);
+    #[rustfmt::skip]
+    let expected = [
+        100, 100, 100,   0,
+        100, 222, 222, 200,
+        100, 222, 222, 200,
+          0, 200, 200, 200,
+    ];
+    assert_eq!(grown.coverage, expected);
+    // A solid pixel stays solid whatever is blended with it.
+    let grown = pattern(&[&[255, 60]]).blended(1, rows);
+    assert_eq!(grown.coverage, [[255, 255, 255, 60]; 3].concat());
+}
+
+#[test]
+fn a_smooth_outline_of_four_pixels_reaches_the_offsets_within_the_square_root_of_twenty() {
+    let rows = blended_rows(4).unwrap();
+    let shape = [
+        "..#####..",
+        ".#######.",
+        "#########",
+        "#########",
+        "#########",
+        "#########",
+        "#########",
+        ".#######.",
+        "..#####..",
+    ];
+    let grown = pattern(&[&[128]]).blended(4, rows);
+    assert_eq!(
+        (grown.xmin, grown.ymin, grown.width, grown.height),
+        (-4, -4, 9, 9)
+    );
+    let drawn: Vec<u8> = shape
+        .iter()
+        .flat_map(|row| row.bytes().map(|c| if c == b'#' { 128 } else { 0 }))
+        .collect();
+    assert_eq!(grown.coverage, drawn);
+    // Two pixels side by side accumulate where both reach.
+    let grown = pattern(&[&[128, 128]]).blended(4, rows);
+    assert_eq!(
+        grown.coverage[4 * 10..5 * 10],
+        [128, 192, 192, 192, 192, 192, 192, 192, 192, 128]
+    );
+}
+
+#[test]
+fn only_smooth_text_at_a_measured_width_gets_the_blended_outline() {
+    let fonts = engine();
+    let face = fonts.font_at(0).unwrap();
+    for width in 1..=MAX_BORDER_WIDTH {
+        let plain = fonts.raster(0, face, 'm', 31, (0, 0, true));
+        // The sharp one first: the smooth one must not be answered from its kept glyph.
+        let sharp = fonts.raster(0, face, 'm', 31, (width, 0, false));
+        let smooth = fonts.raster(0, face, 'm', 31, (width, 0, true));
+        assert_eq!(
+            sharp.coverage,
+            plain.dilated(width).coverage,
+            "width {width}"
+        );
+        let measured = width == 1 || width == 4;
+        assert_eq!(smooth.coverage != sharp.coverage, measured, "width {width}");
+    }
+}
+
 #[test]
 fn a_full_glyph_cache_keeps_the_glyphs_still_drawn() {
     let mut cache = GlyphCache::default();
@@ -1323,7 +1407,7 @@ fn a_full_glyph_cache_keeps_the_glyphs_still_drawn() {
         height: 0,
         coverage: Vec::new(),
     };
-    let key = |n: usize| (0, 'a', i32::try_from(n).unwrap(), 0, 0);
+    let key = |n: usize| (0, 'a', i32::try_from(n).unwrap(), 0, 0, false);
     let kept = cache.get_or_insert_with(key(0), glyph);
     // Twice a generation of other glyphs, glyph 0 drawn between them all along.
     for n in 1..=2 * GlyphCache::GENERATION {
@@ -1702,7 +1786,7 @@ fn stem_box(weight: u16, mode: FontMode, size: i32) -> (i32, i32, f32, f32) {
     let mut fonts = thick_fonts(weight, 6);
     fonts.set_font_mode(mode);
     let face = fonts.font_at(0).unwrap();
-    let raster = fonts.raster(0, face, 'm', size, (0, 0));
+    let raster = fonts.raster(0, face, 'm', size, (0, 0, false));
     let ink =
         |cells: &mut dyn Iterator<Item = &u8>| cells.map(|&c| f32::from(c)).sum::<f32>() / 255.0;
     let (width, height) = (raster.width, raster.height);

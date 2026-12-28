@@ -39,7 +39,7 @@ mod substitute;
 use cache::GlyphCache;
 pub use deferred::FontReader;
 use deferred::{Deferred, Shared};
-use raster::Raster;
+use raster::{Raster, blended_rows};
 
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
 pub const FONT_SLOTS: usize = 4;
@@ -111,7 +111,7 @@ fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
 /// Which font drew a glyph, which character, how large, the radius it
 /// is grown by (0: the glyph itself), and how far it is drawn below the pixel grid, in
 /// supersampled pixels.
-type GlyphKey = (usize, char, i32, u8, u8);
+type GlyphKey = (usize, char, i32, u8, u8, bool);
 
 /// How a glyph is painted: its face, the border under it
 /// (`\E`, `\wE`, `\cE`), the drop shadow under that (`\sh+`, `\cS`), and
@@ -961,7 +961,7 @@ impl FontEngine {
         c: char,
         size: i32,
     ) -> Option<Arc<StrikeRaster>> {
-        let key = (used, c, size, 0, 0);
+        let key = (used, c, size, 0, 0, false);
         if let Some(found) = self.strike_cache.borrow().get(&key) {
             return found.clone();
         }
@@ -1458,7 +1458,7 @@ impl FontEngine {
                 &grown
             }
             None => {
-                outline = self.raster(used, face, c, size, (grow, drop));
+                outline = self.raster(used, face, c, size, (grow, drop, smooth));
                 &outline
             }
         };
@@ -1507,19 +1507,21 @@ impl FontEngine {
         }
     }
 
-    /// `c` rasterized at `size` by font `used`, grown by `grow` pixels and drawn `drop`
-    /// supersampled pixels below the pixel grid, kept for the next frame.
+    /// `c` rasterized at `size` by font `used`, grown by `grow` pixels (as smoothed text grows
+    /// when `smooth`) and drawn `drop` supersampled pixels below the pixel grid, kept for the
+    /// next frame.
     fn raster(
         &self,
         used: usize,
         face: &FontFace,
         c: char,
         size: i32,
-        (grow, drop): (u8, u8),
+        (grow, drop, smooth): (u8, u8, bool),
     ) -> Arc<Raster> {
-        self.cache
-            .borrow_mut()
-            .get_or_insert_with((used, c, size, grow, drop), || {
+        let blended = blended_rows(grow).filter(|_| smooth);
+        self.cache.borrow_mut().get_or_insert_with(
+            (used, c, size, grow, drop, blended.is_some()),
+            || {
                 // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
                 let em = self.em_px(used, size);
                 let bold = self.synthetic_bold(used, face);
@@ -1540,12 +1542,13 @@ impl FontEngine {
                     let extra = em.saturating_add(10) / 37 + 1;
                     plain = plain.widened(px(extra) / (2.0 * px(n)));
                 }
-                if grow == 0 {
-                    plain
-                } else {
-                    plain.dilated(grow)
+                match blended {
+                    _ if grow == 0 => plain,
+                    Some(rows) => plain.blended(grow, rows),
+                    None => plain.dilated(grow),
                 }
-            })
+            },
+        )
     }
 
     /// `c` of a `TrueType` face at `em` pixels per em, emboldened as GDI does it at the
