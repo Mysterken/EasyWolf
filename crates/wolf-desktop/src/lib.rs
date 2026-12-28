@@ -92,7 +92,6 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use winit::event_loop::EventLoop;
-use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use wolf_host::ContainerRegistry;
 
 use app::{DesktopApp, PacingSetup, Preferences};
@@ -165,6 +164,7 @@ fn load_game_with(
         launch::Source::Archive(path) => {
             let wolf_host::zip_files::ZipGame { files, fonts, icon } =
                 wolf_host::zip_files::open_archive_game(&path, registry)?;
+            let (files, _) = with_library_patches(boot, files);
             let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
             let slug =
@@ -214,11 +214,13 @@ fn load_game_with(
             let Some(data_dir) = discover(explicit_dir.as_deref(), registry) else {
                 return Err(MISSING_GAME_DATA.into());
             };
-            let files = asset_loader::open_files(&data_dir, registry);
+            let (files, patched) =
+                with_library_patches(boot, asset_loader::open_files(&data_dir, registry));
             // `-basic` / `-basic2`: the base data comes from another folder.
             let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
-            let disk_archives = asset_loader::mounts_archives(&data_dir, registry).then_some(files);
+            let disk_archives =
+                (patched || asset_loader::mounts_archives(&data_dir, registry)).then_some(files);
             let window_icon = icon::discover_window_icon(Some(&data_dir));
             Ok(Game {
                 loaded,
@@ -229,6 +231,23 @@ fn load_game_with(
             })
         }
     }
+}
+
+/// `files` with the patches the library keeps for the game it was chosen as laid over them, and
+/// whether there are any.
+fn with_library_patches(
+    boot: &options::BootFlags,
+    files: std::sync::Arc<dyn wolf_host::GameFiles>,
+) -> (std::sync::Arc<dyn wolf_host::GameFiles>, bool) {
+    let Some(library) = &boot.library else {
+        return (files, false);
+    };
+    let paths = wolf_host::library::LibraryPaths::in_root(&library.root);
+    let store = wolf_host::patches::PatchStore::new(paths.patches_dir);
+    if store.enabled_count(&library.slug) == 0 {
+        return (files, false);
+    }
+    (store.with_patches(&library.slug, files), true)
 }
 
 /// What a player is told when `refusal` stops the game.
@@ -279,6 +298,8 @@ pub fn run(
     // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
     // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
     wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
+    let args: Vec<OsString> = args.into_iter().collect();
+    let for_games = options::game_arguments(&args);
     let command = options::parse_command_line(args, &|name| std::env::var(name).ok())?;
     if command.help {
         print!("{}", options::help_text());
@@ -297,11 +318,14 @@ pub fn run(
         command.game.as_deref(),
     )?;
     let registry = std::rc::Rc::new(registry);
-    let Some((argument, game_settings, shelf_loop)) =
-        choose_game(command.game, pack_ui, &registry)?
-    else {
-        return Ok(());
-    };
+    let library = command.boot.library.clone();
+    if shows_library(command.game.as_deref(), pack_ui.is_some(), &registry) {
+        return show_shelf(pack_ui, &registry, for_games);
+    }
+    let argument = command.game;
+    let game_settings = library
+        .as_ref()
+        .and_then(options::LibraryGame::settings_file);
     let game = load_game_with(
         argument.as_deref(),
         &registry,
@@ -376,10 +400,7 @@ pub fn run(
     app.set_audio_links(audio_links);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
     app.apply_debug_launch(&command.debug)?;
-    match shelf_loop {
-        Some(mut event_loop) => event_loop.run_app_on_demand(&mut app)?,
-        None => event_loop()?.run_app(&mut app)?,
-    }
+    event_loop()?.run_app(&mut app)?;
     Ok(())
 }
 
@@ -483,51 +504,35 @@ fn run_pack_cli(
     Ok(Some(pack))
 }
 
-/// The game to boot (its path, `None` for the one to be found), the file of its own settings
-/// when the shelf has one, and the event loop of the shelf it was chosen on, if any.
-type ChosenGame = (Option<PathBuf>, Option<PathBuf>, Option<EventLoop<()>>);
-
-/// The game to boot and the event loop of the shelf it was chosen on. With no game named
-/// and none to be found, the console shelf is shown and the player chooses one: its path is
-/// then the argument. The shelf and the game share one event loop. `None` when the player
-/// quits the shelf.
-fn choose_game(
-    game: Option<PathBuf>,
+/// Shows the library, where the player chooses games to play until the window is closed: each
+/// runs as a program of its own with `options`.
+fn show_shelf(
     pack_ui: Option<options::PackCommand>,
     registry: &std::rc::Rc<ContainerRegistry>,
-) -> Result<Option<ChosenGame>, Box<dyn std::error::Error>> {
-    match game {
-        None if pack_ui.is_some() || needs_shelf(registry) => {
-            let mut event_loop = event_loop()?;
-            let root = shelf::library_root(
-                std::env::current_exe()
-                    .ok()
-                    .as_deref()
-                    .and_then(std::path::Path::parent),
-                launch::data_home().as_deref(),
-            );
-            let Some(root) = root else {
-                return Err(MISSING_GAME_DATA.into());
-            };
-            // The settings the player edits on the shelf are the file the game then reads.
-            let store = wolf_host::preferences::SettingsStore::new(
-                wolf_host::preferences::default_settings_path(),
-            );
-            match shelf::run(
-                &mut event_loop,
-                shelf::disk_library(root, std::rc::Rc::clone(registry)),
-                store,
-                pack_ui,
-                library_releases(manifest::embedded_manifest_of_current_exe().is_some()),
-            )? {
-                shelf::Choice::Game { path, settings } => {
-                    Ok(Some((Some(path), settings, Some(event_loop))))
-                }
-                shelf::Choice::Quit => Ok(None),
-            }
-        }
-        argument => Ok(Some((argument, None, None))),
-    }
+    options: Vec<OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut event_loop = event_loop()?;
+    let root = shelf::library_root(
+        std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(std::path::Path::parent),
+        launch::data_home().as_deref(),
+    );
+    let Some(root) = root else {
+        return Err(MISSING_GAME_DATA.into());
+    };
+    // The settings the player edits on the shelf are the file the games read.
+    let store =
+        wolf_host::preferences::SettingsStore::new(wolf_host::preferences::default_settings_path());
+    shelf::run(
+        &mut event_loop,
+        shelf::disk_library(root, std::rc::Rc::clone(registry)),
+        store,
+        pack_ui,
+        library_releases(manifest::embedded_manifest_of_current_exe().is_some()),
+        options,
+    )
 }
 
 /// How the library looks for a newer release: not at all in a packaged game (an executable with a
@@ -703,6 +708,16 @@ fn pack_request(
     })
 }
 
+/// Whether the run shows the library: no game is named, and `--pack` asks for it or there is
+/// none to be found. A game opened by its path just plays and ends.
+fn shows_library(
+    game: Option<&std::path::Path>,
+    packing: bool,
+    registry: &ContainerRegistry,
+) -> bool {
+    game.is_none() && (packing || needs_shelf(registry))
+}
+
 /// Whether there is no game to play at all, so the shelf is what the player should see: no
 /// `EASYWOLF_DATA_DIR`, and no `Data` folder or `Data.wolf` where the player looks.
 fn needs_shelf(registry: &ContainerRegistry) -> bool {
@@ -754,13 +769,13 @@ mod tests {
 
     #[test]
     fn a_game_started_directly_shows_no_library_and_so_asks_nothing() {
-        let registry = std::rc::Rc::new(ContainerRegistry::default());
-        let game = PathBuf::from("stand-in");
-        let (path, settings, event_loop) = choose_game(Some(game.clone()), None, &registry)
-            .unwrap()
-            .unwrap();
-        assert_eq!((path, settings), (Some(game), None));
-        assert!(event_loop.is_none(), "no library window was opened");
+        let registry = ContainerRegistry::default();
+        assert!(!shows_library(
+            Some(std::path::Path::new("stand-in")),
+            false,
+            &registry
+        ));
+        assert!(shows_library(None, true, &registry), "--pack shows it");
     }
 
     #[test]

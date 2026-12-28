@@ -1,16 +1,15 @@
 //! What the shelf does with a game of its library: its details and icon, its star, its own
 //! settings, and adding games through a file dialog or a drop.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use wolf_host::PlayerSettings;
 use wolf_host::library::GameLibrary;
 use wolf_host::settings::delete_override;
-use wolf_host_ui::{ImportShown, SettingsContext};
+use wolf_host_ui::SettingsContext;
 
-use super::{Shelf, copy_into};
+use super::Shelf;
 use crate::unpack;
 
 /// The largest picture read for a game's icon.
@@ -86,10 +85,6 @@ pub(super) struct GameScope {
 pub(super) struct Work {
     /// The dialog that is open.
     picking: Option<(PickKind, Receiver<Option<PathBuf>>)>,
-    /// What is still to be copied into the games folder, in the order it came.
-    waiting: VecDeque<PathBuf>,
-    /// The copy that runs: what it copies, and where its outcome arrives.
-    adding: Option<(PathBuf, Receiver<Result<String, String>>)>,
 }
 
 impl Shelf {
@@ -100,10 +95,9 @@ impl Shelf {
         }
     }
 
-    /// Takes the answer of the dialog and of the copy that runs. True when the shelf changed.
+    /// Takes the answer of the dialog. True when the shelf changed.
     pub(super) fn poll_work(&mut self) -> bool {
-        let picked = self.poll_pick();
-        self.poll_add() || picked
+        self.poll_pick()
     }
 
     fn poll_pick(&mut self) -> bool {
@@ -140,80 +134,20 @@ impl Shelf {
         }
     }
 
-    /// Copies what the player dropped onto the window, or picked, into the games folder. The copy
-    /// runs beside the window, one game after the other.
+    /// Adds what the player dropped onto the window, or picked, to the library where it is:
+    /// nothing is copied.
     pub fn add_dropped(&mut self, path: &Path) {
-        if self.games_dir.is_none() {
-            self.screen
-                .set_message(Some("This library takes no new games."), false);
-            return;
-        }
-        self.work.waiting.push_back(path.to_path_buf());
-        self.start_next_add();
-    }
-
-    fn start_next_add(&mut self) {
-        if self.work.adding.is_some() {
-            return;
-        }
-        let (Some(dir), Some(source)) = (self.games_dir.clone(), self.work.waiting.pop_front())
-        else {
-            return;
-        };
-        let name = source
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        self.screen.set_import(Some(&ImportShown {
-            title: format!("Adding {name}..."),
-            fraction: 0.0,
-            status: String::new(),
-            indeterminate: true,
-        }));
-        self.screen.set_import_cancellable(false);
-        let (sender, receiver) = channel();
-        let from = source.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(copy_into(&dir, &from));
-        });
-        self.work.adding = Some((source, receiver));
-    }
-
-    fn poll_add(&mut self) -> bool {
-        let Some((_, receiver)) = &self.work.adding else {
-            return false;
-        };
-        let outcome = match receiver.try_recv() {
-            Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err("The game could not be copied.".to_owned()),
-        };
-        self.finish_add(outcome);
-        true
-    }
-
-    fn finish_add(&mut self, outcome: Result<String, String>) {
-        self.work.adding = None;
-        self.screen.set_import(None);
-        match (outcome, self.games_dir.clone()) {
-            (Ok(name), Some(dir)) => {
+        match self.library.link_game(path) {
+            Ok(added) => {
                 self.refresh();
+                let name = added
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                 self.screen
                     .set_message(Some(&format!("Added {name}.")), true);
-                self.offer_dropped(&dir.join(&name));
+                self.offer_dropped(&added);
             }
-            (Err(error), _) => self.screen.set_message(Some(&error), false),
-            (Ok(_), None) => {}
-        }
-        self.start_next_add();
-    }
-
-    /// Waits for the copies that are left, so that the window is not closed on half a game.
-    pub(super) fn finish_work(&mut self) {
-        while let Some((_, receiver)) = &self.work.adding {
-            let outcome = receiver
-                .recv()
-                .unwrap_or_else(|_| Err("The game could not be copied.".to_owned()));
-            self.finish_add(outcome);
+            Err(error) => self.screen.set_message(Some(&error), false),
         }
     }
 

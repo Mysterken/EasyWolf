@@ -422,6 +422,73 @@ pub struct BootFlags {
     pub basic2: Option<String>,
     /// `-f "<folder>"`: the data folder replacing `Data`.
     pub data_folder: Option<String>,
+    /// `--library-root` and `--library-game`: the game was chosen in the library, which gives it
+    /// its own settings and patches.
+    pub library: Option<LibraryGame>,
+}
+
+/// A game chosen in the library: where the library keeps its files, and the name it keeps this
+/// game's under.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryGame {
+    /// The library's folder.
+    pub root: PathBuf,
+    /// The game's name there.
+    pub slug: String,
+}
+
+impl LibraryGame {
+    /// The file of this game's own settings, when the player made any.
+    pub fn settings_file(&self) -> Option<PathBuf> {
+        let file = wolf_host::library::LibraryPaths::in_root(&self.root)
+            .settings_dir
+            .join(format!("{}.ini", self.slug));
+        file.is_file().then_some(file)
+    }
+}
+
+/// The library's flags, which only the library itself passes to the game it starts.
+const LIBRARY_ROOT: &str = "--library-root";
+const LIBRARY_GAME: &str = "--library-game";
+
+/// The flags of `--pack`.
+const PACKING_FLAGS: [&Flag; 12] = [
+    &TARGETS,
+    &OUT,
+    &COMPRESS,
+    &ARCH,
+    &TEMPLATE_DIR,
+    &RELEASE_TAG,
+    &ANDROID_KEY,
+    &SOUNDFONT,
+    &CONFIG,
+    &PRESET,
+    &INCLUDE_SAVES,
+    &EMBED_CONFIG,
+];
+
+/// Of the command line `args` (the program name first), what a game started from the library gets
+/// too: everything but the program name and the packaging options.
+pub fn game_arguments(args: &[OsString]) -> Vec<OsString> {
+    let mut kept = Vec::new();
+    let mut args = args.iter().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        let name = text.split_once('=').map_or(&*text, |(name, _)| name);
+        let flag = PACKING_FLAGS.iter().find(|flag| flag.name == name);
+        if name == "--pack" {
+            if !text.contains('=') {
+                args.next_if(|next| !next.to_string_lossy().starts_with('-'));
+            }
+        } else if let Some(flag) = flag {
+            if !text.contains('=') && !flag.value.is_empty() {
+                args.next();
+            }
+        } else {
+            kept.push(arg.clone());
+        }
+    }
+    kept
 }
 
 impl BootFlags {
@@ -903,6 +970,14 @@ fn scan_args(args: impl IntoIterator<Item = OsString>) -> Result<Scanned, String
         } else if let Some(value) = text.strip_prefix("--pack=") {
             scanned.pack = true;
             scanned.pack_game = Some(PathBuf::from(value));
+        } else if text == LIBRARY_ROOT || text == LIBRARY_GAME {
+            let value = args.next().ok_or_else(|| format!("{text} needs a value"))?;
+            let library = scanned.boot.library.get_or_insert_default();
+            if text == LIBRARY_ROOT {
+                library.root = PathBuf::from(value);
+            } else {
+                library.slug = value.to_string_lossy().into_owned();
+            }
         } else if text == TEST_OF_MAIN {
             scanned.boot.test_play = true;
         } else if text == USE_DEBUG_WINDOW {
@@ -1139,6 +1214,34 @@ mod tests {
     }
 
     #[test]
+    fn a_game_from_the_library_gets_the_options_but_not_the_packaging_ones() {
+        let args: Vec<OsString> = [
+            "easywolf",
+            "--pack",
+            "Game",
+            "--targets",
+            "web",
+            "--include-saves",
+            "--out=o",
+            "--renderer",
+            "software",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            game_arguments(&args),
+            [OsString::from("--renderer"), OsString::from("software")]
+        );
+        let command = parse(&["--library-root", "/lib", "--library-game", "g", "Game"]).unwrap();
+        let library = command.boot.library.unwrap();
+        assert_eq!(
+            (library.root, library.slug.as_str()),
+            (PathBuf::from("/lib"), "g")
+        );
+    }
+
+    #[test]
     fn the_defaults_pace_to_the_display() {
         let command = parse(&[]).unwrap();
         assert_eq!(command.game, None);
@@ -1245,6 +1348,7 @@ mod tests {
                 basic: Some("BasicD2".to_owned()),
                 basic2: Some("Basic Data".to_owned()),
                 data_folder: Some("Data2".to_owned()),
+                library: None,
             }
         );
         assert!(command.boot.opens_debug_window());

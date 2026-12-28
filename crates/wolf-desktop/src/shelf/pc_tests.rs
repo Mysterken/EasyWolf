@@ -188,7 +188,12 @@ fn a_games_own_settings_are_written_beside_the_system_ones_and_given_to_the_play
         "the shelf is back"
     );
     assert!(shelf.handle(LauncherUiEvent::Launch(0)).is_some());
-    assert_eq!(shelf.chosen_settings, Some(file));
+    let play = shelf.take_chosen().unwrap();
+    let chosen = crate::options::LibraryGame {
+        root: play.library,
+        slug: play.slug,
+    };
+    assert_eq!(chosen.settings_file(), Some(file));
 }
 
 /// A picker that answers with `path` and remembers what it was asked.
@@ -215,14 +220,123 @@ fn add_game_opens_a_picker_and_adds_what_was_picked() {
     tap(&mut shelf, LauncherSpot::EmptyAdd);
     tap(&mut shelf, LauncherSpot::AddFolder);
     shelf.pump();
-    shelf.finish_work();
     assert_eq!(*asked.borrow(), [PickKind::GameFolder]);
     assert_eq!(shelf.games.len(), 1);
+    assert!(shelf.games[0].source_path.ends_with("elsewhere/Gamma"));
+    assert!(!rig.root.join("Games/Gamma").exists(), "nothing is copied");
+}
+
+/// The player's own game folder, outside the library.
+fn own_game(rig: &Rig, name: &str) -> PathBuf {
+    let folder = rig.root.join("mine").join(name);
+    std::fs::create_dir_all(folder.join("Data/BasicData")).unwrap();
+    std::fs::write(folder.join("Data/BasicData/Game.dat"), b"x").unwrap();
+    std::fs::create_dir_all(folder.join("Save")).unwrap();
+    std::fs::write(folder.join("Save/SaveData01.sav"), b"save").unwrap();
+    folder
+}
+
+/// Adds `folder` and puts away the offer to play or package it.
+fn add(shelf: &mut Shelf, folder: &std::path::Path) {
+    shelf.add_dropped(folder);
+    shelf.screen.back();
+    draw(shelf);
+}
+
+/// Every file below `root` with what it holds.
+fn files_of(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.push((path.clone(), std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The safety rule: however a removal is asked for, a game used where it is is only forgotten.
+#[test]
+fn no_way_of_removing_a_game_touches_the_players_folder() {
+    let rig = Rig::new("safety", &[]);
+    let mine = own_game(&rig, "Precious");
+    let before = files_of(&rig.root.join("mine"));
+    let mut shelf = rig.shelf();
+
+    // The row of the game's sheet, then "Remove" of the question.
+    add(&mut shelf, &mine);
+    shelf.screen.set_focused_index(0);
+    open_sheet(&mut shelf);
+    tap(&mut shelf, LauncherSpot::RemoveRow);
+    tap(&mut shelf, LauncherSpot::ConfirmRemove);
+    assert!(shelf.games.is_empty());
+    assert_eq!(files_of(&rig.root.join("mine")), before);
+
+    // The Delete key.
+    add(&mut shelf, &mine);
+    shelf.focus_key(NamedKey::ArrowRight);
+    assert!(shelf.shortcut(KeyCode::Delete, false));
+    tap(&mut shelf, LauncherSpot::ConfirmRemove);
+    assert!(shelf.games.is_empty());
+    assert_eq!(files_of(&rig.root.join("mine")), before);
+
+    // The event itself, as the right-click menu raises it.
+    add(&mut shelf, &mine);
+    shelf.handle(LauncherUiEvent::Remove(0));
+    assert!(shelf.games.is_empty());
+    assert_eq!(files_of(&rig.root.join("mine")), before);
+}
+
+#[test]
+fn a_moved_game_says_so_instead_of_starting() {
+    let rig = Rig::new("moved", &[]);
+    let mine = own_game(&rig, "Wander");
+    let mut shelf = rig.shelf();
+    add(&mut shelf, &mine);
+    std::fs::rename(&mine, rig.root.join("mine/Elsewhere")).unwrap();
+    shelf.refresh();
+    assert_eq!(shelf.games.len(), 1);
+    assert!(shelf.handle(LauncherUiEvent::Launch(0)).is_none());
+    assert!(shelf.screen.has_message());
+    assert!(shelf.take_chosen().is_none());
+}
+
+#[test]
+fn a_folder_that_takes_no_save_warns_before_it_plays() {
+    let rig = Rig::new("readonly", &[]);
+    let mine = own_game(&rig, "Sealed");
+    // A file where the saves folder would be: nothing can be written into it.
+    std::fs::remove_dir_all(mine.join("Save")).unwrap();
+    std::fs::write(mine.join("Save"), b"not a folder").unwrap();
+    let mut shelf = rig.shelf();
+    add(&mut shelf, &mine);
+    assert!(shelf.handle(LauncherUiEvent::Launch(0)).is_none(), "warned");
+    assert!(shelf.screen.has_message());
     assert!(
-        rig.root
-            .join("Games/Gamma/Data/BasicData/Game.dat")
-            .is_file()
+        shelf.handle(LauncherUiEvent::Launch(0)).is_some(),
+        "asked again, it plays"
     );
+}
+
+#[test]
+fn playing_a_game_keeps_when_it_was_played_and_a_closed_game_leaves_the_shelf() {
+    let rig = Rig::new("played", &[]);
+    let mine = own_game(&rig, "Again");
+    let mut shelf = rig.shelf();
+    add(&mut shelf, &mine);
+    assert!(shelf.games[0].last_played.is_none());
+    assert!(shelf.handle(LauncherUiEvent::Launch(0)).is_some());
+    shelf.game_closed(true);
+    assert!(shelf.games[0].last_played.is_some());
+    assert!(!shelf.screen.has_message());
+    shelf.game_closed(false);
+    assert!(shelf.screen.has_message());
 }
 
 #[test]
