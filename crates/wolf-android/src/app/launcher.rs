@@ -513,18 +513,20 @@ impl MobileApp {
             return;
         };
         // A game given a name of its own keeps the star of the one it shared.
-        let splits = self
-            .library
-            .as_mut()
-            .map(|library| library.take_split_games())
-            .unwrap_or_default();
-        for (shared, own) in splits {
-            let held = &store.settings().favorites;
-            if held.contains(&shared)
-                && !held.contains(&own)
-                && let Err(message) = store.toggle_favorite(&own)
-            {
-                log::warn!("{message}");
+        if let Some(library) = &mut self.library {
+            let mut carried = library.split_games();
+            carried.retain(|(shared, own)| {
+                let held = &store.settings().favorites;
+                if !held.contains(shared) || held.contains(own) {
+                    return true;
+                }
+                store
+                    .toggle_favorite(own)
+                    .inspect_err(|message| log::warn!("{message}"))
+                    .is_ok()
+            });
+            if !carried.is_empty() {
+                library.split_games_carried(&carried);
             }
         }
         let favorites = store.settings().favorites.clone();

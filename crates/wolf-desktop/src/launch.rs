@@ -118,7 +118,18 @@ impl Fallback {
     }
 
     fn is_another_games(&self) -> bool {
-        std::fs::read_to_string(&self.owner).is_ok_and(|owner| owner != self.name)
+        std::fs::read_to_string(&self.owner)
+            .is_ok_and(|owner| !owner.is_empty() && owner != self.name)
+    }
+
+    /// Writes this game down as the owner, flushed and in one step.
+    fn claim(&self) -> std::io::Result<()> {
+        use std::io::Write;
+        let temporary = self.owner.with_extension("owner-new");
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(self.name.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, &self.owner)
     }
 }
 
@@ -147,13 +158,20 @@ pub fn fallback_save_dir(zip: &Path, slug: &str, data_home: Option<&Path>) -> Op
         std::fs::create_dir_all(&fallback.own).ok()?;
         return Some(fallback.own);
     }
-    let unclaimed = !fallback.owner.exists();
-    let held = std::fs::read_dir(&fallback.shared).is_ok_and(|mut files| files.next().is_some());
-    if unclaimed && held && !fallback.before.is_dir() {
-        copy_whole(&fallback.shared, &fallback.before).ok()?;
-    }
     std::fs::create_dir_all(&fallback.shared).ok()?;
-    std::fs::write(&fallback.owner, &fallback.name).ok()?;
+    let unclaimed = std::fs::read_to_string(&fallback.owner).map_or(true, |owner| owner.is_empty());
+    if unclaimed {
+        let held =
+            std::fs::read_dir(&fallback.shared).is_ok_and(|mut files| files.next().is_some());
+        // Without the copy for others the folder is not claimed yet: it is tried again, and the
+        // game plays on its saves meanwhile.
+        let kept = !held
+            || fallback.before.is_dir()
+            || copy_whole(&fallback.shared, &fallback.before).is_ok();
+        if kept && let Err(error) = fallback.claim() {
+            log::warn!("{} could not be written: {error}", fallback.owner.display());
+        }
+    }
     Some(fallback.shared)
 }
 

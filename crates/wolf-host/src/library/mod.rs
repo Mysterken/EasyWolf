@@ -336,10 +336,14 @@ pub trait GameLibrary {
     }
 
     /// The games that shared one name and were since given their own, as `(shared, own)`: what
-    /// the app keeps by name (the favorite mark) is carried over. Each is told once.
-    fn take_split_games(&mut self) -> Vec<(String, String)> {
+    /// the app keeps by name (the favorite mark) is carried over, then told to
+    /// [`GameLibrary::split_games_carried`].
+    fn split_games(&self) -> Vec<(String, String)> {
         Vec::new()
     }
+
+    /// The marks of `carried` are stored: they are not listed again.
+    fn split_games_carried(&mut self, _carried: &[(String, String)]) {}
 
     /// The saves `game` came with that the player is to be asked about: only when nothing is
     /// kept for it yet and the player has not declined before.
@@ -757,8 +761,6 @@ impl DiskLibrary {
         Ok(path)
     }
 
-    /// True if `game` sits directly in one of the folders the app keeps its games in, which is
-    /// what makes it the app's to delete.
     /// What [`GameLibrary::scan`] lists.
     fn listed(&self) -> Vec<GameDescriptor> {
         let names = crate::ArchiveNames::of(&self.registry);
@@ -835,8 +837,15 @@ impl DiskLibrary {
         }
     }
 
-    /// Whether a game other than `game` is kept under its identity (a `.zip` and its folder).
+    /// Whether others than `game` keep files under its identity: a `.zip` and its folder, or
+    /// games that shared one name.
     fn shares_identity(&self, game: &GameDescriptor) -> bool {
+        if self
+            .identities()
+            .is_some_and(|identities| identities.is_shared(&game.slug))
+        {
+            return true;
+        }
         self.listed()
             .iter()
             .any(|other| other.slug == game.slug && other.source_path != game.source_path)
@@ -848,6 +857,8 @@ impl DiskLibrary {
         }
     }
 
+    /// True if `game` sits directly in one of the folders the app keeps its games in, which is
+    /// what makes it the app's to delete.
     fn holds(&self, game: &GameDescriptor) -> bool {
         self.holds_path(&game.source_path)
     }
@@ -941,10 +952,16 @@ impl GameLibrary for DiskLibrary {
         find_own_saves(game, crate::ArchiveNames::of(&self.registry))
     }
 
-    fn take_split_games(&mut self) -> Vec<(String, String)> {
+    fn split_games(&self) -> Vec<(String, String)> {
         self.identities()
-            .map(|identities| identities.take_splits())
+            .map(|identities| identities.splits())
             .unwrap_or_default()
+    }
+
+    fn split_games_carried(&mut self, carried: &[(String, String)]) {
+        if let Some(identities) = self.identities() {
+            identities.splits_carried(carried);
+        }
     }
 
     fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {

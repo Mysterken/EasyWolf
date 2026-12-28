@@ -463,18 +463,7 @@ impl Shelf {
     pub fn refresh(&mut self) {
         self.games = self.library.scan();
         let mut kept = self.store.load();
-        // A game given a name of its own keeps the star of the one it shared.
-        let splits = self.library.take_split_games();
-        let mut starred = false;
-        for (shared, own) in splits {
-            starred |= kept.is_favorite(&shared) && kept.set_favorite(&own, true);
-        }
-        if starred {
-            match kept.save(self.store.path()) {
-                Ok(()) => self.session.adopt(kept.clone()),
-                Err(error) => log::warn!("The favorites could not be kept: {error}"),
-            }
-        }
+        self.carry_split_favorites(&mut kept);
         for game in &mut self.games {
             game.is_favorite = kept.is_favorite(&game.slug);
         }

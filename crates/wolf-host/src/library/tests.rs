@@ -1499,7 +1499,10 @@ fn two_games_never_share_what_is_kept_by_game() {
         assert_eq!(std::fs::read(settings).unwrap(), b"volume=3");
         assert!(library.saves().unwrap().has_save_files(slug));
     }
-    assert_eq!(library.take_split_games().len(), 2);
+    let splits = library.split_games();
+    assert_eq!(splits.len(), 2);
+    library.split_games_carried(&splits);
+    assert_eq!(library.split_games(), []);
     assert_eq!(namesake_slugs(&mut library), [star, moon]);
 }
 

@@ -233,6 +233,26 @@ impl Shelf {
         }
     }
 
+    /// A game given a name of its own keeps the star of the one it shared. The library is told
+    /// once the stars are stored.
+    pub(super) fn carry_split_favorites(&mut self, kept: &mut PlayerSettings) {
+        let splits = self.library.split_games();
+        let mut starred = false;
+        for (shared, own) in &splits {
+            starred |= kept.is_favorite(shared) && kept.set_favorite(own, true);
+        }
+        if starred {
+            if let Err(error) = kept.save(self.store.path()) {
+                log::warn!("The favorites could not be kept: {error}");
+                return;
+            }
+            self.session.adopt(kept.clone());
+        }
+        if !splits.is_empty() {
+            self.library.split_games_carried(&splits);
+        }
+    }
+
     /// Stars or unstars game `at`, among the settings of the player.
     pub(super) fn toggle_favorite(&mut self, at: usize) {
         let Some(slug) = self.games.get(at).map(|game| game.slug.clone()) else {

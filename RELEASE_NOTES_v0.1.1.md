@@ -64,6 +64,8 @@ changes on every system.
 - If you already have such games, each starts from a copy of what they shared,
   and the shared files are left as they are. A game that was alone under its
   name is not touched.
+- If a copy cannot be made, for example on a full phone, that game goes on using
+  the shared files as before. EasyWolf tries again each time it lists your games.
 - Going back to 0.1.0 shows the shared files as they were when you updated.
   What you saved since is not shown there, and comes back when you update again.
 

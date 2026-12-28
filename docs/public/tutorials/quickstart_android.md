@@ -130,7 +130,7 @@ EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Androi
 
 - **A game that came with saves** asks the first time you play it: "This game came with 3 saves. Import them?" **Import** copies them into EasyWolf and then starts the game; the files in the game's folder are not changed. **Not now** starts the game without them and is not asked again; **Import Saves** still brings them in. This applies to a `Save` folder in a game you copied into `EasyWolf/Games/` or added with **Add Game**. It is not asked when EasyWolf already has saves for that game. A game added with 0.1.0 by **Add Game** did not keep its `Save` folder, so it has nothing to offer.
 
-- **Games with alike folder names** have their own saves and settings, including folders named only in Japanese. In 0.1.0 such games could share one set. After the update, each of them starts from a copy of the shared saves, settings, details and patches, so you may see another game's saves in the list. The shared files are not changed or deleted.
+- **Games with alike folder names** have their own saves and settings, including folders named only in Japanese. In 0.1.0 such games could share one set. After the update, each of them starts from a copy of the shared saves, settings, details and patches, so you may see another game's saves in the list. The shared files are not deleted. If a copy cannot be made, for example on a full phone, that game goes on using the shared files, and EasyWolf tries again each time it lists your games. Free some space and reopen the app.
 
 - **Removing a game from the library** keeps its saves. Add it again under the same folder or file name to find them.
 
