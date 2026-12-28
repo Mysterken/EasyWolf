@@ -52,8 +52,8 @@ fn developer_rig(tag: &str) -> Rig {
     rig
 }
 
-fn note(app: &DesktopApp) -> Option<&'static str> {
-    app.title_flash.map(|(note, _)| note)
+fn note(app: &DesktopApp) -> Option<&str> {
+    app.title_flash.as_ref().map(|(note, _)| note.as_ref())
 }
 
 #[test]
@@ -143,11 +143,28 @@ fn f10_saves_a_bug_bundle_and_puts_its_path_on_the_clipboard() {
 }
 
 #[test]
+fn shift_f9_says_in_the_title_why_it_did_not_start_a_test() {
+    let mut rig = developer_rig("test-start");
+    let app = &mut rig.app;
+    app.run_ticks(4, Instant::now());
+    app.shift_held = true;
+    let tick = app.host.tick_count;
+    assert!(app.debug_tool_input(KeyCode::F9, true, false));
+    let shown = note(app).unwrap().to_owned();
+    assert!(shown.starts_with("[TEST REFUSED: "), "{shown}");
+    assert_eq!(app.host.tick_count, tick);
+    assert!(
+        FILES.with(|files| files.borrow().is_empty()),
+        "nothing is written"
+    );
+}
+
+#[test]
 fn the_tools_are_locked_without_developer_mode() {
     let mut rig = rig("tools-locked");
     rig.app.debug_io = MEMORY;
     rig.app.shift_held = true;
-    for code in [KeyCode::F6, KeyCode::F7, KeyCode::F10] {
+    for code in [KeyCode::F6, KeyCode::F7, KeyCode::F9, KeyCode::F10] {
         assert!(!rig.app.debug_tool_input(code, true, false), "{code:?}");
     }
 }
@@ -226,7 +243,7 @@ fn a_title_note_goes_once_its_time_is_up() {
     app.flash_title("[STATE SAVED]");
     app.expire_title_flash();
     assert_eq!(note(app), Some("[STATE SAVED]"), "still in its time");
-    app.title_flash = Some(("[STATE SAVED]", Instant::now()));
+    app.title_flash = Some(("[STATE SAVED]".into(), Instant::now()));
     app.expire_title_flash();
     assert_eq!(note(app), None);
 }

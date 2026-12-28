@@ -181,6 +181,8 @@ Press these shortcuts in `wolf-desktop` to inspect live engine state or capture 
 
 - **`F10` *(Developer Mode)* (or the HUD's Bundle chip):** Save a one-click `.ewbug.zip` bug bundle (current state, 3–6 s pre-state, inputs in between, screenshot, report, and the save the game was loaded from with every input since) beside the log files and copy its path to your clipboard. **A bundle holds a copy of your save**, so check before you share one. For a bug that can be replayed: save shortly before it, load that save, make the bug happen and press `F10`, all within about a minute. Developers replay it with `cargo run -p wolf-tools --bin replay_state -- <game_dir> <bundle> --pre` (or `--from-start`), or open it in `wolf-desktop --load-state <bundle> --paused <game>`.
 
+- **`Shift+F9` *(Developer Mode)*, start a test here:** For a game that saves only at fixed places. Walk to just before the bug, press `Shift+F9` (the title says `[TEST STARTED]`, or why not), make the bug happen, press `F10`. The key writes a save in memory, never into your `Save` folder, and loads it.
+
 - **Copy / Report chips:** **Copy** puts the open tab on the clipboard as plain text. **Report** copies a sanitized summary (version, platform, compatibility profile, call stack, all tabs, recent faults, last 200 VM commands, and recent logs, with your home directory stripped). Where no clipboard is available, the text saves beside the logs (`easywolf-hud.txt` / `easywolf-hud-report.txt`), downloads in the browser, or opens the share sheet on Android.
 
 - **Verbose terminal logs:**

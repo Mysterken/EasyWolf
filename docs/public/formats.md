@@ -119,11 +119,16 @@ Since 0.1.1 it also holds a long recording, so that a bug can be replayed from a
 
 A recording is kept for at most 36 000 ticks (10 minutes at 60 a second) or 8 MiB of input per
 start. Past the limit the save and the first state stay and the input is left out. In
-`manifest.json`, `start` says `kind` (`save`, `new_game` or `unknown`), `save` (the file name),
+`manifest.json`, `start` says `kind` (`save`, `new_game`, `test_start` or `unknown`), `save` (the file name),
 `tick`, `ticks` and `complete`; `previous_start` has the same fields or is `null`. A start is
 `unknown` when Developer Mode was turned on after it, or a savestate was restored since; no
 `start*` entry is written then. The `schema_version` stays 1: the entries are additions, and a
 bundle without them opens as before.
+
+A `test_start` was made by the developer key <kbd>Shift</kbd>+<kbd>F9</kbd>: a save of the game,
+written in memory only and loaded at once. Its `save` is the slot to use when the file is put
+beside the game (`SaveData01.sav`), and `system` names the `System.sav` that goes with it (or is
+`null`). `previous_start` is `null` for it, as no input leads to that save.
 
 `wolf_host::extract_state_from_bundle` opens either a bundle
 or a `.ewstate` file; `wolf-desktop --load-state` and the `replay_state` binary (`cargo run -p wolf-tools --bin replay_state`) take both. See

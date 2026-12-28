@@ -121,6 +121,9 @@ system.
   that save. **It holds a copy of your save**: check before you share one.
 - For a bug to be replayable: save shortly before it, load that save, make the
   bug happen and press `F10`, all within about a minute.
+- Where a game only saves at fixed places, `Shift+F9` (Developer Mode) starts a
+  test from where you stand: it saves in memory, loads at once, and the next
+  bundle replays from there. Your `Save` folder is not touched.
 
 ## Docker packager
 

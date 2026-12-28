@@ -888,4 +888,37 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("no start"), "{error}");
     }
+
+    #[test]
+    fn a_test_start_replays_from_its_save() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        let mut game = load_host(&data).unwrap();
+        game.set_developer_recording_enabled(true);
+        play(&mut game, 0..60);
+        // Stand still until a save can carry the moment.
+        for t in 60..400 {
+            if game.test_start_refusal().is_none() {
+                break;
+            }
+            game.input = InputSnapshot::default();
+            game.step();
+            assert!(t < 399, "{:?}", game.test_start_refusal());
+        }
+        game.start_test_here().unwrap();
+        play(&mut game, 400..700);
+        let bundle = game.build_bug_bundle_at("report", &[], "test", 0).unwrap();
+        let extract = extract_state_from_bundle(&bundle, false).unwrap();
+        let mut replay = load_host(&data).unwrap();
+        restore_and_replay_start(
+            &mut replay,
+            &bundle,
+            &extract,
+            &Options::default(),
+            FromStart::Latest,
+            None,
+        )
+        .unwrap();
+        assert_same_game(&mut replay, &mut game);
+    }
 }

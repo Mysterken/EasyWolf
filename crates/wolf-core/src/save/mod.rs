@@ -78,6 +78,7 @@ pub use self::native_state::*;
 mod ewsave;
 use self::ewsave::*;
 mod memory;
+mod scratch;
 pub use self::memory::*;
 
 /// System variable 24, "\[RO] Save Data Read Check (1:Success)".

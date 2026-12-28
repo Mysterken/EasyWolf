@@ -103,6 +103,7 @@ mod save_manager;
 mod savestate;
 mod scene_characters;
 mod sprites;
+mod test_start;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -116,6 +117,7 @@ pub use bug_bundle::*;
 pub use input_ring::{INPUT_RING_CAPACITY, InputRing};
 pub use prepared::EnginePrep;
 pub use savestate::{COMPRESSED_STATE_MAGIC, StateRestoreError, StateRestoreReport};
+pub use test_start::TestStart;
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;

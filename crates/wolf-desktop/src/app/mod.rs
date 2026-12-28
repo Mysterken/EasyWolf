@@ -1,6 +1,7 @@
 //! winit application: window, fixed 60 Hz tick loop, and presentation through
 //! wgpu or, as a fallback, softbuffer.
 
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -478,7 +479,7 @@ pub struct DesktopApp {
     /// developer keys work without Developer Mode.
     launch_debug: bool,
     /// The note the window title shows after the game's title ("[STATE SAVED]"), and until when.
-    title_flash: Option<(&'static str, Instant)>,
+    title_flash: Option<(Cow<'static, str>, Instant)>,
     /// Where the savestates and bug bundles are written and read.
     debug_io: debug_tools::DebugIo,
     /// The left button went down on the modal and has not come up: moves drag its sliders.
@@ -901,7 +902,7 @@ impl DesktopApp {
         if self.debug_paused {
             wanted.push_str(" [PAUSED]");
         }
-        if let Some((note, _)) = self.title_flash {
+        if let Some((note, _)) = &self.title_flash {
             wanted.push(' ');
             wanted.push_str(note);
         }

@@ -253,7 +253,7 @@ fn save_file_base_name(path: &str) -> &str {
 /// `folder`. A file name that would leave its folder is left out.
 fn start_entries(segment: &Segment, saves_folder: &str, folder: &str) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
-    if let Origin::Save(files) = &segment.origin {
+    if let Some(files) = segment.origin.files() {
         for (name, bytes) in files {
             if let Some(name) = crate::sideload::normalize_path(&name.replace('\\', "/")) {
                 out.push((format!("{saves_folder}{name}"), bytes.clone()));
@@ -281,13 +281,26 @@ fn start_entries(segment: &Segment, saves_folder: &str, folder: &str) -> Vec<(St
 fn start_json(segment: &Segment) -> String {
     let kind = match segment.origin {
         Origin::Save(_) => "save",
+        Origin::Test(_) => "test_start",
         Origin::NewGame { .. } => "new_game",
+    };
+    // The key's save is in no slot of the player's: the file the game reads with it, too.
+    let system = match &segment.origin {
+        Origin::Test(files) => {
+            let name = files
+                .iter()
+                .map(|(name, _)| save_file_base_name(name))
+                .find(|name| name.eq_ignore_ascii_case("System.sav"))
+                .map_or_else(|| "null".to_owned(), json_string);
+            format!(", \"system\": {name}")
+        }
+        _ => String::new(),
     };
     let save = segment
         .save_name()
         .map_or_else(|| "null".to_owned(), json_string);
     format!(
-        "{{\"kind\": \"{kind}\", \"save\": {save}, \"tick\": {}, \"ticks\": {}, \"complete\": {}}}",
+        "{{\"kind\": \"{kind}\", \"save\": {save}, \"tick\": {}, \"ticks\": {}, \"complete\": {}{system}}}",
         segment.tick, segment.ticks, segment.complete
     )
 }
@@ -376,6 +389,13 @@ impl EngineHost {
         let files = self.events.world.load_copy.files.take();
         if let (Some(recording), Some(files)) = (&mut self.developer_recording, files) {
             recording.start.begin_next_tick(Origin::Save(files));
+        }
+    }
+
+    /// The load just seen was the developer's "Start a test here".
+    pub(super) fn mark_test_start(&mut self) {
+        if let Some(recording) = &mut self.developer_recording {
+            recording.start.mark_pending_test();
         }
     }
 

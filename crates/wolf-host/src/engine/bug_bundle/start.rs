@@ -110,8 +110,20 @@ fn text_key_fields(key: &EntryKey) -> (&'static str, Option<&str>) {
 pub(super) enum Origin {
     /// A load: the files it read, as they were then.
     Save(Vec<(String, Vec<u8>)>),
+    /// The developer's "Start a test here": the files of the save it made in memory.
+    Test(Vec<(String, Vec<u8>)>),
     /// A new game: the boot, or a return to the title.
     NewGame { from_title: bool },
+}
+
+impl Origin {
+    /// The save files the start was loaded from.
+    pub(super) fn files(&self) -> Option<&[(String, Vec<u8>)]> {
+        match self {
+            Self::Save(files) | Self::Test(files) => Some(files),
+            Self::NewGame { .. } => None,
+        }
+    }
 }
 
 /// One start and what was done since.
@@ -148,10 +160,8 @@ impl Segment {
 
     /// The name of the save file the segment was loaded from.
     pub(super) fn save_name(&self) -> Option<&str> {
-        match &self.origin {
-            Origin::Save(files) => files.first().map(|(name, _)| save_file_base_name(name)),
-            Origin::NewGame { .. } => None,
-        }
+        let (name, _) = self.origin.files()?.first()?;
+        Some(save_file_base_name(name))
     }
 
     /// Drops the long input: the save and the first state stay.
@@ -273,6 +283,13 @@ impl StartRecording {
         self.pending = Some(origin);
     }
 
+    /// The pending load is the developer's own.
+    pub(super) fn mark_pending_test(&mut self) {
+        if let Some(Origin::Save(files)) = &mut self.pending {
+            self.pending = Some(Origin::Test(std::mem::take(files)));
+        }
+    }
+
     /// A start is waiting for its first state.
     pub(super) fn is_pending(&self) -> bool {
         self.pending.is_some()
@@ -291,6 +308,11 @@ impl StartRecording {
             return;
         };
         let next = Segment::new(origin, state, tick);
+        // No input led to the key's save, so the start before it replays nowhere: it goes.
+        if matches!(next.origin, Origin::Test(_)) {
+            self.current = None;
+            self.previous = None;
+        }
         if let Some(current) = self.current.take() {
             // A load on a title that a return brought up: the title was not a game of its own,
             // so its ticks go on the start before it.

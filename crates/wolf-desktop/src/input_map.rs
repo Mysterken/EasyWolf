@@ -95,6 +95,8 @@ pub enum DebugToolKey {
     QuickLoad,
     /// `F10`: saves a bug bundle (`.ewbug.zip`).
     BugBundle,
+    /// `Shift+F9`: saves in memory and loads at once, the start of the bundle's recording.
+    TestStart,
 }
 
 /// The developer savestate or bundle key `code` is with Shift held (`shift`) or not. `F6` and
@@ -103,6 +105,7 @@ pub fn debug_tool_key(code: KeyCode, shift: bool) -> Option<DebugToolKey> {
     match (code, shift) {
         (KeyCode::F6, true) => Some(DebugToolKey::QuickSave),
         (KeyCode::F7, true) => Some(DebugToolKey::QuickLoad),
+        (KeyCode::F9, true) => Some(DebugToolKey::TestStart),
         (KeyCode::F10, _) => Some(DebugToolKey::BugBundle),
         _ => None,
     }
@@ -312,6 +315,11 @@ mod tests {
             Some(DebugToolKey::BugBundle)
         );
         assert_eq!(debug_tool_key(KeyCode::F8, true), None);
+        assert_eq!(
+            debug_tool_key(KeyCode::F9, true),
+            Some(DebugToolKey::TestStart)
+        );
+        assert_eq!(debug_tool_key(KeyCode::F9, false), None, "F9 is a tab");
         assert_eq!(hud_key(KeyCode::F10), None, "F10 is no panel key");
         assert_eq!(system_key(KeyCode::F10), None, "F10 is no system key");
     }

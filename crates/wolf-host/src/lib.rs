@@ -166,8 +166,9 @@ pub use engine::{
     COMPRESSED_STATE_MAGIC, EngineHost, EnginePrep, INPUT_RING_CAPACITY, InputRing,
     MemoryPressureLevel, PRE_STATE_INTERVAL_TICKS, PendingTransfer, REPLAY_TICKS_PER_STEP,
     START_RECORDING_MAX_BYTES, START_RECORDING_MAX_TICKS, StartAction, StateRestoreError,
-    StateRestoreReport, TRACE_RING_CAPACITY, TapInteraction, TraceRingSink, TransferError,
-    WarningSink, extract_start_from_bundle, extract_state_from_bundle, is_bug_bundle,
+    StateRestoreReport, TRACE_RING_CAPACITY, TapInteraction, TestStart, TraceRingSink,
+    TransferError, WarningSink, extract_start_from_bundle, extract_state_from_bundle,
+    is_bug_bundle,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;
