@@ -11,7 +11,8 @@ const FAMILY: &str = "EasyWolf UI";
 fn main() {
     let config = CompilerConfiguration::new()
         .with_style("material".into())
-        .embed_resources(EmbedResourcesKind::EmbedForSoftwareRenderer);
+        .embed_resources(EmbedResourcesKind::EmbedForSoftwareRenderer)
+        .with_sdf_fonts(true);
     slint_build::compile_with_config("ui/main.slint", config).expect("slint compilation failed");
     println!("cargo:rerun-if-changed={FONT}");
     check_embedded_glyphs();
