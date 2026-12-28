@@ -229,21 +229,12 @@ mod entry {
         } else {
             0
         };
-        // The engine's own SoundFont is an asset of the APK; the player's choice is a copy in the
-        // app's files folder, named in the settings.
-        let soundfonts = SoundFontPlan::from_environment(
-            settings_file(internal.as_deref()),
-            soundfonts_dir(external.as_deref(), internal.as_deref()),
-            Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
+        let platform = android_platform(
+            &app,
+            picker.as_deref(),
+            external.as_deref(),
+            internal.as_deref(),
         );
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| {
-                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-            });
-        let utc_offset = picker
-            .as_deref()
-            .map_or(0, |picker| picker.utc_offset_seconds(now));
         let launcher = |location: Box<dyn LibraryLocation>, legacy| {
             log::info!(
                 "Game library: {:?} ({})",
@@ -261,11 +252,7 @@ mod entry {
                 }),
                 with_audio: true,
                 registry: registry.clone(),
-                platform: Rc::new(AndroidPlatform {
-                    utc_offset,
-                    ..AndroidPlatform::new(soundfonts.clone())
-                        .with_locale(app.config().language().as_deref())
-                }),
+                platform: platform.clone(),
                 patches: patches_dir(external.as_deref(), internal.as_deref())
                     .map(wolf_host::PatchStore::new),
             }))
@@ -314,6 +301,33 @@ mod entry {
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())
+    }
+
+    /// What the games started here take from the device: the `SoundFont` to play, the time zone
+    /// and the language.
+    fn android_platform(
+        app: &AndroidApp,
+        picker: Option<&JniPicker>,
+        external: Option<&Path>,
+        internal: Option<&Path>,
+    ) -> Rc<AndroidPlatform> {
+        // The engine's own SoundFont is an asset of the APK; the player's choice is a copy in the
+        // app's files folder, named in the settings.
+        let soundfonts = SoundFontPlan::from_environment(
+            settings_file(internal),
+            soundfonts_dir(external, internal),
+            Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let utc_offset = picker.map_or(0, |picker| picker.utc_offset_seconds(now));
+        Rc::new(AndroidPlatform {
+            utc_offset,
+            ..AndroidPlatform::new(soundfonts).with_locale(app.config().language().as_deref())
+        })
     }
 
     /// Makes the folder an added game is copied to, so that it can be found from a file
