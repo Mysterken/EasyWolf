@@ -35,6 +35,8 @@ component PatchRow inherits Rectangle {
                 wrap: word-wrap;
             }
             if root.patch.name.has-art: LabelView {
+                height: self.full-height;
+                whole: true;
                 label: root.patch.name;
                 font-size: 14px;
                 weight: root.cards ? 600 : 400;

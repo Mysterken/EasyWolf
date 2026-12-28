@@ -6,7 +6,7 @@ import { Typeface, UserText } from "user_text.slint";
 import { ArrowRightIcon, CrossIcon, GaugeIcon, GridIcon, InfoCircleIcon, ListIcon, PlayTriangleIcon, ResetArrowIcon, SearchIcon } from "icons.slint";
 import { Env, Label, Motion, Pal, SliderTrack, Spot } from "palette.slint";
 
-// Text or the host's image of it, clipped at the right (and, for a title, at the second line).
+// Text or the host's image of it, ending in "…" at the right (for a title, at the second line).
 export component LabelView inherits Rectangle {
     in property <Label> label;
     in property <length> font-size: 14px;
@@ -15,11 +15,18 @@ export component LabelView inherits Rectangle {
     in property <bool> centered: false;
     // Room for two lines: the text wraps and elides at the second.
     in property <bool> two-lines: false;
+    // As many lines as the whole text takes: for a question, which ends in its question mark.
+    in property <bool> whole: false;
+    // The height of the text or its image at this width: what a label with `whole` needs.
+    out property <length> full-height: root.label.has-art ? art.height : txt.preferred-height;
+    property <int> lines: root.whole ? 8 : root.two-lines ? 2 : 1;
+    property <image> fitted: root.label.has-art && root.width > 0px ? Typeface.art-for(root.label.text, Math.floor(root.width / 1px * Env.px-scale), root.label.art.height, root.fg, root.lines, root.centered) : root.label.art;
     // The width the text or its image would take on one line: for whoever sets something right after it.
-    out property <length> natural-width: root.label.has-art ? art.width : txt.preferred-width;
+    out property <length> natural-width: root.label.has-art ? root.label.art.width * 1px / Env.px-scale : txt.preferred-width;
     clip: true;
     min-height: root.font-size * 1.35;
-    preferred-height: root.font-size * (root.two-lines ? 2.7 : 1.35);
+    // A picture is as tall as the lines it took.
+    preferred-height: root.label.has-art && (root.two-lines || root.whole) ? art.height : root.font-size * (root.two-lines ? 2.7 : 1.35);
     txt := UserText {
         visible: !root.label.has-art;
         width: parent.width;
@@ -29,17 +36,18 @@ export component LabelView inherits Rectangle {
         font-size: root.font-size;
         font-weight: root.weight;
         overflow: elide;
-        wrap: root.two-lines ? word-wrap : no-wrap;
-        vertical-alignment: root.two-lines ? top : center;
+        wrap: root.two-lines || root.whole ? word-wrap : no-wrap;
+        vertical-alignment: root.two-lines || root.whole ? top : center;
         horizontal-alignment: root.centered ? center : left;
     }
     art := Image {
         visible: root.label.has-art;
-        source: root.label.art;
+        // A host that fits no images leaves the one it drew.
+        source: root.fitted.width > 0 ? root.fitted : root.label.art;
         width: self.source.width * 1px / Env.px-scale;
         height: self.source.height * 1px / Env.px-scale;
         x: root.centered ? (parent.width - self.width) / 2 : 0px;
-        y: root.two-lines ? 0px : (parent.height - self.height) / 2;
+        y: root.two-lines || root.whole ? 0px : (parent.height - self.height) / 2;
     }
 }
 

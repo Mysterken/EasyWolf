@@ -5,6 +5,11 @@
 export global Typeface {
     // The family for this text: empty for the menu face.
     pure callback family-for(string) -> string;
+    // A text the embedded glyphs cannot draw, as an image fitted to a label: the text, the
+    // label's width in window pixels, the height of the image the host drew of it on one line
+    // (which says its size), the colour, the most lines, and whether
+    // they are centred. Empty from a host that draws no such images.
+    pure callback art-for(string, int, int, color, int, bool) -> image;
 }
 
 export component UserText inherits Text {

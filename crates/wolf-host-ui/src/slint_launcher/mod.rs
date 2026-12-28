@@ -38,6 +38,7 @@ use wolf_host::settings::ThemeMode;
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
+mod art;
 #[cfg(not(target_arch = "wasm32"))]
 mod copies;
 mod desktop;
@@ -613,43 +614,13 @@ pub(crate) fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
     cells.min(16)
 }
 
+pub(crate) use art::text_art;
+
 /// Whether [`text_art`] has a glyph for every letter of `text`: the face's, else the built-in
 /// font's (ASCII and Japanese). A text with another letter is left to Slint and the system's fonts.
 pub(crate) fn art_draws(text: &str, font: Option<&wolf_render::FontFace>) -> bool {
     text.chars()
         .all(|c| font.is_some_and(|face| face.has_glyph(c)) || wolf_render::font::has_glyph(c))
-}
-
-/// The most pixels wide a rasterized text is.
-const MAX_ART_WIDTH: u32 = 4096;
-
-/// `text` rasterized on one line in `color`, as a Slint image.
-pub(crate) fn text_art(
-    text: &str,
-    font: Option<&wolf_render::FontFace>,
-    cells: u32,
-    color: Color,
-) -> Image {
-    let probe = OverlayCanvas::from_slice(0, 0, &mut []).with_font(font);
-    let width = probe.text_width(text, cells).clamp(1, MAX_ART_WIDTH);
-    let height = 12 * cells;
-    let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
-    {
-        let mut canvas = OverlayCanvas::from_slice(width, height, &mut pixels).with_font(font);
-        // The cell is 8 x `cells`, centered in the taller row that also holds a descender.
-        let top = i32::try_from(height.saturating_sub(8 * cells) / 2).unwrap_or(0);
-        canvas.draw_text(text, 0, top, cells, color);
-    }
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&pixels) {
-        *target = Rgba8Pixel {
-            r: pixel.r,
-            g: pixel.g,
-            b: pixel.b,
-            a: pixel.a,
-        };
-    }
-    Image::from_rgba8(buffer)
 }
 
 /// A game's icon as a Slint image, `None` for bytes that are no image.
@@ -724,6 +695,8 @@ pub struct SlintLauncher {
     /// no message and for an error, which stays until it is dismissed.
     notice_expires_at: Option<Duration>,
     font: Option<Arc<wolf_render::FontFace>>,
+    /// The same face, for the labels that are fitted when the component asks.
+    art_font: Rc<RefCell<Option<Arc<wolf_render::FontFace>>>>,
     /// Laid out for a computer ([`Self::set_desktop`]).
     desktop: bool,
     /// What the view showed when the cards were last built.
@@ -798,6 +771,7 @@ impl SlintLauncher {
             message_is_notice: false,
             notice_expires_at: None,
             font: None,
+            art_font: Rc::default(),
             desktop: false,
             shown_view: desktop::View::default(),
             pixel_scale: None,
@@ -819,6 +793,10 @@ impl SlintLauncher {
     /// Wires the component's callbacks to the event queue.
     fn connect(&self) {
         let ui = &self.ui;
+        art::connect(
+            &ui.global::<wolf_ui::Typeface<'_>>(),
+            Rc::clone(&self.art_font),
+        );
         // A press on the sheet comes back to the sheet, which knows what it does.
         ui.global::<crate::slint_ui::SheetKeys<'_>>().on_activate({
             let weak = ui.as_weak();
@@ -963,6 +941,7 @@ impl SlintLauncher {
     /// Draws text in `font`, a face of the device, when it must be rasterized here; `None` is the
     /// built-in 8x8 font.
     pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
+        self.art_font.replace(font.clone());
         self.font = font;
         self.rebuild_texts();
     }

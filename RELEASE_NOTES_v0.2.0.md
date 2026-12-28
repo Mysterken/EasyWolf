@@ -66,6 +66,8 @@ system.
 - Text in the launcher and the settings was drawn smaller than designed on
   phones and on screens scaled above about 150 %, and stopped growing there. It
   is now drawn at its intended size.
+- A long title in Japanese is no longer cut off at the sides. It takes a second
+  line where there is one and ends with "…".
 
 ## A new game sheet
 

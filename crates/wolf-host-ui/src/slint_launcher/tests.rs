@@ -3,6 +3,7 @@ use pretty_assertions::assert_eq;
 
 mod sheet;
 mod text_size;
+mod titles;
 
 /// The folded and the unfolded screen of the Honor Magic V2, and a landscape window.
 const SIZES: [(u32, u32); 3] = [(1060, 2376), (2156, 2344), (960, 540)];

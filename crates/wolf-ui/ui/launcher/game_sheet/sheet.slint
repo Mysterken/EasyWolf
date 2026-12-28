@@ -5,7 +5,7 @@
 // a wide and high window, tabs in one column in a narrow one, and the game beside the tabs in a low
 // one (a phone held sideways).
 import { Thumb } from "../game_card.slint";
-import { Env, GameItem, Pal, PatchItem, SaveRow } from "../../palette.slint";
+import { GameItem, Pal, PatchItem, SaveRow } from "../../palette.slint";
 import { LabelView, ZipBadge } from "../../widgets.slint";
 import { UserText } from "../../user_text.slint";
 import { SheetControl, SheetKeys } from "keys.slint";
@@ -43,7 +43,7 @@ component Header inherits HorizontalLayout {
             label: root.game.title;
             font-size: 17px;
             weight: 600;
-            two-lines: !root.game.title.has-art && measure.preferred-width > root.room;
+            two-lines: root.game.title.has-art || measure.preferred-width > root.room;
         }
         if root.one-line: UserText {
             text: root.game.engine-label + "  \u{2022}  " + root.game.last-played;
