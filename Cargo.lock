@@ -7151,6 +7151,7 @@ dependencies = [
  "log",
  "memmap2",
  "miniz_oxide 0.9.1",
+ "png",
  "pretty_assertions",
  "rars",
  "rayon",

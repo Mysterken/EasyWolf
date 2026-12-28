@@ -255,6 +255,11 @@ impl StateBuilder {
         self.out.section(tag, fill);
     }
 
+    /// The maps whose commands the sections written so far read, by number.
+    pub fn maps(&self) -> Vec<u32> {
+        self.out.maps().collect()
+    }
+
     /// The finished state.
     pub fn finish(self) -> Vec<u8> {
         self.out.into_bytes()

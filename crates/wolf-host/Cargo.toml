@@ -44,6 +44,8 @@ wolf-video = { path = "../wolf-video" }
 # read in `sideload`); pure Rust. Entry names written without the UTF-8 flag by
 # Japanese archivers are Shift-JIS.
 miniz_oxide = "0.9.1"
+# The pictures of saved moments.
+png = "0.18.1"
 encoding_rs = "0.8"
 # `.7z` and `.rar` archives (games and patches) are read in pure Rust, no C bindings:
 # sevenz-rust2 without its default AES/PPMd codecs. RAR uses `rars` (reader only, no write,

@@ -283,6 +283,7 @@ fn start_json(segment: &Segment) -> String {
         Origin::Save(_) => "save",
         Origin::Test(_) => "test_start",
         Origin::NewGame { .. } => "new_game",
+        Origin::Moment(_) => "moment",
     };
     // The key's save is in no slot of the player's: the file the game reads with it, too.
     let system = match &segment.origin {
@@ -406,6 +407,14 @@ impl EngineHost {
             recording
                 .start
                 .begin_next_tick(Origin::NewGame { from_title: true });
+        }
+    }
+
+    /// The player went back to a saved moment: the game starts again from it with the next tick.
+    pub(super) fn record_moment_start(&mut self) {
+        let files = self.events.world.saves.system_files();
+        if let Some(recording) = &mut self.developer_recording {
+            recording.start.begin_next_tick(Origin::Moment(files));
         }
     }
 

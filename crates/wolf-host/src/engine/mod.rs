@@ -96,6 +96,7 @@ mod input_ring;
 mod inspect;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
+mod moments;
 mod options;
 pub use options::DebugOptions;
 mod prepared;
@@ -118,6 +119,7 @@ mod videos;
 
 pub use bug_bundle::*;
 pub use input_ring::{INPUT_RING_CAPACITY, InputRing};
+pub use moments::{CapturedMoment, GoBackError, MomentBlocker};
 pub use prepared::EnginePrep;
 pub use savestate::{COMPRESSED_STATE_MAGIC, StateRestoreError, StateRestoreReport};
 pub use test_start::TestStart;
@@ -804,6 +806,8 @@ pub struct EngineHost {
     /// protected data that is not a font. [`Self::should_exit`] is set with it,
     /// and the shell tells the player the refusal.
     halted_by: Option<Refusal>,
+    /// The hash of the files read at the start, once a moment needed it.
+    game_hash: std::cell::OnceCell<u64>,
     /// The guard on the game's files, to learn whether a read met protected data.
     protection_guard: Option<Arc<ProtectionGuard>>,
     /// The read-ahead cache below the guard: the files a map refers to are read on worker threads
@@ -1225,6 +1229,7 @@ impl EngineHost {
             text_entry: None,
             should_exit: false,
             halted_by: None,
+            game_hash: std::cell::OnceCell::new(),
             title_returns: 0,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
@@ -1456,47 +1461,6 @@ impl EngineHost {
             self.should_exit = true;
         }
         self.halted_by.is_some()
-    }
-
-    /// Keeps [`Self::boot_veil`]: on for the tick of a load on the first tick, then until the fade
-    /// has ended and the game has put up its own screen, at most [`BOOT_VEIL_MAX_TICKS`] ticks in.
-    ///
-    /// An autorun event still running on the first tick over an empty picture list (a title built
-    /// by the map's own autorun) also raises it, and lowers it as soon as the game shows a
-    /// picture, opens a message, choice or input box, transfers, or the autorun ends.
-    fn update_boot_veil(&mut self, boot_load: bool, transferred: bool) {
-        let ui_open = self.events.shown_message().is_some()
-            || self.events.interpreter.choices().is_some()
-            || self.text_entry.is_some();
-        if boot_load {
-            self.boot_veil = true;
-            self.boot_veil_autorun = false;
-            self.boot_veil_pictures = None;
-            return;
-        }
-        if self.tick_count == 1
-            && !transferred
-            && self.events.is_busy()
-            && self.events.world.pictures.is_empty()
-            && !ui_open
-        {
-            self.boot_veil = true;
-            self.boot_veil_autorun = true;
-            self.boot_veil_pictures = None;
-        }
-        if !self.boot_veil {
-            return;
-        }
-        let pictures = self.events.world.pictures.len();
-        let settled = *self.boot_veil_pictures.get_or_insert(pictures);
-        let ended = !self.events.world.screen_transition.is_running();
-        let autorun_done =
-            self.boot_veil_autorun && (ui_open || transferred || !self.events.is_busy());
-        if self.tick_count > BOOT_VEIL_MAX_TICKS || (ended && (pictures > settled || autorun_done))
-        {
-            self.boot_veil = false;
-            self.boot_veil_autorun = false;
-        }
     }
 
     /// Copies system variable 8 to the picture metrics, which measure text at that size.

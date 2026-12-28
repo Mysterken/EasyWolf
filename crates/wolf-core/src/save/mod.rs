@@ -400,6 +400,16 @@ impl Saves {
             .collect()
     }
 
+    /// `Save/System.sav` as it is now, which the game reads beside every save.
+    pub fn system_files(&self) -> Vec<(String, Vec<u8>)> {
+        self.files
+            .as_ref()
+            .and_then(|files| files.read(SYSTEM_SAVE_FILE))
+            .map(|bytes| (SYSTEM_SAVE_FILE.to_owned(), bytes))
+            .into_iter()
+            .collect()
+    }
+
     /// Number variable `var` of the save of `slot` and `path`. A negative
     /// slot, a missing file, and the self variables of map events
     /// (`1100000+`) and common events (`1600000+`) read as 0. System

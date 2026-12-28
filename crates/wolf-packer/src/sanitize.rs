@@ -109,7 +109,7 @@ pub fn is_save_file(name: &str) -> bool {
 /// Whether the file at `source`, with the relative path `path` (`/`-separated), is one of
 /// `EasyWolf`'s own or a secret, which never goes into a release: signing keys (any `.pem` that
 /// holds a private key), the key file, the player's settings, savestates, bug bundles, save
-/// backups, earlier copies of saves and half-written files.
+/// backups, earlier copies of saves, saved moments and half-written files.
 #[must_use]
 pub fn is_private_file(path: &str, source: &Path) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
@@ -117,11 +117,12 @@ pub fn is_private_file(path: &str, source: &Path) -> bool {
         part == "SavesBackup"
             || part == "Save.backup"
             || part.ends_with(".easywolf-history")
+            || part.ends_with(".easywolf-moments")
             || part.starts_with(".replaced-")
     };
     if path.split('/').any(backup)
         || OWN_NAMES.contains(&name.as_str())
-        || [".ewstate", ".ewbug.zip", ".ew-tmp"]
+        || [".ewstate", ".ewmoment", ".ewbug.zip", ".ew-tmp"]
             .iter()
             .any(|end| name.ends_with(end))
     {

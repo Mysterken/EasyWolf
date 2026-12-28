@@ -117,6 +117,7 @@ impl Persist for FrameSource {
                 page_index,
             } => {
                 w.u8(1);
+                w.note_map(map_id);
                 w.u32(map_id);
                 w.u32(event_id);
                 page_index.save(w);

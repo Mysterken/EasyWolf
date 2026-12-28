@@ -91,6 +91,7 @@ pub mod log_filter;
 pub mod mem_budget;
 #[cfg(feature = "mem-stats")]
 pub mod mem_stats;
+pub mod moments;
 #[cfg(feature = "native-audio")]
 pub mod native_audio;
 pub mod opt_out;

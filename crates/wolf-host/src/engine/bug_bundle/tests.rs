@@ -304,6 +304,28 @@ fn a_late_switch_on_and_a_restored_state_leave_the_start_unknown() {
 }
 
 #[test]
+fn going_back_to_a_moment_starts_the_recording_again_from_it() {
+    let files = crate::engine::moments::tests::Files::default();
+    let mut host = crate::engine::savestate::tests::busy_game();
+    host.set_developer_recording_enabled(true);
+    for _ in 0..5 {
+        host.step();
+    }
+    let taken = host.capture_moment(1).unwrap().encode();
+    let name = crate::moments::add(&files, 1, crate::moments::MomentKind::Player, &taken).unwrap();
+    for _ in 0..5 {
+        host.step();
+    }
+    host.go_back_to_moment(&files, &name, 2, false).unwrap();
+    host.step();
+    let text = manifest(&bundled(&host));
+    assert!(
+        text.contains("\"start\": {\"kind\": \"moment\", \"save\": null, \"tick\": 5"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_load_on_the_title_after_a_return_keeps_the_start_before_it() {
     let saves = MemorySaves::new();
     let mut host = saved_game(&saves);

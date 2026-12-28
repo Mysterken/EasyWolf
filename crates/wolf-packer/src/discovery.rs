@@ -798,6 +798,8 @@ mod tests {
             "Data/Save.backup/SaveData01.sav",
             "Save.easywolf-history/Save/SaveData01.sav/000000000000001.bak",
             "Data/Save.easywolf-history/Save/System.sav/000000000000001.bak",
+            "Save.easywolf-moments/000000000000001-m.ewmoment",
+            "Data/000000000000002-a.ewmoment",
             "easywolf-saves.txt",
             "easywolf-hud.txt",
             "signing-key/easywolf/creator-signing.pem",

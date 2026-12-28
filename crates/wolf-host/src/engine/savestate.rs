@@ -183,12 +183,17 @@ impl EngineHost {
 
     /// [`Self::capture_state_bytes`] before it is deflated (an `EWSTATE` state).
     pub fn capture_state_raw(&self) -> Vec<u8> {
+        self.build_state().finish()
+    }
+
+    /// The sections of [`Self::capture_state_raw`], not yet put together.
+    pub(super) fn build_state(&self) -> StateBuilder {
         let mut builder = StateBuilder::new(&self.state_meta());
         builder.core(&self.events, &self.player);
         builder.section(TAG_HOST, |w| self.save_host_state(w));
         builder.section(TAG_MIXER, |w| self.mixer.save(w));
         builder.section(TAG_VIDEOS, |w| self.videos.places().save(w));
-        builder.finish()
+        builder
     }
 
     /// What a state of the game as it is now says about itself.

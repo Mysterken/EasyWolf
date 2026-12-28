@@ -114,13 +114,15 @@ pub(super) enum Origin {
     Test(Vec<(String, Vec<u8>)>),
     /// A new game: the boot, or a return to the title.
     NewGame { from_title: bool },
+    /// The player went back to a saved moment, with these save files.
+    Moment(Vec<(String, Vec<u8>)>),
 }
 
 impl Origin {
     /// The save files the start was loaded from.
     pub(super) fn files(&self) -> Option<&[(String, Vec<u8>)]> {
         match self {
-            Self::Save(files) | Self::Test(files) => Some(files),
+            Self::Save(files) | Self::Test(files) | Self::Moment(files) => Some(files),
             Self::NewGame { .. } => None,
         }
     }
