@@ -114,7 +114,14 @@ EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Androi
 
 - **Exporting and importing saves:** Open any game's card in the EasyWolf library and use **Export ZIP** to save a backup of its `.sav` files, **Import Saves** to bring in `.sav` files from your PC or browser, or **Undo Last Import** to restore the automatic backup made before an import.
 
-- **Shared storage games:** Unpacked games placed directly inside `EasyWolf/Games/<GameName>/` read and write saves directly in `EasyWolf/Games/<GameName>/Save/`. Imported games keep their saves safely in app storage so removing a game card does not immediately wipe them.
+- **Where your saves are:** EasyWolf keeps every game's saves in its own private app storage, however you added the game: with **Add Game**, by copying it into `EasyWolf/Games/`, or as a packaged app. File managers and other apps cannot see that storage.
+
+- **A `Save` folder that came with a game is not read.** This includes one copied from your PC into `EasyWolf/Games/<GameName>/Save/`. Bring those saves in with **Import Saves**.
+
+- **Removing a game from the library** keeps its saves. Add it again under the same folder or file name to find them.
+
+> [!WARNING]
+> Uninstalling EasyWolf, or clearing its data in Android's settings, deletes every save and every earlier copy. Games you put in `EasyWolf/Games/` stay, but their saves do not. Use **Export ZIP** first. A packaged game has no **Saves Manager**, so its saves go with the app.
 
 ### Earlier Copies of Your Saves
 

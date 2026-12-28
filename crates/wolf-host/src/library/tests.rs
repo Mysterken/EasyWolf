@@ -273,6 +273,32 @@ fn a_picked_game_starts_with_its_own_title_and_save_folder() {
 }
 
 #[test]
+fn a_save_folder_inside_a_game_folder_is_not_what_the_game_reads() {
+    let temp = library();
+    let shipped = temp.0.join("Games/Fixture Game/Save");
+    std::fs::create_dir_all(&shipped).unwrap();
+    std::fs::write(shipped.join("SaveData01.sav"), b"from a computer").unwrap();
+    let mut library = DiskLibrary {
+        location: Box::new(AppFolders::new(Some(temp.0.clone()))),
+        legacy: None,
+        key_file: None,
+        paths: Some(LibraryPaths::in_root(&temp.0.join("internal"))),
+        with_audio: false,
+        registry: Rc::default(),
+        platform: Rc::new(SilentPlatform),
+        patches: None,
+    };
+    let games = library.scan();
+    let game = games
+        .iter()
+        .find(|game| game.slug == "fixture-game")
+        .unwrap();
+    let session = library.start(game).unwrap();
+    let strings = &session.host.events.world.strings;
+    assert!(strings.read_file("Save/SaveData01.sav").is_none());
+}
+
+#[test]
 fn a_game_that_vanished_is_an_error_for_the_player() {
     let temp = library();
     let mut library = DiskLibrary {

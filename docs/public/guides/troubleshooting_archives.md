@@ -70,7 +70,7 @@ On Android place `keys.toml` beside `game-passphrase.txt`; in the browser, drop 
 
 **Cause:** The save file may be incomplete, for example after a power loss or a forced close while the game was saving.
 
-**Fix:** EasyWolf does not keep an automatic copy of each save, so restore one of your own.
+**Fix:** Restore an earlier copy. EasyWolf keeps some for you on computers and on Android (not in the web player): open the game's **Saves Manager** and press **Restore** on one under **Earlier copies**. You can also keep copies of your own:
 
 - Copy the game's `Save/` folder somewhere safe now and then.
 - On Android, the game card's **Saves Manager** can **Export ZIP** as a backup and **Import Saves** to restore it. **Undo Last Import** brings back the saves from before your last import.
