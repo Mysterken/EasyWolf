@@ -78,8 +78,9 @@ impl DesktopApp {
         self.ensure_first_tick();
         self.expire_title_flash();
         self.sync_extend_aspect();
+        self.settle_rest();
         let rendered = self.draw_frame();
-        self.present_frame(rendered, locked.is_some());
+        self.present_frame(rendered, self.vsync.is_some());
         self.feel_ui_cues();
         let ticks = self.host.take_haptics();
         self.pads.haptics(ticks, self.session.settings().haptics);
@@ -120,7 +121,7 @@ impl DesktopApp {
 
     /// Whether no tick moves the game on: the settings, the developer pause, a pause out of
     /// focus or the developer HUD holds it.
-    fn holds_game_still(&self) -> bool {
+    pub(super) fn holds_game_still(&self) -> bool {
         self.session.freezes_game()
             || self.debug_paused
             || self.runtime.paused()

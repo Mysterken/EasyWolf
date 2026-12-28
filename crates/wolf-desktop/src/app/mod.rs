@@ -53,6 +53,7 @@ mod present_gate;
 mod redraw;
 #[cfg(test)]
 mod repeated_frame_tests;
+mod rest;
 mod startup;
 
 /// How long `--tick-source auto` spins before a tick's deadline on a sharpened timer.
@@ -422,6 +423,10 @@ pub struct DesktopApp {
     auto_timer: Option<TimerResolution>,
     /// Watches the frame-locked ticks `--tick-source auto` chose.
     vsync_watchdog: VsyncWatchdog,
+    /// Keeps the ticks off the display while nothing moves.
+    still: rest::StillWatch,
+    /// The ticks run since `still` last looked.
+    ticks_run: u32,
     /// The watchdog found that presenting does not wait, whatever the present mode says.
     display_unpaced: bool,
     /// The time between two refreshes of the window's monitor.
@@ -573,6 +578,8 @@ impl DesktopApp {
             window_moved: false,
             auto_timer: None,
             vsync_watchdog: VsyncWatchdog::default(),
+            still: rest::StillWatch::default(),
+            ticks_run: 0,
             display_unpaced: false,
             display_interval: redraw::display_interval(None),
             next_display_frame: None,
@@ -764,6 +771,7 @@ impl DesktopApp {
     /// timer is sharpened; when they count frames, it is left alone.
     fn pace_ticks(&mut self, vsync: Option<VsyncSteps>) {
         self.vsync = vsync;
+        self.still.parked = None;
         self.vsync_watchdog.reset();
         if self.options.auto_sharpens_timer() {
             let on_timer = self.vsync.is_none();
@@ -801,7 +809,7 @@ impl DesktopApp {
         self.vsync_watchdog.reset();
         let (refresh, choice) = self.choose_ticks(presenter);
         let per_tick = |steps: &Option<VsyncSteps>| steps.map(|steps| steps.frames_per_tick());
-        if per_tick(&choice.vsync) == per_tick(&self.vsync) {
+        if per_tick(&choice.vsync) == per_tick(&self.vsync.or(self.still.parked)) {
             return;
         }
         if let Some(notice) = &choice.notice {
@@ -1301,6 +1309,7 @@ impl DesktopApp {
     /// Simulates `ticks` ticks with the input the window has seen so far; the first
     /// was scheduled for `first_due`.
     fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
+        self.ticks_run = self.ticks_run.saturating_add(ticks);
         // The modal holds the game still: no tick, so neither the event VM nor a timer advances.
         // The ticks that were due are dropped, not caught up on after it closes.
         // So does a window out of focus under `pause_on_unfocus`.
