@@ -1384,6 +1384,9 @@ export component ConfirmSavesSheet inherits Sheet {
     callback confirm-saves-import();
     in-out property <bool> confirm-saves-open;
     in property <Label> confirm-saves-title;
+    in property <string> confirm-saves-detail;
+    in property <string> confirm-saves-accept;
+    in property <string> confirm-saves-keep;
     callback decline-saves-import();
     out property <Spot> replace-saves-spot: replace-saves-btn.spot;
     out property <Spot> keep-saves-spot: keep-saves-btn.spot;
@@ -1404,7 +1407,7 @@ export component ConfirmSavesSheet inherits Sheet {
             weight: 700;
         }
         Text {
-            text: "Your current saves are kept as a backup. Undo last import brings them back.";
+            text: root.confirm-saves-detail;
             color: Pal.muted;
             font-size: 12.5px;
             wrap: word-wrap;
@@ -1413,7 +1416,7 @@ export component ConfirmSavesSheet inherits Sheet {
         HorizontalLayout {
             spacing: 12px;
             keep-saves-btn := Btn {
-                text: "Cancel";
+                text: root.confirm-saves-keep;
                 horizontal-stretch: 1;
                 clicked => {
                     root.confirm-saves-open = false;
@@ -1421,7 +1424,7 @@ export component ConfirmSavesSheet inherits Sheet {
                 }
             }
             replace-saves-btn := Btn {
-                text: "Replace";
+                text: root.confirm-saves-accept;
                 primary: true;
                 horizontal-stretch: 1;
                 clicked => {

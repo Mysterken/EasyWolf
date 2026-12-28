@@ -720,3 +720,38 @@ fn an_earlier_copy_of_a_save_is_restored_after_asking_and_nothing_else_changes()
     );
     assert_eq!(files_of(&mine.join("Data")), data);
 }
+
+#[test]
+fn an_archive_that_came_with_saves_asks_before_it_starts() {
+    let rig = Rig::new("own-saves", &[]);
+    std::fs::create_dir_all(rig.root.join("Games")).unwrap();
+    let zipped = wolf_host::sideload::test_support::zip(&[
+        (b"G/Data/BasicData/Game.dat", b"x", true),
+        (b"G/Save/SaveData01.sav", b"author's", true),
+    ]);
+    std::fs::write(rig.root.join("Games/Zipped.zip"), zipped).unwrap();
+    let kept = rig.root.join("Games/Zipped.saves/Save/SaveData01.sav");
+
+    // "Import" copies them in, then the game is the chosen one.
+    let mut shelf = rig.shelf();
+    assert_eq!(shelf.handle(LauncherUiEvent::Launch(0)), None);
+    tap(&mut shelf, LauncherSpot::ReplaceSaves);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while shelf.pump().is_none() {
+        assert!(std::time::Instant::now() < until, "gave up waiting");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read(&kept).unwrap(), b"author's");
+    assert!(shelf.take_chosen().is_some());
+
+    // Saves are kept now: nothing is asked.
+    assert!(rig.shelf().handle(LauncherUiEvent::Launch(0)).is_some());
+
+    // "Not now" starts the game and is remembered.
+    std::fs::remove_dir_all(rig.root.join("Games/Zipped.saves")).unwrap();
+    let mut shelf = rig.shelf();
+    assert_eq!(shelf.handle(LauncherUiEvent::Launch(0)), None);
+    assert!(shelf.handle(LauncherUiEvent::DeclineSavesImport).is_some());
+    assert!(rig.shelf().handle(LauncherUiEvent::Launch(0)).is_some());
+    assert!(!kept.exists());
+}

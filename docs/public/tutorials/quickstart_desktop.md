@@ -94,6 +94,8 @@ If a game's folder was moved, renamed or is on a drive that is not plugged in, i
 
 **Saves Manager** shows how many saves a game has. **Export ZIP** writes them to one file, which the Android app can read too. **Import Saves** restores a `.zip` or a folder of saves, after asking. The saves it replaces are kept in a `Save.backup` folder beside `Save` (for an archive, `<ArchiveName>.saves.backup`), and **Undo Last Import** brings them back.
 
+A game folder reads and writes its own `Save` folder, so saves that came with it are there when you play. A game played from an archive keeps its saves in `<ArchiveName>.saves` instead. When the archive holds a `Save` folder and you have no saves for the game yet, **Play** asks once whether to import them.
+
 #### Earlier Copies of Your Saves
 
 Before a game writes over a save or another file in its `Save` folder, EasyWolf keeps the old one. For each file it holds the last 5 copies, and the newest copy of each of the last 3 days you played, so a game that saves every minute does not push out yesterday's save. A file that did not change makes no new copy.

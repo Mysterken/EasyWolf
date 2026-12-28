@@ -17,7 +17,7 @@
 | Module | Responsibility | Key Structs & Traits |
 | :--- | :--- | :--- |
 | [`engine`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `EnginePrep`, `MemoryPressureLevel`, `PendingTransfer` |
-| [`library`](src/library/) | Game shelf discovery, background start preparation, and sessions | `GameLibrary`, `DiskLibrary`, `StartJob`, `PreparedStart`, `Session` |
+| [`library`](src/library/), [`own_saves`](src/own_saves.rs) | Game shelf discovery, the remembered name each game's files are kept under, the saves a game came with, background start preparation, and sessions | `GameLibrary`, `DiskLibrary`, `StartJob`, `PreparedStart`, `Session` |
 | [`files`](src/files.rs) | Unified Virtual File System (VFS) abstraction | `GameFiles`, `MemoryFiles`, `LayeredFiles`, `DirFiles` |
 | [`file_source`](src/file_source.rs) | Lock-free positional reads of an archive on disk (or a window of a package file) | `FileSource` |
 | [`warm_files`](src/warm_files.rs) | Read-ahead cache filled on worker threads when a map is entered | `WarmFiles`, `WARM_BYTES_MAX` |

@@ -12,6 +12,8 @@ use wolf_core::AudioEngine;
 use crate::game_controls::ControlsCache;
 use crate::game_metadata::{GameMetadata, MetadataStore};
 use crate::importer::RemoveJob;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::own_saves::{OwnSaves, find_own_saves};
 use crate::save_history::SaveHistory;
 use crate::saves::SaveStore;
 use crate::sideload::{GameDescriptor, locate_game_dir_reading};
@@ -337,6 +339,20 @@ pub trait GameLibrary {
     /// the app keeps by name (the favorite mark) is carried over. Each is told once.
     fn take_split_games(&mut self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// The saves `game` came with that the player is to be asked about: only when nothing is
+    /// kept for it yet and the player has not declined before.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_saves(&self, _game: &GameDescriptor) -> Option<OwnSaves> {
+        None
+    }
+
+    /// Remembers that the player declined the saves `game` came with.
+    fn decline_own_saves(&self, game: &GameDescriptor) {
+        if let Some(state) = self.state() {
+            state.decline_own_saves(&game.slug);
+        }
     }
 
     /// Where the saves of the games are kept, for exporting and importing them; `None` when the
@@ -914,6 +930,15 @@ impl GameLibrary for DiskLibrary {
 
     fn shared_folder(&self) -> SharedFolderState {
         self.location.shared_folder()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_saves(&self, game: &GameDescriptor) -> Option<OwnSaves> {
+        let kept = self.saves()?.has_save_files(&game.slug);
+        if kept || self.state()?.declined_own_saves().contains(&game.slug) {
+            return None;
+        }
+        find_own_saves(game, crate::ArchiveNames::of(&self.registry))
     }
 
     fn take_split_games(&mut self) -> Vec<(String, String)> {

@@ -54,6 +54,9 @@ export component LauncherWindow inherits Window {
 
     // The questions the host asks.
     in property <Label> confirm-saves-title;
+    in property <string> confirm-saves-detail: "";
+    in property <string> confirm-saves-accept: "";
+    in property <string> confirm-saves-keep: "";
     in property <string> shared-ask-text: "";
     // The question after an archive was unpacked: the game's name, the archive's name, and the
     // sheet that asks whether to delete the archive.
@@ -1442,6 +1445,9 @@ export component LauncherWindow inherits Window {
         confirm-saves-import() => { root.confirm-saves-import(); }
         confirm-saves-open <=> root.confirm-saves-open;
         confirm-saves-title: root.confirm-saves-title;
+        confirm-saves-detail: root.confirm-saves-detail;
+        confirm-saves-accept: root.confirm-saves-accept;
+        confirm-saves-keep: root.confirm-saves-keep;
         decline-saves-import() => { root.decline-saves-import(); }
     }
     shared-folder-sheet := SharedFolderSheet {

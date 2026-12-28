@@ -6,10 +6,6 @@ changes on every system.
 
 ## Fixed
 
-- On Windows, Linux and macOS, music and video sound recorded at another rate
-  than your device plays no longer has a tiny break just after it starts.
-- The video decoder is updated: some MP4 videos that were refused or showed
-  wrong pictures now play correctly.
 - **Edit Details** saves a game's new title, version and icon, and **Change
   Icon** opens a picker for an image.
 - **Game Settings** opens the settings of that game, which apply when you play
@@ -70,6 +66,12 @@ changes on every system.
   name is not touched.
 - Going back to 0.1.0 shows the shared files as they were when you updated.
   What you saved since is not shown there, and comes back when you update again.
+
+## A game that came with saves
+
+- A game with saves of its own in its `Save` folder now asks once whether to
+  import them. On computers this applies to games played from an archive; a game
+  folder already uses its own saves.
 
 ## Home screen shortcuts on Android
 

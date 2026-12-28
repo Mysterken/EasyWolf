@@ -578,6 +578,14 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Asks whether to import the `files` saves a game came with; answered as
+    /// [`Self::ask_import_saves`] is.
+    pub fn ask_own_saves(&mut self, files: usize) {
+        self.set_message(None);
+        self.screen.ask_own_saves(files);
+        self.dirty = true;
+    }
+
     /// The line shown at the bottom, if any.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()

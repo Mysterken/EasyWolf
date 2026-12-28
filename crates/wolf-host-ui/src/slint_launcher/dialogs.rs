@@ -331,6 +331,32 @@ impl SlintLauncher {
             files,
             if files == 1 { "file" } else { "files" }
         );
+        self.ask_saves_question(
+            title,
+            "Your current saves are kept as a backup. Undo last import brings them back.",
+            ("Cancel", "Replace"),
+        );
+    }
+
+    /// Asks whether to import the `files` saves the game came with: the answer comes as
+    /// [`LauncherUiEvent::ConfirmSavesImport`] or [`LauncherUiEvent::DeclineSavesImport`].
+    pub fn ask_own_saves(&mut self, files: usize) {
+        let title = format!(
+            "This game came with {files} {}. Import {}?",
+            if files == 1 { "save" } else { "saves" },
+            if files == 1 { "it" } else { "them" }
+        );
+        self.ask_saves_question(
+            title,
+            "They are copied; the game's own files are not changed. Import Saves stays available.",
+            ("Not now", "Import"),
+        );
+    }
+
+    fn ask_saves_question(&mut self, title: String, detail: &str, buttons: (&str, &str)) {
+        self.ui.set_confirm_saves_detail(detail.into());
+        self.ui.set_confirm_saves_keep(buttons.0.into());
+        self.ui.set_confirm_saves_accept(buttons.1.into());
         self.ui
             .set_confirm_saves_title(self.label(&title, 17.0, self.text_color()));
         self.texts.confirm_saves_title = title;

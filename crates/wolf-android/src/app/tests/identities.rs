@@ -1,9 +1,11 @@
-//! The app over a real library holding two games of one suggested name.
+//! The app over a real library holding two games of one suggested name, and a game that came
+//! with saves of its own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pretty_assertions::{assert_eq, assert_ne};
+use wolf_host::import::GameSource;
 use wolf_host::library::test_support::namesakes;
 
 use super::*;
@@ -47,6 +49,7 @@ impl Root {
             self.0.join("internal/settings.ini"),
             self.0.join("Soundfonts"),
         );
+        app.set_picker(Arc::new(Files));
         app.on_resize(PhysicalSize::new(W, H));
         app
     }
@@ -58,9 +61,31 @@ impl Drop for Root {
     }
 }
 
+/// A device with nothing to pick and room for anything.
+struct Files;
+
+impl Picker for Files {
+    fn pick_folder(&self) {}
+    fn pick_file(&self) {}
+    fn pick_soundfont(&self) {}
+    fn take_picked(&self) -> Option<Picked> {
+        None
+    }
+    fn open_source<'a>(&'a self, _: &Picked) -> Result<Box<dyn GameSource + 'a>, String> {
+        Err("no picks here".to_owned())
+    }
+    fn free_bytes(&self, _: &Path) -> Option<u64> {
+        None
+    }
+}
+
 fn slugs(app: &MobileApp) -> Vec<String> {
     let scene = app.scene().unwrap();
     scene.games().iter().map(|game| game.slug.clone()).collect()
+}
+
+fn question(app: &MobileApp) -> String {
+    app.scene().unwrap().dialog_text_for_test()
 }
 
 #[test]
@@ -77,4 +102,40 @@ fn two_games_of_one_name_each_keep_the_star_they_shared() {
         slugs.iter().all(|slug| favorites.contains(slug)),
         "{favorites:?}"
     );
+}
+
+/// A library of one game that came with a save.
+fn came_with_a_save() -> Root {
+    let root = Root::new();
+    root.write("Games/Sample/Data.wolf", b"x");
+    root.write("Games/Sample/Save/SaveData01.sav", b"author's");
+    root
+}
+
+#[test]
+fn a_games_own_saves_are_imported_when_the_player_says_so() {
+    let root = came_with_a_save();
+    let mut app = root.app();
+    app.start_game(0);
+    assert!(question(&app).contains("came with 1 save"));
+    tap_spot(&mut app, LauncherSpot::ReplaceSaves);
+    let kept = root.0.join("internal/Saves/sample/Save/SaveData01.sav");
+    tick_until(&mut app, |app| app.own_saves_start.is_none());
+    assert_eq!(std::fs::read(kept).unwrap(), b"author's");
+    let own = std::fs::read(root.0.join("Games/Sample/Save/SaveData01.sav"));
+    assert_eq!(own.unwrap(), b"author's");
+}
+
+#[test]
+fn not_now_is_remembered_and_nothing_is_copied() {
+    let root = came_with_a_save();
+    let mut app = root.app();
+    app.start_game(0);
+    tap_spot(&mut app, LauncherSpot::KeepSaves);
+    tick(&mut app);
+    assert!(app.own_saves_asked.is_none());
+    assert!(!root.0.join("internal/Saves/sample/Save").exists());
+    let mut again = root.app();
+    again.start_game(0);
+    assert!(again.own_saves_asked.is_none());
 }

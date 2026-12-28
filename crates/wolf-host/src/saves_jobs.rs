@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 
+use crate::game_source::GameSource;
 use crate::import::{ImportOptions, Progress};
 use crate::saves::{ExportInfo, ExportedSaves, ImportedSaves, SaveError, SaveStore, plan_import};
 
@@ -144,6 +145,12 @@ impl SavesPlanJob {
 
 task_methods!(SavesPlanJob, usize);
 
+/// Where [`SavesImportJob`] reads the saves.
+enum Origin {
+    Pick(Picked),
+    Source(Box<dyn GameSource + Send>),
+}
+
 /// Restoring the saves of a pick into a game's save folder.
 pub struct SavesImportJob(Task<ImportedSaves>);
 
@@ -156,8 +163,32 @@ impl SavesImportJob {
         slug: String,
         name: String,
     ) -> Self {
+        Self::restore(picker, Origin::Pick(picked), store, slug, name)
+    }
+
+    /// Starts restoring what `source` holds, shown as `name`, into the saves of game `slug`.
+    pub fn start_from(
+        picker: Arc<dyn Picker>,
+        source: Box<dyn GameSource + Send>,
+        store: SaveStore,
+        slug: String,
+        name: String,
+    ) -> Self {
+        Self::restore(picker, Origin::Source(source), store, slug, name)
+    }
+
+    fn restore(
+        picker: Arc<dyn Picker>,
+        origin: Origin,
+        store: SaveStore,
+        slug: String,
+        name: String,
+    ) -> Self {
         Self(Task::spawn(name, move |shared| {
-            let source = picker.open_source(&picked).map_err(SaveError::Failed)?;
+            let source: Box<dyn GameSource + '_> = match origin {
+                Origin::Pick(picked) => picker.open_source(&picked).map_err(SaveError::Failed)?,
+                Origin::Source(source) => source,
+            };
             let free_bytes = |dir: &Path| picker.free_bytes(dir);
             let options = ImportOptions {
                 workers: IMPORT_WORKERS,

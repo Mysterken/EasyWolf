@@ -518,6 +518,12 @@ impl Shelf {
 
     /// Answers what the player pressed. `Some` is the game chosen.
     pub fn handle(&mut self, event: LauncherUiEvent) -> Option<PathBuf> {
+        if event == LauncherUiEvent::DeclineSavesImport
+            && let Some(at) = self.decline_own_saves()
+        {
+            return self.launch(at);
+        }
+        // Every event is named: a new one does not compile until the shelf says what it does.
         match event {
             LauncherUiEvent::Launch(at) | LauncherUiEvent::InstallGame(at) => {
                 return self.launch(at);
@@ -605,6 +611,10 @@ impl Shelf {
             return None;
         }
         self.screen.set_message(None, false);
+        // Only an archive: a game folder's own saves are where the game reads them.
+        if game.is_archive && self.ask_own_saves(&game) {
+            return None;
+        }
         if let Some(state) = self.library.state() {
             state.record_played_now(&game.slug);
         }
@@ -742,6 +752,8 @@ impl Shelf {
         for event in self.screen.take_events() {
             chosen = chosen.or(self.handle(event));
         }
+        // A game that waited for its saves to be imported is chosen by the work itself.
+        chosen = chosen.or_else(|| self.chosen.as_ref().map(|play| play.path.clone()));
         self.feel_cues();
         chosen
     }

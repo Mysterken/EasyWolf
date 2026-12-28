@@ -21,6 +21,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Theme, Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
+use wolf_host::own_saves::OwnSaves;
 use wolf_host::{
     AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, MappedPoint,
     MemoryPressureLevel, PlayerSettings, PointerInput, SettingsNav, SpeechEngine,
@@ -228,6 +229,10 @@ pub struct MobileApp {
     saves_pending: Option<PendingSaves>,
     /// The saves being restored, if any.
     saves_import: Option<SavesImportJob>,
+    /// The game (its slug) the player is asked about the saves it came with.
+    own_saves_asked: Option<(String, OwnSaves)>,
+    /// The game to start once the saves it came with are in.
+    own_saves_start: Option<String>,
     /// The saves being written to a document, if any.
     saves_export: Option<SavesExportJob>,
     /// The player's settings, when the app can keep them.
@@ -408,6 +413,8 @@ impl MobileApp {
             saves_plan: None,
             saves_pending: None,
             saves_import: None,
+            own_saves_asked: None,
+            own_saves_start: None,
             saves_export: None,
             settings: None,
             soundfont_job: None,

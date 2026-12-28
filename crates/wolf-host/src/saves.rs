@@ -64,7 +64,7 @@ const SAVE_FOLDER: &str = "Save";
 const SAVE_EXTENSION: &str = "sav";
 
 /// The file of what the game keeps across saves, in any letter case.
-const SYSTEM_FILE: &str = "System.sav";
+pub(crate) const SYSTEM_FILE: &str = "System.sav";
 
 /// How much of the marker is read.
 const MARKER_READ_LIMIT: u64 = 8 * 1024;
@@ -342,7 +342,7 @@ fn walk(root: &Path) -> io::Result<Vec<Found>> {
     Ok(found)
 }
 
-fn is_save_file(name: &str) -> bool {
+pub(crate) fn is_save_file(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(SAVE_EXTENSION))
 }

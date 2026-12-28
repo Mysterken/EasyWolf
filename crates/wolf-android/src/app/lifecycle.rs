@@ -81,6 +81,12 @@ impl MobileApp {
             self.install_game(index);
             return;
         }
+        // Asked here, so that it cannot be missed, and the game waits for the answer.
+        if let Some(found) = library.own_saves(&game) {
+            scene.ask_own_saves(found.files);
+            self.own_saves_asked = Some((game.slug, found));
+            return;
+        }
         let scope = library.settings_file(&game).map(|file| GameScope {
             title: game.title.clone(),
             slug: game.slug.clone(),

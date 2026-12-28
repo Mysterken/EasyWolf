@@ -332,8 +332,14 @@ impl MobileApp {
                 let folder = event == LauncherEvent::ImportSavesFolder;
                 self.ask_saves_import(folder);
             }
-            LauncherEvent::ConfirmSavesImport => self.start_saves_import(),
-            LauncherEvent::DeclineSavesImport => self.saves_pending = None,
+            LauncherEvent::ConfirmSavesImport => match self.own_saves_asked.take() {
+                Some((slug, found)) => self.import_own_saves(slug, found),
+                None => self.start_saves_import(),
+            },
+            LauncherEvent::DeclineSavesImport => match self.own_saves_asked.take() {
+                Some((slug, _)) => self.decline_own_saves(&slug),
+                None => self.saves_pending = None,
+            },
             LauncherEvent::UndoSaves => self.undo_saves(),
             LauncherEvent::RestoreSaveCopy(at) => self.restore_save_copy(at),
             LauncherEvent::ToggleFavorite(at) => self.toggle_favorite(at),

@@ -1549,3 +1549,59 @@ fn a_linked_game_does_not_take_the_name_of_a_game_that_was_forgotten() {
     library.link_game(&first).unwrap();
     assert_eq!(slug_of(&mut library, &first), first_slug);
 }
+
+#[test]
+fn a_game_with_saves_of_its_own_is_offered_them_once() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let dir = "Games/Fixture Game";
+    temp.write(&format!("{dir}/Save/System.sav"), b"system");
+    temp.write(&format!("{dir}/Save/SaveData09.sav"), b"");
+    let fixture = |library: &mut DiskLibrary| {
+        library
+            .scan()
+            .into_iter()
+            .find(|game| game.slug == "fixture-game")
+            .unwrap()
+    };
+    let game = fixture(&mut library);
+    assert!(library.own_saves(&game).is_none(), "nothing to play");
+    temp.write(&format!("{dir}/Save/SaveData01.sav"), b"one");
+    temp.write(&format!("{dir}/save-notes.txt"), b"not a save");
+    let found = library.own_saves(&game).unwrap();
+    assert_eq!(found.files, 1);
+
+    library.decline_own_saves(&game);
+    assert!(library.own_saves(&game).is_none(), "declined");
+
+    std::fs::remove_file(temp.0.join("internal/LibraryState/own_saves_declined.txt")).unwrap();
+    temp.write("internal/Saves/fixture-game/Save/SaveData02.sav", b"mine");
+    assert!(library.own_saves(&game).is_none(), "EasyWolf has saves");
+}
+
+#[test]
+fn a_zipped_game_is_offered_the_saves_in_its_save_folder() {
+    let temp = TempDir::new();
+    temp.write(
+        "Games/Zipped.zip",
+        &zip(&[
+            (b"G/Data/BasicData/Game.dat", &game_dat(), true),
+            (b"G/Save/SaveData01.sav", b"one", true),
+            (b"G/Save/SaveData02.sav", b"two", true),
+        ]),
+    );
+    temp.write(
+        "Games/Loose.zip",
+        &zip(&[
+            (b"Data/BasicData/Game.dat", &game_dat(), true),
+            (b"SaveData01.sav", b"not below Save", true),
+        ]),
+    );
+    let mut library = disk_library(&temp);
+    let offered: Vec<Option<usize>> = library
+        .scan()
+        .iter()
+        .map(|game| library.own_saves(game).map(|found| found.files))
+        .collect();
+    assert_eq!(offered.iter().flatten().collect::<Vec<_>>(), [&2]);
+}

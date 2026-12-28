@@ -17,6 +17,8 @@ pub(super) struct PendingDuplicate {
 }
 
 use super::*;
+use wolf_host::own_saves::OwnSaves;
+use wolf_host::sideload::GameDescriptor;
 /// The bytes of the image `picked` names, for an icon: at most
 /// [`wolf_host::game_metadata::MAX_ICON_BYTES`] of them.
 pub(super) fn read_picked_image(picker: &dyn Picker, picked: &Picked) -> Result<Vec<u8>, String> {
@@ -551,6 +553,42 @@ impl MobileApp {
         self.saves_import = Some(job);
     }
 
+    /// Copies the saves the game `slug` came with, then starts it.
+    pub(super) fn import_own_saves(&mut self, slug: String, found: OwnSaves) {
+        let store = self.library.as_ref().and_then(|library| library.saves());
+        let (Some(picker), Some(store)) = (self.picker.clone(), store) else {
+            self.say("The app cannot keep saves here.");
+            return;
+        };
+        let name = "the game's saves".to_owned();
+        let job = SavesImportJob::start_from(picker, found.source, store, slug.clone(), name);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task("Importing saves".to_owned());
+        }
+        self.saves_import = Some(job);
+        self.own_saves_start = Some(slug);
+    }
+
+    /// Remembers the answer for the game `slug` and starts it.
+    pub(super) fn decline_own_saves(&mut self, slug: &str) {
+        let game = self.listed_game(slug);
+        if let (Some((_, game)), Some(library)) = (&game, &self.library) {
+            library.decline_own_saves(game);
+        }
+        if let Some((index, _)) = game {
+            self.start_game(index);
+        }
+    }
+
+    /// The card of the game `slug` on the screen.
+    fn listed_game(&self, slug: &str) -> Option<(usize, GameDescriptor)> {
+        let Mode::Launcher(scene) = &self.mode else {
+            return None;
+        };
+        let index = scene.games().iter().position(|game| game.slug == slug)?;
+        Some((index, scene.games()[index].clone()))
+    }
+
     /// Follows the restoring of the saves: the progress bar, then its end.
     pub(super) fn poll_saves_import(&mut self) {
         let Some(job) = &mut self.saves_import else {
@@ -566,6 +604,8 @@ impl MobileApp {
         };
         self.saves_import = None;
         self.refresh_saves();
+        let start = self.own_saves_start.take().filter(|_| outcome.is_ok());
+        let start = start.and_then(|slug| self.listed_game(&slug));
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
@@ -575,6 +615,9 @@ impl MobileApp {
             Err(SaveError::Cancelled) => scene
                 .set_notice("Restoring the saves was cancelled. Nothing was changed.".to_owned()),
             Err(error) => scene.set_message(Some(error.to_string())),
+        }
+        if let Some((index, _)) = start {
+            self.start_game(index);
         }
     }
 

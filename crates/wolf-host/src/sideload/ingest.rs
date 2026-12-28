@@ -61,6 +61,13 @@ pub fn import_plan_reading(paths: &[String], names: ArchiveNames<'_>) -> Option<
         let Some(path) = path.as_deref() else {
             continue;
         };
+        // The saves the game came with: the player is asked about them when it is first played.
+        if layout.role(path).is_none()
+            && let Some(saved) = layout.save_beside_data(path)
+        {
+            copies.push((index, saved));
+            continue;
+        }
         if layout.role(path).is_none() && layout.is_soundfont_beside_data(path) {
             copies.push((index, file_name(path).to_owned()));
             continue;

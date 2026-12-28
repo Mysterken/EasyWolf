@@ -95,6 +95,8 @@ pub mod mem_stats;
 pub mod native_audio;
 pub mod opt_out;
 pub mod overlay_layer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod own_saves;
 pub mod pacing;
 pub mod pack_config;
 #[cfg(not(target_arch = "wasm32"))]

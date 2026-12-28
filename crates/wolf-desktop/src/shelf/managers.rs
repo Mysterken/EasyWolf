@@ -10,6 +10,7 @@ use wolf_host::calendar::Civil;
 use wolf_host::import::{GameSource, Progress};
 use wolf_host::importer::{PatchJob, patch_name_for};
 use wolf_host::library::{GameLibrary, game_folder};
+use wolf_host::own_saves::{OwnSaves, find_own_saves};
 use wolf_host::patches::{ImportedPatch, PatchError, PatchStore};
 use wolf_host::picker::{Documents, Picked, PickedKind, Picker, source_for};
 use wolf_host::save_history::KeptSave;
@@ -209,6 +210,10 @@ pub(super) struct Managing {
     copies: Vec<KeptSave>,
     /// The pick the player is asked about before it replaces saves, and whose they are.
     pending: Option<(Picked, String)>,
+    /// The game (its slug) the player is asked about the saves it came with.
+    own: Option<(String, OwnSaves)>,
+    /// The game to start once the saves it came with are in.
+    start_after: Option<String>,
 }
 
 #[cfg(test)]
@@ -379,7 +384,59 @@ impl Shelf {
     }
 
     /// The player confirmed: restores the pick, keeping the current saves as a backup.
+    /// Asks about the saves `game` came with, when nothing is kept for it and the player has not
+    /// declined them before. True when the question is up, and the game waits for the answer.
+    pub(super) fn ask_own_saves(&mut self, game: &GameDescriptor) -> bool {
+        let names = ArchiveNames::of(&self.library.registry);
+        let declined = self
+            .library
+            .state()
+            .is_some_and(|state| state.declined_own_saves().contains(&game.slug));
+        let Some(store) = store_of(game, names, launch::data_home().as_deref()) else {
+            return false;
+        };
+        if declined || store.has_save_files(&game.slug) {
+            return false;
+        }
+        let Some(found) = find_own_saves(game, names) else {
+            return false;
+        };
+        self.screen.ask_own_saves(found.files);
+        self.work.managing.own = Some((game.slug.clone(), found));
+        true
+    }
+
+    /// "Not now": remembers it, and returns the card of the game to start.
+    pub(super) fn decline_own_saves(&mut self) -> Option<usize> {
+        let (slug, _) = self.work.managing.own.take()?;
+        if let Some(state) = self.library.state() {
+            state.decline_own_saves(&slug);
+        }
+        self.games.iter().position(|game| game.slug == slug)
+    }
+
+    /// Copies the saves the game came with; it starts when they are in.
+    fn import_own_saves(&mut self, slug: String, found: OwnSaves) {
+        let names = ArchiveNames::of(&self.library.registry);
+        let target = self.games.iter().find(|game| game.slug == slug);
+        let Some(store) =
+            target.and_then(|game| store_of(game, names, launch::data_home().as_deref()))
+        else {
+            self.say("The saves of this game cannot be reached: its folder was not found.");
+            return;
+        };
+        let name = "the game's saves".to_owned();
+        let job =
+            SavesImportJob::start_from(Arc::new(Paths), found.source, store, slug.clone(), name);
+        self.work.managing.start_after = Some(slug);
+        self.start(Job::Import(job), "Importing saves".to_owned());
+    }
+
     fn start_saves_import(&mut self) {
+        if let Some((slug, found)) = self.work.managing.own.take() {
+            self.import_own_saves(slug, found);
+            return;
+        }
         let Some((pick, slug)) = self.work.managing.pending.take() else {
             return;
         };
@@ -549,6 +606,14 @@ impl Shelf {
             }
             End::Imported(outcome) => {
                 self.refresh_saves();
+                let start = self.work.managing.start_after.take();
+                if outcome.is_ok()
+                    && let Some(at) =
+                        start.and_then(|slug| self.games.iter().position(|game| game.slug == slug))
+                {
+                    self.launch(at);
+                    return;
+                }
                 match outcome {
                     Ok(done) => self.tell(&done.summary()),
                     Err(SaveError::Cancelled) => {
