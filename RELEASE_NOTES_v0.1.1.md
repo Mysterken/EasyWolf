@@ -46,6 +46,16 @@ changes on every system.
   Updates** in Settings > System. The request carries nothing about you. Turn
   off **Check for Updates Automatically** to stop it.
 
+## Earlier copies of your saves
+
+- EasyWolf now keeps an earlier copy of a save before a game writes over it, on
+  Android and on computers: the last 5 copies of each file, and the newest of
+  each of the last 3 days you played.
+- **Saves Manager** lists them by slot and date, and **Restore** brings one back
+  after asking. The save it replaces is kept as a copy too.
+- The copies are stored outside the game's `Save` folder, and no packager takes
+  them. The web player does not keep them.
+
 ## New on computers
 
 - A new library layout: a sidebar (**All**, **Recent**, **Favorites**), a bar
@@ -58,7 +68,6 @@ changes on every system.
 - **Saves Manager** and **Patch Manager**, as on Android.
 - When a game closes, you are back in the library.
 - The library remembers its window, view, cover size and sort order.
-
 - With software drawing, a screen that does not change is no longer copied to
   the window again. In a maximised window, a still scene can use about half as
   much processor time.

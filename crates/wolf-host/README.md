@@ -27,6 +27,7 @@
 | [`perf_hint`](src/perf_hint.rs) | Frame work reports to the OS scheduler (Android ADPF) | `PerformanceHint`, `NoHint`, `frame_work` |
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig`, `ArchiveNames` (the archive names name-only checks ask about) |
 | [`container_keys`](src/container_keys.rs) | Where a container was found: its game's executables and the files beside it | `ContainerContext`, `ContainerSiblings`, `GameExecutables` |
+| [`saves`](src/saves.rs), [`save_history`](src/save_history.rs) | Save export, import and undo; earlier copies of the save files a game writes over, kept beside its `Save` folder and restored from the Saves Manager (native only) | `SaveStore`, `SaveHistory`, `KeptSave` |
 | [`patches`](src/patches.rs) | Non-destructive overlay mods & translation layers | `PatchStore`, `PatchPlan`, `PatchEntry`, `patch_plan` |
 | [`native_audio`](src/native_audio/) | Lock-free MIDI synthesis & SoundFont sound bank | `native_audio` (`rodio` + `rustysynth` when enabled) |
 | [`speech`](src/speech.rs) | Synthetic voice for command 122's `<<MS_VOICE_PLAY`: installed by each frontend (`NullSpeech` by default) | `SpeechEngine`, `NullSpeech` |

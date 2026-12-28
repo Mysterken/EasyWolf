@@ -34,9 +34,9 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
   - **Play** / **Install Game** and **Extract Game** (unpacks `.zip` archives in place for faster startup).
   - **Game Settings:** Per-game configuration overrides (display, controls, speed, fonts).
   - **Favorite** / **Unfavorite** and **Edit Details:** Customize title, subtitle, or cover art.
-  - **Saves Manager:** Back up and restore saves with **Export ZIP**, **Import Saves**, and **Undo Last Import**.
+  - **Saves Manager:** Back up and restore saves with **Export ZIP**, **Import Saves**, and **Undo Last Import**, or restore an [earlier copy of a save](#earlier-copies-of-your-saves).
   - **Patch Manager:** Layer translation or gameplay mods non-destructively (**+ Add patch**, reorder load priority `#1`, `#2`, …, or **Reset to original**).
-  - **Remove from Library:** Remove the entry from your shelf (or delete imported files).
+  - **Remove from Library:** Remove the entry from your shelf (or delete imported files). Saves and their earlier copies are kept, and adding the game again finds them.
 
 ### New Versions
 
@@ -115,6 +115,14 @@ EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Androi
 - **Exporting and importing saves:** Open any game's card in the EasyWolf library and use **Export ZIP** to save a backup of its `.sav` files, **Import Saves** to bring in `.sav` files from your PC or browser, or **Undo Last Import** to restore the automatic backup made before an import.
 
 - **Shared storage games:** Unpacked games placed directly inside `EasyWolf/Games/<GameName>/` read and write saves directly in `EasyWolf/Games/<GameName>/Save/`. Imported games keep their saves safely in app storage so removing a game card does not immediately wipe them.
+
+### Earlier Copies of Your Saves
+
+Before a game writes over a save or another file in its `Save` folder, EasyWolf keeps the old one. For each file it holds the last 5 copies, and the newest copy of each of the last 3 days you played. A file that did not change makes no new copy.
+
+Open the game's **Saves Manager** to see the list under **Earlier copies**, with slot and date. **Restore** asks first, then puts that file back. The save you had is kept as a copy, so you can undo a restore. Other slots stay as they are, including the system data (`System.sav`), which holds progress shared by all slots and has its own entries in the list.
+
+The copies are not part of **Export ZIP** and are separate from the backup that **Undo Last Import** uses. If a copy cannot be made, for example on a full phone, the game still saves. The web player keeps no copies.
 
 ## Common Android Issues
 

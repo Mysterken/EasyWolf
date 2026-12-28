@@ -86,13 +86,21 @@ Keyboard shortcuts of the library:
 
 ### Removing a Game, and Games That Moved
 
-Removing a game you added with **Add Game** or by dropping it only takes it off the list. Its folder, its files and its saves are not touched. A game that lies in the `Games/` folder is different: removing it deletes it from there, with any saves inside it. The library says which of the two applies before it removes anything.
+Removing a game you added with **Add Game** or by dropping it only takes it off the list. Its folder, its files, its saves and their [earlier copies](#earlier-copies-of-your-saves) are not touched. A game that lies in the `Games/` folder is different: removing it deletes it from there, with any saves inside it and their earlier copies. For an archive in `Games/`, the saves and copies kept beside it stay. The library says which of the two applies before it removes anything.
 
 If a game's folder was moved, renamed or is on a drive that is not plugged in, its card says **Not found**. Plug the drive in, or remove the entry and add the game again. If the folder cannot be written to, the library warns you that the game could not save before it starts it.
 
 ### Saves Manager and Patch Manager
 
 **Saves Manager** shows how many saves a game has. **Export ZIP** writes them to one file, which the Android app can read too. **Import Saves** restores a `.zip` or a folder of saves, after asking. The saves it replaces are kept in a `Save.backup` folder beside `Save` (for an archive, `<ArchiveName>.saves.backup`), and **Undo Last Import** brings them back.
+
+#### Earlier Copies of Your Saves
+
+Before a game writes over a save or another file in its `Save` folder, EasyWolf keeps the old one. For each file it holds the last 5 copies, and the newest copy of each of the last 3 days you played, so a game that saves every minute does not push out yesterday's save. A file that did not change makes no new copy.
+
+**Saves Manager** lists the copies under **Earlier copies**, with their slot and date. **Restore** asks first, then puts that file back. The save you had is kept as a copy, so you can undo a restore the same way. Other slots stay as they are, including the system data (`System.sav`), which holds progress shared by all slots and has its own entries in the list.
+
+The copies are in a `Save.easywolf-history` folder beside `Save` (for an archive, `<ArchiveName>.saves.easywolf-history`). The game does not see them, **Export ZIP** and packaged games leave them out, and they are separate from the `Save.backup` an import makes. If a copy cannot be made, for example on a full disk, the game still saves. The web player keeps no copies.
 
 **Patch Manager** adds a patch from a folder or a file and turns patches on and off, without changing the game's own files. Patches apply when you play the game from the library. See [Patching Games](../guides/game_patches.md).
 
