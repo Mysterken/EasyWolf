@@ -189,7 +189,7 @@ fn a_picture_whose_texture_was_let_go_draws_the_same_when_it_comes_back() {
     for screen in &screens {
         gpu.render(&frame_of(screen), size);
     }
-    let held = gpu.resident().1;
+    let held = gpu.resident().0;
     for _ in 0..400 {
         gpu.render(&frame_of(&screens[15]), size);
     }
