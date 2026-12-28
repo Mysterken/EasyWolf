@@ -67,6 +67,11 @@ impl Surface {
     }
 }
 
+/// How many renders a standalone texture stays after the last one that drew it.
+const STANDALONE_KEPT_FRAMES: u64 = 300;
+/// The standalone pixels kept however long they go undrawn (16 MiB of video memory).
+const STANDALONE_KEPT_PIXELS: u64 = 4 << 20;
+
 /// One atlas in VRAM.
 pub(super) struct AtlasTextures {
     label: &'static str,
@@ -184,6 +189,34 @@ impl AtlasTextures {
         }
     }
 
+    /// Starts a render. Standalone textures no render drew for a long while give their video
+    /// memory back once they add up to much: a game holds on to few full-screen pictures at a
+    /// time, and one drawn again is uploaded again from the pixels the draw list carries.
+    pub(super) fn begin_frame(&mut self) {
+        self.atlas.begin_frame();
+        if self
+            .atlas
+            .evict_idle_standalone(STANDALONE_KEPT_FRAMES, STANDALONE_KEPT_PIXELS)
+            > 0
+        {
+            self.drop_free_standalone();
+            self.generation += 1;
+        }
+    }
+
+    /// Gives back the video memory of the standalone slots the atlas no longer fills; whether
+    /// there was any.
+    fn drop_free_standalone(&mut self) -> bool {
+        let mut dropped = false;
+        for (slot, surface) in self.standalone.iter_mut().enumerate() {
+            if surface.is_some() && !self.atlas.standalone_in_use(slot) {
+                *surface = None;
+                dropped = true;
+            }
+        }
+        dropped
+    }
+
     /// Forgets the textures the last frame did not draw and gives their VRAM back: the empty
     /// trailing pages and the free standalone textures. Returns how many textures went.
     pub(super) fn trim(&mut self) -> usize {
@@ -191,12 +224,7 @@ impl AtlasTextures {
         let pages = self.atlas.page_count() as usize;
         let mut changed = self.pages.len() > pages;
         self.pages.truncate(pages);
-        for (slot, surface) in self.standalone.iter_mut().enumerate() {
-            if surface.is_some() && !self.atlas.standalone_in_use(slot) {
-                *surface = None;
-                changed = true;
-            }
-        }
+        changed |= self.drop_free_standalone();
         if changed || evicted > 0 {
             self.generation += 1;
         }

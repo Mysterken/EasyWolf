@@ -369,6 +369,34 @@ impl ShelfAtlas {
         stale.len()
     }
 
+    /// Drops the standalone textures no frame of the last `idle` drew, the longest unused first,
+    /// while the standalone textures hold more than `keep` pixels. Returns how many went.
+    pub fn evict_idle_standalone(&mut self, idle: u64, keep: u64) -> usize {
+        let mut held = 0u64;
+        let mut stale = Vec::new();
+        for key in self.standalone.iter().flatten() {
+            let Some(entry) = self.entries.get(key) else {
+                continue;
+            };
+            let pixels = u64::from(entry.size.0) * u64::from(entry.size.1);
+            held += pixels;
+            if self.frame.saturating_sub(entry.last_used) > idle {
+                stale.push((entry.last_used, pixels, *key));
+            }
+        }
+        stale.sort_unstable();
+        let mut evicted = 0;
+        for (_, pixels, key) in stale {
+            if held <= keep {
+                break;
+            }
+            self.remove(key);
+            held -= pixels;
+            evicted += 1;
+        }
+        evicted
+    }
+
     /// Whether standalone slot `slot` holds a texture.
     #[must_use]
     pub fn standalone_in_use(&self, slot: usize) -> bool {
@@ -528,6 +556,46 @@ mod tests {
             standalone_min: (65, 65),
             max_standalone: 1,
         })
+    }
+
+    #[test]
+    fn standalone_textures_left_idle_go_once_they_are_too_much_to_hold() {
+        let mut atlas = ShelfAtlas::new(AtlasConfig {
+            initial_page_size: 64,
+            page_size: 64,
+            standalone_min: (65, 65),
+            ..AtlasConfig::default()
+        });
+        let key = |n: u64| TextureKey::of_mask((100, 100), &n.to_le_bytes());
+        for n in 0..3 {
+            atlas.begin_frame();
+            atlas.place(key(n), (100, 100)).expect("placed");
+        }
+        for _ in 0..10 {
+            atlas.begin_frame();
+            atlas.place(key(2), (100, 100)).expect("placed");
+        }
+        assert_eq!(atlas.evict_idle_standalone(20, 0), 0, "drawn lately");
+        assert_eq!(
+            atlas.evict_idle_standalone(5, 30_000),
+            0,
+            "little enough to keep"
+        );
+        assert_eq!(
+            atlas.evict_idle_standalone(5, 20_000),
+            1,
+            "the oldest goes first"
+        );
+        assert!(
+            atlas
+                .place(key(1), (100, 100))
+                .is_ok_and(|placed| !placed.fresh)
+        );
+        assert!(
+            atlas
+                .place(key(0), (100, 100))
+                .is_ok_and(|placed| placed.fresh)
+        );
     }
 
     #[test]
