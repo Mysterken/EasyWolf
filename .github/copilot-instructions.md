@@ -9,11 +9,12 @@ Follow the strict layered pipeline; never leak platform/OS APIs into lower crate
 1. `crates/wolf-parsers`: Stateless binary format readers (`.dat`, `.mps`, `.project`, `.sav`, archives). Uses `#![forbid(unsafe_code)]` and strict clippy lints (`unwrap`, unchecked indexing, plain arithmetic on untrusted data, and `as` casts are denied).
 2. `crates/wolf-core`: Platform-agnostic 60 UPS event VM, game state, pathfinding, and collision logic. Uses `#![forbid(unsafe_code)]` and strict clippy lints.
 3. `crates/wolf-render`: CPU software (`softbuffer`) and WGPU hardware (`gpu` feature) 2D tilemap, sprite, typography, and picture rasterizer outputting into a platform-agnostic frame pipeline. Uses `#![forbid(unsafe_code)]`.
-4. `crates/wolf-host`: Platform abstraction layer (VFS, audio, pacing, settings, video, custom controls).
-5. `crates/wolf-ui`: Compiled `.slint` UI components (launcher, settings, touch layout editor, developer HUD), kept separate to isolate generated code and build RAM.
-6. `crates/wolf-host-ui`: Slint UI host bridges decoupling `slint` from headless `wolf-host` and `wolf-tools`.
-7. `crates/wolf-packer`: Pure-Rust zero-toolchain game repacker targeting released EasyWolf runtimes.
-8. Frontends & Tooling: `crates/wolf-desktop`, `crates/wolf-web`, `crates/wolf-android` (no gameplay logic in frontends), plus `crates/wolf-tools` (headless QA audits, fuzzers, golden comparison, typography inspection).
+4. `crates/wolf-video`: Pure-Rust video decoders (Ogg Theora, H.264 MP4, AVI) and their 60 Hz player; uses no OS API.
+5. `crates/wolf-host`: Platform abstraction layer (VFS, audio, pacing, settings, video playback, custom controls).
+6. `crates/wolf-ui`: Compiled `.slint` UI components (launcher, settings, touch layout editor, developer HUD), kept separate to isolate generated code and build RAM.
+7. `crates/wolf-host-ui`: Slint UI host bridges decoupling `slint` from headless `wolf-host` and `wolf-tools`.
+8. `crates/wolf-packer`: Pure-Rust zero-toolchain game repacker targeting released EasyWolf runtimes.
+9. Frontends & Tooling: `crates/wolf-desktop`, `crates/wolf-web`, `crates/wolf-android` (no gameplay logic in frontends), plus `crates/wolf-tools` (headless QA audits, fuzzers, golden comparison, typography inspection).
 
 ## Documentation & Safety Invariants
 

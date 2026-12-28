@@ -235,7 +235,7 @@ def assemble_rustdoc_api(env, rebuild: bool = True):
     target_doc = ROOT_DIR / "target" / "doc"
     workspace_crates = {
         "main", "wolf_core", "wolf_desktop", "wolf_host", "wolf_host_ui",
-        "wolf_packer", "wolf_parsers", "wolf_render", "wolf_tools", "wolf_ui", "wolf_web"
+        "wolf_packer", "wolf_parsers", "wolf_render", "wolf_tools", "wolf_ui", "wolf_video", "wolf_web"
     }
 
     if rebuild:
@@ -341,7 +341,7 @@ def build_coverage_dashboard(env, run_cov: bool = True):
         subprocess.run(["cargo", "llvm-cov", "clean", "--profraw-only"], env=env, check=False)
         cov_cmd = [
             "cargo", "llvm-cov", "--no-cfg-coverage", "--no-clean",
-            "-p", "wolf-core", "-p", "wolf-parsers", "-p", "wolf-render", "-p", "wolf-host",
+            "-p", "wolf-core", "-p", "wolf-parsers", "-p", "wolf-render", "-p", "wolf-video", "-p", "wolf-host",
             "--lib", "--tests", "--html",
             "--output-dir", str(cov_tmp), "--no-fail-fast",
             "--", "--skip", "a_real_archive_read_from_a_file_equals_the_archive_read_from_memory"
@@ -414,6 +414,7 @@ WORKSPACE_CRATES = (
     "wolf-parsers",
     "wolf-core",
     "wolf-render",
+    "wolf-video",
     "wolf-host",
     "wolf-host-ui",
     "wolf-ui",

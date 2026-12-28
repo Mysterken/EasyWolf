@@ -2211,8 +2211,19 @@
         bounds: 'Zero GPU/window dependencies by default; optional gpu feature targets offscreen textures only.',
         inv: 'Deterministic pixel blitting; 4096-glyph cache; authentic 7-slot picture z-ordering.',
         up: 'wolf-core, wolf-parsers',
-        down: 'wolf-host, wolf-host-ui, all frontends',
+        down: 'wolf-video, wolf-host, wolf-host-ui, all frontends',
         link: 'explanation/internals_render.html'
+      },
+      'wolf-video': {
+        name: 'wolf-video',
+        cat: 'media',
+        desc: 'Pure-Rust video decoders (Ogg Theora, H.264 MP4 with AAC, uncompressed AVI) and their 60 Hz player',
+        entry: 'Video::open(), VideoPlayer::tick()',
+        bounds: 'No OS I/O, threads or clock; a video is opened from its bytes.',
+        inv: 'Same pictures on every target; damaged streams are errors, never panics.',
+        up: 'wolf-render',
+        down: 'wolf-host',
+        link: 'explanation/internals_host.html'
       },
       'wolf-host': {
         name: 'wolf-host',
@@ -2221,7 +2232,7 @@
         entry: 'EngineHost::step(), EngineHost::render(), LayeredFiles, ContainerRegistry',
         bounds: 'Bridges OS primitives without UI toolkit dependencies (Slint lives in wolf-host-ui).',
         inv: 'Thread-safe audio buffering; case-insensitive VFS layering; atomic save writes.',
-        up: 'wolf-core, wolf-render, wolf-parsers',
+        up: 'wolf-core, wolf-render, wolf-video, wolf-parsers',
         down: 'wolf-host-ui, wolf-desktop, wolf-android, wolf-web, wolf-tools',
         link: 'explanation/internals_host.html'
       },

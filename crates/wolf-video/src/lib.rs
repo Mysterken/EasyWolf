@@ -1,10 +1,32 @@
-#![forbid(unsafe_code)]
 //! Pure-Rust decoders of the video formats a game can ship, and the player that paces them by the
 //! engine's 60 Hz frames: Ogg Theora (`.ogv`, built on the `ogg` demuxer), H.264 in an MP4
 //! container (`.mp4`, with an optional AAC audio track) and uncompressed AVI (`.avi`).
 //!
 //! Nothing here touches the operating system: a video is opened from its
 //! bytes, so the decoders run unchanged on desktop, Android, iOS and the web.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(any(test, feature = "test-support")), deny(missing_docs))]
+// Complexity gates (thresholds in the root clippy.toml). A flat table that
+// cannot be split takes `#[allow(clippy::lint, reason = "...")]` on the function itself.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        clippy::excessive_nesting,
+        clippy::large_types_passed_by_value,
+        clippy::large_stack_arrays
+    )
+)]
+// Test code is outside the complexity gates.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::excessive_nesting,
+        reason = "test code is outside the complexity gates"
+    )
+)]
 
 mod aac;
 mod avi;
@@ -17,7 +39,10 @@ mod mp4;
 mod player;
 mod recon;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 
 use std::fmt;
 use std::io::Cursor;
@@ -28,7 +53,7 @@ pub use aac::DecodedVideoAudio;
 pub use headers::Info;
 pub use player::VideoPlayer;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use player::{PlaybackClock, seq_to_frame};
+pub use player::{PlaybackClock, seq_to_frame};
 
 use bits::BitReader;
 use headers::Setup;

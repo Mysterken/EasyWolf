@@ -6932,22 +6932,18 @@ dependencies = [
  "image",
  "log",
  "miniz_oxide 0.9.1",
- "ogg 0.9.2",
  "pretty_assertions",
  "rars",
  "rayon",
  "rodio",
- "rusty_h264-common",
- "rusty_h264-decoder",
- "rusty_h264-encoder",
  "rustysynth",
  "sevenz-rust2",
- "symphonia 0.6.1",
  "windows-sys 0.61.2",
  "winit",
  "wolf-core",
  "wolf-parsers",
  "wolf-render",
+ "wolf-video",
 ]
 
 [[package]]
@@ -7040,6 +7036,19 @@ dependencies = [
  "skrifa 0.50.0",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "wolf-video"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "ogg 0.9.2",
+ "rusty_h264-common",
+ "rusty_h264-decoder",
+ "rusty_h264-encoder",
+ "symphonia 0.6.1",
+ "wolf-render",
 ]
 
 [[package]]

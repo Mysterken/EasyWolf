@@ -10,7 +10,7 @@ const UNITS_PER_MS: u128 = 6000;
 
 /// The stream frame the sequence number `seq` shows in a video of `frames`
 /// frames: it wraps when `looping` and otherwise holds the last frame.
-pub(crate) fn seq_to_frame(seq: u64, frames: usize, looping: bool) -> usize {
+pub fn seq_to_frame(seq: u64, frames: usize, looping: bool) -> usize {
     let seq = usize::try_from(seq).unwrap_or(usize::MAX);
     if looping {
         seq % frames
@@ -23,7 +23,7 @@ pub(crate) fn seq_to_frame(seq: u64, frames: usize, looping: bool) -> usize {
 /// playback speed while the video plays; a pause stops it and a seek sets it. It keeps no
 /// duration, so it can run before the video has been opened; the owner bounds the value it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PlaybackClock {
+pub struct PlaybackClock {
     /// Video time played, in 1/6000 ms.
     elapsed: u128,
     playing: bool,
@@ -43,13 +43,13 @@ impl Default for PlaybackClock {
 
 impl PlaybackClock {
     /// Plays (`true`) or pauses (`false`) the clock, keeping its speed.
-    pub(crate) fn set_playing(&mut self, playing: bool) {
+    pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
     }
 
     /// Sets the speed in percent of normal: `0` or less pauses, anything above plays at that
     /// rate (`200` is twice as fast).
-    pub(crate) fn set_speed_pct(&mut self, speed_pct: i32) {
+    pub fn set_speed_pct(&mut self, speed_pct: i32) {
         match u32::try_from(speed_pct) {
             Ok(speed) if speed > 0 => {
                 self.speed_pct = speed;
@@ -60,12 +60,12 @@ impl PlaybackClock {
     }
 
     /// Moves the clock to `ms` milliseconds (below zero is the start).
-    pub(crate) fn seek_ms(&mut self, ms: i32) {
+    pub fn seek_ms(&mut self, ms: i32) {
         self.elapsed = u128::try_from(ms).unwrap_or(0) * UNITS_PER_MS;
     }
 
     /// Adds one engine frame at the playback speed; whether the clock moved.
-    pub(crate) fn tick(&mut self) -> bool {
+    pub fn tick(&mut self) -> bool {
         if !self.playing {
             return false;
         }
@@ -76,12 +76,12 @@ impl PlaybackClock {
     }
 
     /// Whether the clock runs.
-    pub(crate) fn is_playing(&self) -> bool {
+    pub fn is_playing(&self) -> bool {
         self.playing
     }
 
     /// The playback speed as a factor: `1.0` is normal.
-    pub(crate) fn speed(&self) -> f32 {
+    pub fn speed(&self) -> f32 {
         // Percentages stay far below 2^24, so the cast is exact.
         #[allow(
             clippy::as_conversions,
@@ -92,18 +92,18 @@ impl PlaybackClock {
     }
 
     /// The clock in 1/6000 ms.
-    pub(crate) fn units(&self) -> u128 {
+    pub fn units(&self) -> u128 {
         self.elapsed
     }
 
     /// Sets the clock in 1/6000 ms.
-    pub(crate) fn set_units(&mut self, units: u128) {
+    pub fn set_units(&mut self, units: u128) {
         self.elapsed = units;
     }
 
     /// The presentation sequence number the clock stands at in a video of `fps_num / fps_den`
     /// frames per second; it counts up without bound, also across the loops of a repeating one.
-    pub(crate) fn seq(&self, fps_num: u32, fps_den: u32) -> u64 {
+    pub fn seq(&self, fps_num: u32, fps_den: u32) -> u64 {
         let seq =
             self.elapsed * u128::from(fps_num) / (UNITS_PER_MS * 1000 * u128::from(fps_den.max(1)));
         u64::try_from(seq).unwrap_or(u64::MAX)
@@ -112,7 +112,7 @@ impl PlaybackClock {
     /// The playback position in milliseconds of a video of `duration_ms`: it wraps when
     /// `looping` and otherwise holds at the end.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn position_ms(&self, duration_ms: u64, looping: bool) -> i32 {
+    pub fn position_ms(&self, duration_ms: u64, looping: bool) -> i32 {
         let ms = u64::try_from(self.elapsed / UNITS_PER_MS).unwrap_or(u64::MAX);
         let position = if looping && duration_ms > 0 {
             ms % duration_ms

@@ -482,6 +482,7 @@ def extract_crate_breakdown(html_content: str):
         "wolf-core",
         "wolf-parsers",
         "wolf-render",
+        "wolf-video",
         "wolf-host",
         "wolf-host-ui",
         "wolf-desktop",

@@ -394,7 +394,7 @@
       <p>Clean-room, memory-safe Rust reimplementation of the WOLF RPG Editor runtime (Game.exe). Explore the typed crates comprising the engine pipeline.</p>
       <div class="hero-meta">
         <div class="meta-pill">Architecture: <strong>Cross-Platform Clean-Room</strong></div>
-        <div class="meta-pill">Workspace: <strong>11 Modular Crates</strong></div>
+        <div class="meta-pill">Workspace: <strong>12 Modular Crates</strong></div>
         <div class="meta-pill">Targets: <strong>Android, WASM, Desktop, Consoles</strong></div>
       </div>
     </section>
@@ -419,6 +419,7 @@
         <div class="pipeline-arrow">↙ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↓ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↘</div>
         <div class="pipeline-row">
           <a href="wolf_render/index.html" class="pipeline-node">🎨 wolf-render (2D Rasterizer)</a>
+          <a href="wolf_video/index.html" class="pipeline-node">🎞️ wolf-video (Video Decoders)</a>
           <a href="wolf_host/index.html" class="pipeline-node">🖥️ wolf-host (PAL, Audio, VFS)</a>
           <a href="wolf_ui/index.html" class="pipeline-node">🧩 wolf-ui (Compiled Slint UI)</a>
           <a href="wolf_host_ui/index.html" class="pipeline-node">🪟 wolf-host-ui (Slint Bridges)</a>
@@ -521,6 +522,30 @@
         <a href="wolf_render/index.html" class="crate-btn">Explore wolf_render API →</a>
       </article>
 
+      <!-- wolf_video -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">🎞️</span>
+              <h2 class="crate-title">wolf_video</h2>
+            </div>
+            <span class="crate-card-badge badge-tooling">Media</span>
+          </div>
+          <div class="crate-role">Video Decoders &amp; Player</div>
+          <p class="crate-desc">Pure-Rust decoders of Ogg Theora, H.264 MP4 and uncompressed AVI, and the player that paces them by the engine's frames.</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Key Modules</div>
+            <div class="module-tags">
+              <span class="module-tag">Video</span>
+              <span class="module-tag">VideoPlayer</span>
+              <span class="module-tag">Decoder</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_video/index.html" class="crate-btn">Explore wolf_video API →</a>
+      </article>
+
       <!-- wolf_host -->
       <article class="crate-card">
         <div>
@@ -542,7 +567,6 @@
               <span class="module-tag">patches</span>
               <span class="module-tag">custom_controls</span>
               <span class="module-tag">pack_config</span>
-              <span class="module-tag">video</span>
             </div>
           </div>
         </div>

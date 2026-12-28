@@ -11,11 +11,11 @@ use super::super::super::*;
 fn host(detects_repeats: bool) -> EngineHost {
     let mut memory = crate::files::MemoryFiles::new();
     memory.insert("Picture/Dot.png", dot_png());
-    memory.insert("Picture/Noise_loop.ogv", crate::video::tests::sample_file());
     memory.insert(
-        "Picture/Clip_loop.mp4",
-        crate::video::tests::containers::sample_mp4(),
+        "Picture/Noise_loop.ogv",
+        wolf_video::fixtures::sample_file(),
     );
+    memory.insert("Picture/Clip_loop.mp4", wolf_video::fixtures::sample_mp4());
     let mut game = AssetLoader::load_from(None);
     game.files = Some(crate::files::open_memory_files(memory));
     let mut host = EngineHost::new(game);

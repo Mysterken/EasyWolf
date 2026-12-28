@@ -164,7 +164,7 @@ lint-strict:
             -W clippy::dbg_macro -W clippy::todo -W clippy::unimplemented \
             -W clippy::print_stdout -W clippy::print_stderr \
             $complexity
-        {{slot}}cargo clippy -p wolf-render -p wolf-host -p wolf-host-ui -p wolf-desktop -p wolf-web -p wolf-packer \
+        {{slot}}cargo clippy -p wolf-render -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-desktop -p wolf-web -p wolf-packer \
             -p wolf-android --lib --bins --message-format json -- $complexity
     } | python3 tools/clippy_strict_report.py
 
@@ -253,8 +253,8 @@ test-fixtures:
 [group('check')]
 [doc('Check the core, host, host-ui and web crates for wasm32')]
 wasm-check:
-    {{slot}}cargo check -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
-    {{slot}}cargo clippy -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+    {{slot}}cargo check -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
+    {{slot}}cargo clippy -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
 
 # --- desktop ------------------------------------------------------------------------------------
 

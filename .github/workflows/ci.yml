@@ -122,6 +122,7 @@ jobs:
               - 'crates/wolf-core/**'
               - 'crates/wolf-render/**'
               - 'crates/wolf-host/**'
+              - 'crates/wolf-video/**'
               - 'crates/wolf-host-ui/**'
               - 'crates/wolf-ui/**'
             web:
@@ -231,7 +232,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       # Check and clippy the core, host and web crates in a single pass, with WebAssembly SIMD as
       # the web player is built.
-      - run: cargo clippy -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: -C target-feature=+simd128
 

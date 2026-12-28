@@ -134,7 +134,6 @@ pub mod timestep;
 mod touch_map;
 pub mod ui_feedback;
 pub mod update_check;
-pub mod video;
 pub mod vorbis_comments;
 pub mod vsync_steps;
 mod warm_files;

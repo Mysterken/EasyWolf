@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn planes_are_cropped_as_the_rgba_is_and_never_padded() {
-        let file = crate::video::tests::containers::sample_mp4();
+        let file = crate::fixtures::sample_mp4();
         let mut video = Mp4Video::open(&file).unwrap();
         video.seek(2);
         let decoded = (video.info.width, video.info.height);

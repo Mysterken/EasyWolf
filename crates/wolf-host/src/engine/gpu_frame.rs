@@ -1264,11 +1264,11 @@ mod tests {
     /// The videos of the two kinds that hand over planes, three and eight frames at 30 fps.
     fn planar_videos() -> [(&'static str, Vec<u8>); 2] {
         [
-            ("Picture/Noise_loop.ogv", crate::video::tests::sample_file()),
             (
-                "Picture/Clip_loop.mp4",
-                crate::video::tests::containers::sample_mp4(),
+                "Picture/Noise_loop.ogv",
+                wolf_video::fixtures::sample_file(),
             ),
+            ("Picture/Clip_loop.mp4", wolf_video::fixtures::sample_mp4()),
         ]
     }
 
@@ -1335,7 +1335,7 @@ mod tests {
             return;
         };
         let file = "Picture/Clip_loop.mp4";
-        let bytes = crate::video::tests::containers::sample_mp4();
+        let bytes = wolf_video::fixtures::sample_mp4();
         let mut cpu = video_host((file, bytes.clone()));
         let mut gpu = video_host((file, bytes));
         gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
@@ -1382,7 +1382,7 @@ mod tests {
             return;
         };
         let file = "Picture/Clip_loop.mp4";
-        let bytes = crate::video::tests::containers::sample_mp4();
+        let bytes = wolf_video::fixtures::sample_mp4();
         let mut cpu = video_host((file, bytes.clone()));
         let mut gpu = video_host((file, bytes));
         gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));

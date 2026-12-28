@@ -148,6 +148,7 @@ crates/
 ├── wolf-parsers   # Stateless binary parsers (.dat, .mps, .project, .sav, archives)
 ├── wolf-core      # Deterministic 60 UPS Event VM, 32-bit wrapping math, collision physics
 ├── wolf-render    # Software and WGPU 2D rasterizer, typography engine, picture blitter
+├── wolf-video     # Ogg Theora, H.264 MP4 and AVI video decoders and player
 ├── wolf-host      # Platform traits, VFS overlay, MIDI synthesis, settings, library, custom controls
 ├── wolf-ui        # Compiled Slint UI components (launcher, settings modal, touch editor, DevHUD)
 ├── wolf-host-ui   # Slint host bridges connecting wolf-ui to frontends
@@ -163,6 +164,7 @@ crates/
 | [`wolf-parsers`](crates/wolf-parsers/) | Bounds-checked binary parsing (`binrw`, Kaitai `.ksy` schemas) | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_parsers.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_parsers/) |
 | [`wolf-core`](crates/wolf-core/) | 60 UPS Event VM, wrapping 32-bit math, PRNG, physics | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_core.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_core/) |
 | [`wolf-render`](crates/wolf-render/) | 2D tilemap/sprite rasterizer, typography, picture transforms | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_render.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_render/) |
+| [`wolf-video`](crates/wolf-video/) | Pure-Rust video decoders (`.ogv`, `.mp4`, `.avi`) and their player | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_video/) |
 | [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synth, settings, library | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_host/) |
 | [`wolf-ui`](crates/wolf-ui/) | Compiled Slint UI (`LauncherWindow`, `SettingsModal`, `DeveloperHud`) | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_ui/) |
 | [`wolf-host-ui`](crates/wolf-host-ui/) | Slint host bridges for launcher, settings, editor, and DevHUD | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_host_ui/) |

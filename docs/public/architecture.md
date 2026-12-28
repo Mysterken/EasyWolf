@@ -10,6 +10,7 @@ flowchart TD
     Parsers["<b>wolf-parsers</b><br/>Stateless binrw ASTs: Game.dat, DataBase.dat, TileSetData.dat, MapTree.dat, Map*.mps, Save*.sav, .wolf"]
     Core["<b>wolf-core</b><br/>Event VM (100+ opcodes), VariableStore, MINSTD PRNG, Physics, Multi-Era Saves"]
     Render["<b>wolf-render</b><br/>CPU Software 2D Rasterizer, Optional GPU Batcher, 7-Slot Picture Stack, skrifa/zeno Typography"]
+    Video["<b>wolf-video</b><br/>Ogg Theora, H.264 MP4 &amp; AVI decoders and player"]
     Host["<b>wolf-host</b> + <b>wolf-host-ui</b> / <b>wolf-ui</b><br/>Layered VFS, Audio/MIDI (BlockRing), Scaler, SaveStore, PatchStore, Slint Overlays"]
     Packer["<b>wolf-packer</b><br/>Zero-Toolchain Repacker (--pack)"]
     Desktop["<b>wolf-desktop</b><br/>winit + wgpu/softbuffer"]
@@ -22,6 +23,8 @@ flowchart TD
     Parsers --> Packer
     Core -->|"World State & Scene Description"| Render
     Core --> Host
+    Render --> Video
+    Video -->|"Decoded pictures"| Host
     Render -->|"Framebuffers / GPU DrawLists"| Host
     Host -->|"Frames, Audio & Overlays"| Desktop
     Host -->|"Frames, Audio & Overlays"| Android

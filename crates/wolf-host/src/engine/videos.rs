@@ -14,11 +14,11 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::video_worker::{AsyncVideoPlayer, Poll};
 use super::*;
-use crate::video::{DecodedVideoAudio, Video, VideoPlayer};
 use std::sync::Arc;
 use wolf_core::picture_effect::VideoPlayback;
 use wolf_core::{VideoAudio, VideoAudioClip, VideoAudioState};
 use wolf_render::{TextureStream, YuvFrame, yuv};
+use wolf_video::{DecodedVideoAudio, Video, VideoPlayer};
 
 /// System variable holding the game's sound effect volume in percent, which scales the volume
 /// of a video's own sound.

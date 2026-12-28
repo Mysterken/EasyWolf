@@ -5,6 +5,7 @@ members = [
     "crates/wolf-parsers",
     "crates/wolf-render",
     "crates/wolf-host",
+    "crates/wolf-video",
     "crates/wolf-host-ui",
     "crates/wolf-ui",
     "crates/wolf-desktop",
@@ -43,7 +44,7 @@ strip = true
 
 # The per-frame and per-byte hot loops keep full vectorization, unrolling and inlining: the software
 # rasteriser, the event VM and collision (wolf-core), the archive and format decoders (wolf-parsers),
-# the host (video decoding, audio mixing), the MIDI synthesizer and the audio, image and deflate
+# the video decoders, the host (audio mixing), the MIDI synthesizer and the audio, image and deflate
 # decoders. Everything else, the Slint UI (wolf-ui, slint) and the packer above all, stays
 # size-optimized.
 [profile.release.package.wolf-render]
@@ -53,6 +54,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.wolf-parsers]
+opt-level = 3
+
+[profile.release.package.wolf-video]
 opt-level = 3
 
 [profile.release.package.wolf-host]
@@ -147,6 +151,8 @@ opt-level = 1
 [profile.test.package.wolf-render]
 opt-level = 1
 
+[profile.test.package.wolf-video]
+opt-level = 1
 [profile.test.package.wolf-host]
 opt-level = 1
 
@@ -171,6 +177,9 @@ opt-level = 3
 # and the tools crate that holds golden_compare and its scoring are optimized in dev builds.
 [profile.dev.package.wolf-render]
 opt-level = 3
+[profile.dev.package.wolf-video]
+opt-level = 3
+
 [profile.dev.package.wolf-host]
 opt-level = 3
 # The Slint bridge (settings modal, HUD, launcher) moved out of wolf-host keeps its optimization.

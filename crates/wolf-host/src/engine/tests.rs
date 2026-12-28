@@ -4395,7 +4395,7 @@ fn a_video_picture_is_a_blank_stand_in_not_a_missing_file() {
 fn host_with_videos(names: &[&str]) -> EngineHost {
     let mut memory = crate::files::MemoryFiles::new();
     for name in names {
-        memory.insert(name, crate::video::tests::sample_file());
+        memory.insert(name, wolf_video::fixtures::sample_file());
     }
     memory.insert("Picture/Broken.ogv", b"not a video".to_vec());
     let mut game = AssetLoader::load_from(None);
@@ -6917,10 +6917,7 @@ fn video_position(host: &EngineHost, file: &str) -> i32 {
 #[test]
 fn an_avi_shown_by_command_150_decodes_frames_and_reports_its_timing_to_command_124() {
     let file = "Picture/Clip.avi";
-    let (mut host, audio) = video_host(
-        &[(file, crate::video::tests::containers::sample_avi())],
-        100,
-    );
+    let (mut host, audio) = video_host(&[(file, wolf_video::fixtures::sample_avi())], 100);
     run_video_commands(&mut host, &[show_video_command(file)]);
     assert_eq!(host.faults(), []);
     let first = host.picture_textures[file].clone();
@@ -6949,10 +6946,7 @@ fn an_avi_shown_by_command_150_decodes_frames_and_reports_its_timing_to_command_
 #[test]
 fn an_mp4_shown_by_command_150_decodes_frames_and_starts_its_sound() {
     let file = "Picture/Clip.mp4";
-    let (mut host, audio) = video_host(
-        &[(file, crate::video::tests::containers::sample_mp4())],
-        100,
-    );
+    let (mut host, audio) = video_host(&[(file, wolf_video::fixtures::sample_mp4())], 100);
     run_video_commands(&mut host, &[show_video_command(file)]);
     assert_eq!(host.faults(), []);
     let first = host.picture_textures[file].clone();
@@ -6986,8 +6980,7 @@ fn command_290_pause_speed_seek_and_volume_reach_the_player_and_the_audio_engine
     use wolf_core::{VideoAudioEvent, VideoAudioState};
     let file = "Picture/Clip.mp4";
     // The sound effect volume is 50 %: the video's own volume is scaled by it.
-    let (mut host, audio) =
-        video_host(&[(file, crate::video::tests::containers::sample_mp4())], 50);
+    let (mut host, audio) = video_host(&[(file, wolf_video::fixtures::sample_mp4())], 50);
     run_video_commands(&mut host, &[show_video_command(file)]);
     let started = VideoAudioState {
         volume: 0.5,
@@ -7090,10 +7083,7 @@ fn command_290_pause_speed_seek_and_volume_reach_the_player_and_the_audio_engine
 #[test]
 fn a_replaced_audio_engine_gets_the_track_of_a_playing_video_again() {
     let file = "Picture/Clip.mp4";
-    let (mut host, first) = video_host(
-        &[(file, crate::video::tests::containers::sample_mp4())],
-        100,
-    );
+    let (mut host, first) = video_host(&[(file, wolf_video::fixtures::sample_mp4())], 100);
     run_video_commands(&mut host, &[show_video_command(file)]);
     assert_eq!(first.log().video_audio.len(), 1);
     let second = wolf_core::RecordingAudio::new();

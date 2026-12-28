@@ -6,7 +6,7 @@ Related pages: [Architecture](architecture.md) (high-level design), [Engine Exec
 
 ## Subsystem Architecture Map
 
-Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-host` uses all three; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
+Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-video` uses `wolf-render`; `wolf-host` uses all four; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
 
 <div id="crate-matrix-widget" class="internals-widget-container">
   <div class="internals-widget-header">
@@ -34,6 +34,10 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
     <div class="crate-interactive-card" data-crate="wolf-render">
       <span class="crate-card-title">wolf-render</span>
       <span class="crate-card-tag">2D Rasterizer &amp; Text</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-video">
+      <span class="crate-card-title">wolf-video</span>
+      <span class="crate-card-tag">Video Decoders</span>
     </div>
     <div class="crate-interactive-card" data-crate="wolf-host">
       <span class="crate-card-title">wolf-host</span>
