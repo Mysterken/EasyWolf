@@ -85,23 +85,29 @@ impl Backend {
         }
     }
 
+    /// This output as the shared code plays on it: players through it wake a lost device.
+    fn mixing(&self) -> Mixing {
+        match self {
+            Self::LowLatency(stream) => Mixing::Supervised {
+                mixer: stream.mixer.clone(),
+                link: stream.link.clone(),
+            },
+            Self::Default { mixer, .. } => Mixing::Default(mixer.clone()),
+            #[cfg(test)]
+            Self::Offline(mixer) => Mixing::Direct(mixer.clone()),
+        }
+    }
+
     /// The voice of the UI sounds ([`UiVoice`]) on this output's mixer, made at the rate the mixer
     /// runs at where it is known.
     fn ui_voice(&self) -> UiVoice {
-        match self {
-            Self::LowLatency(stream) => UiVoice::new(
-                Mixing::Supervised {
-                    mixer: stream.mixer.clone(),
-                    link: stream.link.clone(),
-                },
-                stream.rate,
-            ),
-            Self::Default { mixer, .. } => {
-                UiVoice::new(Mixing::Default(mixer.clone()), DEFAULT_RATE)
-            }
+        let rate = match self {
+            Self::LowLatency(stream) => stream.rate,
+            Self::Default { .. } => DEFAULT_RATE,
             #[cfg(test)]
-            Self::Offline(mixer) => UiVoice::new(Mixing::Direct(mixer.clone()), DEFAULT_RATE),
-        }
+            Self::Offline(_) => DEFAULT_RATE,
+        };
+        UiVoice::new(self.mixing(), rate)
     }
 }
 
@@ -109,16 +115,11 @@ impl SoundOutput for Backend {
     /// Sound effects join the mixer without a player: they need only be stopped.
     type Effect = DirectSound;
 
-    /// A new player playing `source` on the device.
-    ///
-    /// The source is queued before the player joins the mixer: a player that
-    /// joins empty first plays rodio's keep-alive silence before the sound, in
-    /// the silence's own format, as [`Player::connect_new`] then `append` does.
     fn player<S>(&self, source: S) -> Player
     where
         S: Source + Send + 'static,
     {
-        play_on_mixer(self.mixer(), source)
+        self.mixing().sink_with(source)
     }
 
     fn effect<S>(&self, source: S) -> DirectSound
@@ -136,17 +137,6 @@ impl SoundOutput for Backend {
             Self::Offline(_) => None,
         }
     }
-}
-
-/// A new player playing `source` on `mixer`, queued before it joins.
-fn play_on_mixer<S>(mixer: &Mixer, source: S) -> Player
-where
-    S: Source + Send + 'static,
-{
-    let (sink, queue) = Player::new();
-    sink.append(source);
-    mixer.add(queue);
-    sink
 }
 
 /// Plays audio on the default output device, or nothing when there is none
@@ -776,10 +766,42 @@ pub(crate) mod tests {
     #[test]
     fn a_sink_queued_before_it_joins_has_no_leading_silence() {
         let (controller, mut stream) = mixer(2, 44_100);
-        let sink = play_on_mixer(&controller, PcmSource::new(&stereo(&[0.5; 4000])));
+        let sink = Backend::Offline(controller).player(PcmSource::new(&stereo(&[0.5; 4000])));
         let played: Vec<f32> = stream.by_ref().take(8).collect();
         assert!(played.iter().all(|sample| *sample != 0.0), "{played:?}");
         sink.stop();
+    }
+
+    #[test]
+    fn a_track_at_another_rate_is_resampled_in_one_piece() {
+        // (channels, rate of the track, rate of the output)
+        for (channels, rate, out) in [
+            (1u16, 22_050, 48_000),
+            (2, 44_100, 48_000),
+            (2, 48_000, 44_100),
+        ] {
+            let samples: Vec<f32> = (0..4000u16)
+                .flat_map(|n| {
+                    let turns = f32::from(n) * 1000.0 / 48_000.0;
+                    let value = (turns * std::f32::consts::TAU).sin() * 0.5;
+                    std::iter::repeat_n(value, usize::from(channels))
+                })
+                .collect();
+            let sound = DecodedSound {
+                channels,
+                sample_rate: rate,
+                samples: Arc::from(samples),
+            };
+            // The right result: the track itself on the mixer, with no player between them.
+            let (controller, stream) = mixer(2, out);
+            controller.add(PcmSource::new(&sound));
+            let right: Vec<f32> = stream.take(6000).collect();
+            let (controller, stream) = mixer(2, out);
+            let _sink = Backend::Offline(controller).player(PcmSource::new(&sound));
+            let played: Vec<f32> = stream.take(6000).collect();
+            let wrong = right.iter().zip(&played).position(|(a, b)| a != b);
+            assert_eq!(wrong, None, "{channels} channels, {rate} Hz on {out} Hz");
+        }
     }
 
     #[test]
