@@ -50,7 +50,7 @@ component Stepper2 inherits Rectangle {
                 text: root.value;
                 color: Pal.text;
                 font-size: 13px;
-                font-weight: 700;
+                font-weight: 400;
                 horizontal-alignment: center;
             }
         }
@@ -77,7 +77,7 @@ component Chip inherits Rectangle {
         text: root.text;
         color: root.active ? Pal.on-primary : Pal.text;
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -384,7 +384,7 @@ export component TouchEditor inherits Window {
                 text: root.popup-title + (root.popup-pages > 1 ? "  (" + (root.popup-page + 1) + "/" + root.popup-pages + ")" : "");
                 color: Pal.text;
                 font-size: 14px;
-                font-weight: 700;
+                font-weight: 600;
             }
             if root.popup-searchable: Rectangle {
                 x: 12px;

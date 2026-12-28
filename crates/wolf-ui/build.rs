@@ -4,8 +4,11 @@ use std::path::PathBuf;
 use skrifa::{FontRef, MetadataProvider};
 use slint_build::{CompilerConfiguration, EmbedResourcesKind};
 
-/// The face `ui/main.slint` imports, and its family name.
-const FONT: &str = "fonts/EasyWolfUI-Regular.ttf";
+/// The faces `ui/main.slint` imports, each with its weight, and their family name.
+const FACES: [(&str, u16); 2] = [
+    ("fonts/EasyWolfUI-Regular.ttf", 400),
+    ("fonts/EasyWolfUI-Semibold.ttf", 600),
+];
 const FAMILY: &str = "EasyWolf UI";
 
 fn main() {
@@ -14,27 +17,32 @@ fn main() {
         .embed_resources(EmbedResourcesKind::EmbedForSoftwareRenderer)
         .with_sdf_fonts(true);
     slint_build::compile_with_config("ui/main.slint", config).expect("slint compilation failed");
-    println!("cargo:rerun-if-changed={FONT}");
+    for (font, _) in FACES {
+        println!("cargo:rerun-if-changed={font}");
+    }
     check_embedded_glyphs();
 }
 
-/// Fails the build if the generated code holds a glyph that is not from [`FONT`], and writes the
-/// characters it does hold for `menu_face_covers`. Slint takes a
+/// Fails the build if the generated code holds a glyph that is not from [`FACES`], or not each of
+/// those faces, and writes the characters every one holds for `menu_face_covers`. Slint takes a
 /// character the face lacks, or another face altogether (`SLINT_DEFAULT_FONT`, a window with no
 /// `default-font-family`), from the fonts of the build machine.
 fn check_embedded_glyphs() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let code = std::fs::read_to_string(out.join("main.rs")).expect("the generated main.rs");
-    let bytes = std::fs::read(FONT).expect("the menu font");
-    let font = FontRef::new(&bytes).expect("the menu font parses");
-    let charmap = font.charmap();
+    let bytes = FACES.map(|(path, _)| std::fs::read(path).expect("the menu font"));
+    let fonts = bytes
+        .each_ref()
+        .map(|bytes| FontRef::new(bytes).expect("the menu font parses"));
+    // The weight of every face embedded, to see that each of the menu font's is.
+    let mut weights = Vec::new();
 
     let mut faces = code.split("family_name").skip(1).peekable();
     assert!(
         faces.peek().is_some(),
         "no embedded font found in the generated code: update the glyph check in build.rs"
     );
-    // What every embedded size of the face has.
+    // What every embedded face has.
     let mut held: Option<BTreeSet<char>> = None;
     for face in faces {
         let family = face.split('"').nth(1).unwrap_or_default();
@@ -45,23 +53,40 @@ fn check_embedded_glyphs() {
         );
         let characters: BTreeSet<char> = character_map(face).into_iter().collect();
         for &character in &characters {
-            assert!(
-                charmap.map(character).is_some(),
-                "{FONT} lacks U+{:04X}, which a system font would supply",
-                u32::from(character)
-            );
+            for ((path, _), font) in FACES.iter().zip(&fonts) {
+                assert!(
+                    font.charmap().map(character).is_some(),
+                    "{path} lacks U+{:04X}, which a system font would supply",
+                    u32::from(character)
+                );
+            }
         }
+        weights.push(weight(face));
         held = Some(match held {
             Some(held) => &held & &characters,
             None => characters,
         });
     }
+    weights.sort_unstable();
+    assert_eq!(
+        weights,
+        FACES.map(|(_, weight)| weight),
+        "not every face of the menu font is embedded: see the order of the imports in ui/main.slint"
+    );
     let held: Vec<char> = held.unwrap_or_default().into_iter().collect();
     std::fs::write(
         out.join("menu_chars.rs"),
         format!("const MENU_CHARS: &[char] = &{held:?};\n"),
     )
     .expect("writes the menu characters");
+}
+
+/// The `weight : Nu16` of a face.
+fn weight(face: &str) -> u16 {
+    face.split_once("weight : ")
+        .and_then(|(_, rest)| rest.split_once("u16"))
+        .and_then(|(digits, _)| digits.parse().ok())
+        .expect("the face's weight: update the glyph check in build.rs")
 }
 
 /// The characters of the `[char; N]` literal that follows a face's name.

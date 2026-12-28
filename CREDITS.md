@@ -40,7 +40,8 @@ their structure and are not dependencies; EasyWolf's parsers are its own:
 ### Bundled assets
 
 - The menus are drawn with [Selawik](https://github.com/microsoft/Selawik) by Microsoft (SIL Open
-  Font License 1.1), with one glyph added under another name: see
+  Font License 1.1), its Regular and, for headings, its Semibold, each with one glyph added under
+  another name: see
   [`crates/wolf-ui/fonts/`](crates/wolf-ui/fonts/README.md).
 - **Misaki Gothic**, the built-in 8 x 8 bitmap font, is by Num Kadoma
   ([Little Limit](https://littlelimit.net/misaki.htm)): free to use, copy, modify and distribute,

@@ -136,7 +136,7 @@ export component GameCard inherits Rectangle {
                 text: root.game.version-label;
                 color: Pal.muted;
                 font-size: 10.5px;
-                font-weight: 700;
+                font-weight: 400;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -171,7 +171,7 @@ export component GameCard inherits Rectangle {
         LabelView {
             label: root.game.title;
             font-size: 13px;
-            weight: 600;
+            weight: 400;
             centered: true;
             two-lines: true;
             vertical-stretch: 1;
@@ -181,7 +181,7 @@ export component GameCard inherits Rectangle {
             text: "TAP TO INSTALL";
             color: Pal.primary;
             font-size: 10.5px;
-            font-weight: 700;
+            font-weight: 400;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -270,7 +270,7 @@ export component GameListRow inherits Rectangle {
                 title := LabelView {
                     label: root.game.title;
                     font-size: 15px;
-                    weight: 700;
+                    weight: 400;
                     preferred-width: self.natural-width;
                     horizontal-stretch: 0;
                 }
@@ -280,7 +280,7 @@ export component GameListRow inherits Rectangle {
                         text: root.game.version-label;
                         color: Pal.muted;
                         font-size: 12px;
-                        font-weight: 600;
+                        font-weight: 400;
                         overflow: elide;
                     }
                 }
@@ -326,7 +326,7 @@ export component GameListRow inherits Rectangle {
                     text: "Tap to Install";
                     color: Pal.primary;
                     font-size: 12px;
-                    font-weight: 700;
+                    font-weight: 400;
                     vertical-alignment: center;
                     overflow: elide;
                 }

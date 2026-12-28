@@ -18,7 +18,7 @@ component PickChip inherits Rectangle {
         text: root.text;
         color: root.active ? Pal.on-primary : Pal.text;
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -244,7 +244,7 @@ export component ControlsTab inherits Page {
                     text: line.capturing ? "Press any controller button..." : line.bound ? line.button : "Default";
                     color: line.capturing ? Pal.primary : Pal.muted;
                     font-size: 13px;
-                    font-weight: line.bound || line.capturing ? 700 : 400;
+                    font-weight: 400;
                     horizontal-alignment: right;
                     overflow: elide;
                 }

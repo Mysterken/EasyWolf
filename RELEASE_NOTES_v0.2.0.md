@@ -69,6 +69,11 @@ system.
 - A long title in Japanese is no longer cut off at the sides. It takes a second
   line where there is one and ends with "…".
 
+## Bold headings
+
+- Headings are drawn bold: the game's title, **Play**, **Saves** and **Patches**,
+  save names, the selected tab, and the titles of dialogs and settings pages.
+
 ## A new game sheet
 
 - A game's sheet was redrawn. **Play** is at the top, and the actions are

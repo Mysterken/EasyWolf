@@ -65,7 +65,7 @@ component RowView inherits Rectangle {
                 text: cell.text;
                 color: HudColors.tone-color(cell.tone);
                 font-size: 12px;
-                font-weight: cell.tone == 2 ? 700 : 400;
+                font-weight: 400;
                 vertical-alignment: center;
                 height: parent.height;
             }
@@ -85,7 +85,7 @@ component Chip inherits Rectangle {
         text: root.text;
         color: root.on ? HudColors.chip-on-text : HudColors.text-value;
         font-size: 11px;
-        font-weight: 700;
+        font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -106,7 +106,7 @@ component Stepper inherits HorizontalLayout {
         text: root.label;
         color: HudColors.text-label;
         font-size: 11px;
-        font-weight: 700;
+        font-weight: 400;
         vertical-alignment: center;
     }
     Chip {
@@ -120,7 +120,7 @@ component Stepper inherits HorizontalLayout {
         text: root.speed + "x";
         color: root.speed > 1 ? HudColors.chip-on : HudColors.text-value;
         font-size: 12px;
-        font-weight: 700;
+        font-weight: 400;
         min-width: 28px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -207,7 +207,7 @@ export component DiagnosticPanel inherits Rectangle {
                     text: "EASYWOLF DEVELOPER DIAGNOSTICS";
                     color: HudColors.text-heading;
                     font-size: 12px;
-                    font-weight: 700;
+                    font-weight: 600;
                     letter-spacing: 1px;
                     vertical-alignment: center;
                     overflow: elide;

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Makes the menu font from Selawik Regular (`selawk.ttf`, release 1.01).
+"""Makes a face of the menu font from Selawik release 1.01: the Regular (`selawk.ttf`)
+or the Semibold (`selawksb.ttf`), which the headings are set in.
 
     python3 tools/make_ui_font.py selawk.ttf crates/wolf-ui/fonts/EasyWolfUI-Regular.ttf
+    python3 tools/make_ui_font.py selawksb.ttf crates/wolf-ui/fonts/EasyWolfUI-Semibold.ttf
 
 Needs fontTools. It adds U+25CF, the password dot Slint always embeds, and
 renames the font: "Selawik" is a reserved name under its licence (OFL 1.1).
@@ -14,6 +16,8 @@ from fontTools.ttLib import TTFont
 
 FAMILY = "EasyWolf UI"
 DOT = 0x25CF
+# The style of a face, by its weight.
+STYLES = {400: "Regular", 600: "Semibold"}
 
 
 def main():
@@ -50,11 +54,13 @@ def main():
         if table.isUnicode():
             table.cmap[DOT] = name
 
+    # Read apart: a table that is loaded is written anew.
+    style = STYLES[TTFont(sys.argv[1])["OS/2"].usWeightClass]
     names = {
         1: FAMILY,
-        3: FAMILY + " Regular",
-        4: FAMILY,
-        6: "EasyWolfUI-Regular",
+        3: f"{FAMILY} {style}",
+        4: FAMILY if style == "Regular" else f"{FAMILY} {style}",
+        6: f"EasyWolfUI-{style}",
         16: FAMILY,
     }
     for record in list(font["name"].names):

@@ -1,6 +1,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+mod faces;
 mod sheet;
 mod text_size;
 mod titles;

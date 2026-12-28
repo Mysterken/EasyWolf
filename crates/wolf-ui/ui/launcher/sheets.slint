@@ -41,7 +41,7 @@ export component AddGameSheet inherits Sheet {
                 text: "Add Game Source";
                 color: Pal.text;
                 font-size: 18px;
-                font-weight: 700;
+                font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -126,7 +126,7 @@ export component DetailsSheet inherits Sheet {
                 text: "Edit Details";
                 color: Pal.text;
                 font-size: 18px;
-                font-weight: 700;
+                font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -151,7 +151,7 @@ export component DetailsSheet inherits Sheet {
                     text: "Engine: " + root.action-item.engine-label;
                     color: Pal.muted;
                     font-size: 11.5px;
-                    font-weight: 700;
+                    font-weight: 400;
                     vertical-alignment: center;
                 }
             }
@@ -176,7 +176,7 @@ export component DetailsSheet inherits Sheet {
                     text: "Controls: " + (root.action-item.controls-label == "" ? "found after the first launch" : root.action-item.controls-label);
                     color: Pal.muted;
                     font-size: 11.5px;
-                    font-weight: 700;
+                    font-weight: 400;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -193,7 +193,7 @@ export component DetailsSheet inherits Sheet {
                 text: "Title";
                 color: Pal.muted;
                 font-size: 12px;
-                font-weight: 700;
+                font-weight: 400;
             }
             title-field := FieldBox {
                 placeholder: "The game's own title";
@@ -208,7 +208,7 @@ export component DetailsSheet inherits Sheet {
                 text: "Game Version";
                 color: Pal.muted;
                 font-size: 12px;
-                font-weight: 700;
+                font-weight: 400;
             }
             version-field := FieldBox {
                 placeholder: "e.g. 1.05";
@@ -313,7 +313,7 @@ export component OptionsSheet inherits Sheet {
             text: "Library options";
             color: Pal.text;
             font-size: 19px;
-            font-weight: 700;
+            font-weight: 600;
         }
         options-list := VerticalLayout {
             spacing: 8px;
@@ -355,7 +355,7 @@ export component ImportSavesSheet inherits Sheet {
             text: "Import saves";
             color: Pal.text;
             font-size: 19px;
-            font-weight: 700;
+            font-weight: 600;
         }
         Text {
             text: "Pick the folder or the .zip that holds the saves. Your current saves are kept as a backup.";
@@ -406,7 +406,7 @@ export component AddPatchSheet inherits Sheet {
             text: "Add a patch";
             color: Pal.text;
             font-size: 19px;
-            font-weight: 700;
+            font-weight: 600;
         }
         Text {
             text: "Pick a patch folder or a .zip / .7z / .rar file to apply over this game.";
@@ -462,7 +462,7 @@ export component ConfirmRemoveSheet inherits Sheet {
                 art: root.confirm-item.title.art,
             };
             font-size: 19px;
-            weight: 700;
+            weight: 600;
         }
         UserText {
             text: root.confirm-item.remove-note;
@@ -518,7 +518,7 @@ export component ConfirmRemovePatchSheet inherits Sheet {
                 art: root.patch-items[root.confirm-remove-patch].name.art,
             };
             font-size: 19px;
-            weight: 700;
+            weight: 600;
         }
         Text {
             text: "This deletes the patch's files from the app. The game itself is not changed.";
@@ -573,7 +573,7 @@ export component ConfirmSavesSheet inherits Sheet {
         LabelView {
             label: root.confirm-saves-title;
             font-size: 17px;
-            weight: 700;
+            weight: 600;
         }
         Text {
             text: root.confirm-saves-detail;
@@ -627,7 +627,7 @@ export component SharedFolderSheet inherits Sheet {
             text: "Keep your games in a shared folder?";
             color: Pal.text;
             font-size: 17px;
-            font-weight: 700;
+            font-weight: 600;
             wrap: word-wrap;
         }
         UserText {
@@ -685,12 +685,12 @@ export component PostExtractSheet inherits Sheet {
             text: root.post-extract-heading;
             color: Pal.text;
             font-size: 17px;
-            font-weight: 700;
+            font-weight: 600;
         }
         LabelView {
             label: root.post-extract-title;
             font-size: 14px;
-            weight: 700;
+            weight: 600;
         }
         Text {
             text: "is installed and ready to play. Delete the original archive file to free storage space?";
@@ -757,7 +757,7 @@ export component ConfirmDuplicateSheet inherits Sheet {
             text: root.duplicate-exact ? "Already in Your Library" : "Game Already Added";
             color: Pal.text;
             font-size: 17px;
-            font-weight: 700;
+            font-weight: 600;
         }
         LabelView {
             height: 72px;
@@ -825,7 +825,7 @@ component PlatformRow inherits RowBox {
             text: root.title;
             color: Pal.text;
             font-size: 14px;
-            font-weight: 700;
+            font-weight: 400;
             overflow: elide;
         }
         UserText {
@@ -885,7 +885,7 @@ component ProfileHeading inherits Text {
     height: 16px;
     color: Pal.muted;
     font-size: 11.5px;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 // A part of the distribution profile shown only when `shown`: it takes no room otherwise.
@@ -1027,7 +1027,7 @@ export component ExportSheet inherits Sheet {
                         text: "Export / Package";
                         color: Pal.text;
                         font-size: 18px;
-                        font-weight: 700;
+                        font-weight: 600;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -1073,7 +1073,7 @@ export component ExportSheet inherits Sheet {
                             text: "Game Title";
                             color: Pal.muted;
                             font-size: 12px;
-                            font-weight: 700;
+                            font-weight: 600;
                         }
                         title-field := FieldBox {
                             placeholder: "The game's own title";
@@ -1093,7 +1093,7 @@ export component ExportSheet inherits Sheet {
                     text: "Platforms";
                     color: Pal.muted;
                     font-size: 12px;
-                    font-weight: 700;
+                    font-weight: 600;
                 }
                 windows-row := PlatformRow {
                     title: "Windows";
@@ -1133,7 +1133,7 @@ export component ExportSheet inherits Sheet {
                         text: "Output Folder";
                         color: Pal.muted;
                         font-size: 12px;
-                        font-weight: 700;
+                        font-weight: 600;
                     }
                     out-field := FieldBox {
                         placeholder: "Where the builds go";
@@ -1149,7 +1149,7 @@ export component ExportSheet inherits Sheet {
                         text: root.export-key == "" ? "Android Signing Key: Auto Creator Key" : "Android Signing Key (PEM file)";
                         color: Pal.muted;
                         font-size: 12px;
-                        font-weight: 700;
+                        font-weight: 400;
                     }
                     key-field := FieldBox {
                         placeholder: "Leave empty for the Auto Creator Key";
@@ -1169,7 +1169,7 @@ export component ExportSheet inherits Sheet {
                             text: "Distribution Profile";
                             color: Pal.text;
                             font-size: 14px;
-                            font-weight: 700;
+                            font-weight: 600;
                             overflow: elide;
                         }
                         UserText {
@@ -1480,7 +1480,7 @@ export component DropOfferSheet inherits Sheet {
                 text: "Game Added";
                 color: Pal.text;
                 font-size: 18px;
-                font-weight: 700;
+                font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
             }
