@@ -70,6 +70,7 @@ every pull request: formatting and clippy, the tests on Linux, Windows and macOS
 `cargo deny` every week (a new advisory does not wait for a push), scans the
 whole git history with gitleaks and checks the workflows with zizmor; the
 workflow actions are pinned to a commit hash, which Dependabot keeps current.
+Updates made by hand (`cargo update`, a new action pin) follow Dependabot's cooldown: take only releases at least 7 days old, unless a security fix or a fault you need fixed says otherwise.
 `.github/workflows/weekly.yml` runs, once a week, the libFuzzer targets of `fuzz/`, the unit
 untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-coverage floor
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
