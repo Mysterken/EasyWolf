@@ -26,8 +26,8 @@ pub const INPUT_RING_CAPACITY: usize = 600;
 const PAD_BUTTONS: u8 = 16;
 
 /// The input of the newest [`INPUT_RING_CAPACITY`] ticks, one [`InputSnapshot`] per tick,
-/// exported as `input.jsonl` ([`Self::recent_input_jsonl`]) and `mouse.jsonl`
-/// ([`Self::recent_mouse_jsonl`]). Keys are the logical buttons, `dik:0xNN` (a `DirectInput` key
+/// exported as `input.jsonl` (`recent_input_jsonl`) and `mouse.jsonl`
+/// (`recent_mouse_jsonl`). Keys are the logical buttons, `dik:0xNN` (a `DirectInput` key
 /// alone) and `pad:N` (gamepad button 1 to 16).
 #[derive(Debug, Default, Clone)]
 pub struct InputRing {
@@ -91,15 +91,15 @@ impl InputRing {
     /// each tick whose keys changed, the first line pressing every key held then. With
     /// `since_tick` the ticks before it are left out and the others are numbered from it (tick
     /// 0 is `since_tick`); without it the ticks are the host's own.
-    pub fn recent_input_jsonl(&self, since_tick: Option<u64>) -> String {
+    pub(crate) fn recent_input_jsonl(&self, since_tick: Option<u64>) -> String {
         key_lines(self.exported(since_tick))
     }
 
     /// The pointer as `mouse.jsonl` lines (`{"tick": N, "x": .., "y": .., "left": .., "right":
     /// .., "middle": .., "wheel": .., "dx": .., "dy": .., "inside": ..}`): the first tick, then
     /// each tick whose pointer changed (a turn of the wheel is a change). The ticks are numbered
-    /// as [`Self::recent_input_jsonl`] numbers them.
-    pub fn recent_mouse_jsonl(&self, since_tick: Option<u64>) -> String {
+    /// as `recent_input_jsonl` numbers them.
+    pub(crate) fn recent_mouse_jsonl(&self, since_tick: Option<u64>) -> String {
         mouse_lines(self.exported(since_tick))
     }
 }

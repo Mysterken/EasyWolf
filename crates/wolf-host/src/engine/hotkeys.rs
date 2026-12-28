@@ -107,7 +107,7 @@ impl EngineHost {
 
     /// How many lines the open tab of the developer panel scrolls through, for
     /// [`DiagnosticHud::handle_drag`] and [`DiagnosticHud::handle_scroll`]; 0 while closed.
-    pub fn hud_scroll_extent(&self) -> u32 {
+    pub(crate) fn hud_scroll_extent(&self) -> u32 {
         if !self.hud.is_open() {
             return 0;
         }
@@ -271,7 +271,7 @@ impl EngineHost {
     }
 
     /// The trace ring's lines, oldest first; empty while it is off.
-    pub fn recent_trace(&self) -> Vec<String> {
+    pub(crate) fn recent_trace(&self) -> Vec<String> {
         self.trace_ring
             .as_ref()
             .map_or_else(Vec::new, |(ring, _)| ring.borrow().lines())

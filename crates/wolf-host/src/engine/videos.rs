@@ -9,7 +9,7 @@
 //! video hands over its planes instead, which the renderer converts to RGB as
 //! it draws them; the picture's texture then keeps only the video's size, and
 //! its pixels are converted when something on the CPU reads them
-//! ([`EngineHost::sync_video_textures`]).
+//! (`sync_video_textures`).
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::video_worker::{AsyncVideoPlayer, Poll};
@@ -446,14 +446,14 @@ impl EngineHost {
     /// Brings the textures of [`Self::picture_textures`] up to the frames their videos show. A
     /// video the GPU draws from its planes converts them to RGB only here; every other texture
     /// is current already.
-    pub fn sync_video_textures(&mut self) {
+    pub(crate) fn sync_video_textures(&mut self) {
         let files: Vec<String> = self.videos.planes.keys().cloned().collect();
         for file in files {
             self.sync_video_texture(&file);
         }
     }
 
-    /// [`Self::sync_video_textures`] for the video `file`.
+    /// `sync_video_textures` for the video `file`.
     fn sync_video_texture(&mut self, file: &str) {
         let Some(picture) = self
             .videos

@@ -61,7 +61,7 @@ impl EngineHost {
 
     /// The pixel bytes of the textures in the caches a budget would bound (pictures, inline
     /// images, event sheets), for tests.
-    pub fn cached_texture_bytes(&self) -> usize {
+    pub(crate) fn cached_texture_bytes(&self) -> usize {
         self.picture_textures
             .values()
             .chain(self.event_textures.values())

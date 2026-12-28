@@ -573,7 +573,7 @@ pub struct EngineHost {
     /// The tile set of the map.
     pub tileset: WolfTileSet,
     /// The base tile set image.
-    pub base_texture: Texture,
+    base_texture: Texture,
     /// Autotile images by autotile number - 1.
     pub autotile_textures: Vec<Option<Texture>>,
     /// Animation frame drawn for every autotile: advances once every
@@ -604,7 +604,7 @@ pub struct EngineHost {
     leader_sprite: String,
     /// How the leader's sheet is laid out, from the name of its file
     /// ([`SheetLayout::from_path`]).
-    pub leader_layout: SheetLayout,
+    leader_layout: SheetLayout,
     /// The leader's sheet is in the game's archive and not fetched yet: it is
     /// asked for again every frame until it is here.
     leader_waiting: bool,
@@ -612,7 +612,7 @@ pub struct EngineHost {
     /// loaded from (command 270); empty for an unused slot.
     follower_sprites: [String; FOLLOWER_COUNT],
     /// As [`Self::leader_layout`], by party slot - 1.
-    pub follower_layouts: [SheetLayout; FOLLOWER_COUNT],
+    follower_layouts: [SheetLayout; FOLLOWER_COUNT],
     /// As [`Self::leader_waiting`], by party slot - 1.
     follower_waiting: [bool; FOLLOWER_COUNT],
     /// The followers' sheets by party slot - 1; `None` for an unused slot
@@ -632,11 +632,11 @@ pub struct EngineHost {
     pub camera: Camera2D,
     /// The map's panorama (遠景画像) and its image, drawn beneath the
     /// tilemap; a map may keep the previous one.
-    pub panorama_spec: Option<MapPanoramaSpec>,
+    panorama_spec: Option<MapPanoramaSpec>,
     /// The panorama's image, `None` when the map has none or it did not load.
-    pub panorama_texture: Option<Texture>,
+    panorama_texture: Option<Texture>,
     /// The panorama's auto-scroll so far, in pixels.
-    pub panorama_accum: (f32, f32),
+    panorama_accum: (f32, f32),
     /// The value of system variable 66 (panorama number) last applied: a
     /// script's write that differs from it switches the panorama
     /// ([`Self::update_panorama`]).
@@ -646,17 +646,17 @@ pub struct EngineHost {
     /// variables are, and the fog loads again from variable 61.
     pub fog: FogLayer,
     /// The fog layer's image, `None` when no fog is set or it did not load.
-    pub fog_texture: Option<Texture>,
+    fog_texture: Option<Texture>,
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
     /// The shape (width over height) of the screen the frame is shown on, while the player has
-    /// "Extend Map" on: the map is then drawn past the game's own frame ([`Self::extended_frame`]).
+    /// "Extend Map" on: the map is then drawn past the game's own frame ([`Self::shown_frame`]).
     /// `None` draws nothing extra.
     extend_aspect: Option<f32>,
     /// The map scene drawn for [`Self::extend_aspect`], at the game's resolution; `None` when the
     /// last frame had no use for it.
     extended_scene: Option<FrameBuffer>,
-    /// [`Self::extended_frame`]'s frame, kept to reuse its allocation.
+    /// The composed frame of an extended map, kept to reuse its allocation.
     extended_output: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
@@ -747,7 +747,7 @@ pub struct EngineHost {
     legacy_choice_window: bool,
     /// Where pictures are drawn against the scene and the windows; the game's
     /// own order ([`SystemInfo::legacy_windows`]), a host may override it.
-    pub picture_order: PictureOrder,
+    picture_order: PictureOrder,
     /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
     /// so far.
     pub inline_images: InlineImages,
@@ -789,9 +789,9 @@ pub struct EngineHost {
     /// What a keyboard input (command 122 source 3) gets without the input
     /// box ([`Self::interactive_text_input`] off, as in headless runs): this
     /// text, or a cancel when `None` (the default).
-    pub text_input_answer: Option<String>,
+    text_input_answer: Option<String>,
     /// Whether keyboard inputs open [`Self::text_entry`] and wait for the
-    /// player (the windowed host) instead of [`Self::text_input_answer`].
+    /// player (the windowed host) instead of `text_input_answer`.
     pub interactive_text_input: bool,
     /// The input box while a keyboard input waits on the player.
     pub text_entry: Option<TextEntry>,
@@ -800,11 +800,11 @@ pub struct EngineHost {
     /// Why the engine stopped the game on its own, if it did: the game read
     /// protected data that is not a font. [`Self::should_exit`] is set with it,
     /// and the shell tells the player the refusal.
-    pub halted_by: Option<Refusal>,
+    halted_by: Option<Refusal>,
     /// The guard on the game's files, to learn whether a read met protected data.
     protection_guard: Option<Arc<ProtectionGuard>>,
     /// The read-ahead cache below the guard: the files a map refers to are read on worker threads
-    /// when it is entered ([`Self::prefetch_scene`]).
+    /// when it is entered (`prefetch_scene`).
     warm_files: Option<Arc<crate::WarmFiles>>,
     /// How many times the game has gone back to its title (command 174), so
     /// that a shell can tell a restart from a game still running.
@@ -941,7 +941,7 @@ pub struct EngineHost {
     assist_pulse: (bool, bool),
     /// Touch navigation, an `EasyWolf` host option and not Game.exe's
     /// behaviour: while a script screen waits for the basic keys
-    /// ([`Self::script_ui_active`]), a drag ([`Self::assist_swipes`]) is
+    /// ([`Self::script_ui_active`]), a drag (`assist_swipes`) is
     /// direction presses and a tap ([`Self::assist_tap`]) is a Confirm press.
     /// Off here; the touch front ends turn it on. Not persisted yet: the
     /// player settings will make it a saved setting.
@@ -1099,7 +1099,7 @@ impl EngineHost {
         Self::build(loaded, prep, Box::new(NullAudio))
     }
 
-    /// [`Self::new`] and [`Self::from_prepared`]: the engine of `loaded` with the skin, fonts and
+    /// [`Self::new`] and `from_prepared`: the engine of `loaded` with the skin, fonts and
     /// shadows `prep` read.
     #[allow(
         clippy::too_many_lines,

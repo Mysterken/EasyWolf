@@ -772,7 +772,8 @@ impl EngineHost {
     }
 
     /// The `output_size` the last [`Self::render_frame_at`] was given.
-    pub fn output_size(&self) -> Option<(u32, u32)> {
+    #[cfg(any(feature = "gpu", test))]
+    pub(crate) fn output_size(&self) -> Option<(u32, u32)> {
         self.motion.output_size
     }
 

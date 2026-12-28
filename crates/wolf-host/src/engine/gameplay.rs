@@ -666,7 +666,7 @@ impl EngineHost {
 
     /// Answers a keyboard input the events wait on: through the input box
     /// when [`Self::interactive_text_input`], else with
-    /// [`Self::text_input_answer`] at once.
+    /// `text_input_answer` at once.
     pub(super) fn answer_text_input(&mut self) {
         let Some(request) = self.events.world.text_input.request() else {
             self.text_entry = None;
@@ -822,7 +822,7 @@ impl EngineHost {
     /// limit. Nothing the game does depends on it: a file not read ahead yet is read when it is
     /// asked for, with the same bytes, and an image not decoded yet is decoded then, to the same
     /// pixels.
-    pub fn prefetch_scene(&self) {
+    pub(crate) fn prefetch_scene(&self) {
         let Some(warm) = &self.warm_files else {
             return;
         };

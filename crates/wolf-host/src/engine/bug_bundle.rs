@@ -365,7 +365,8 @@ impl EngineHost {
     }
 
     /// Whether Developer Mode's recording is on.
-    pub fn developer_recording_enabled(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn developer_recording_enabled(&self) -> bool {
         self.developer_recording.is_some()
     }
 
@@ -466,7 +467,8 @@ impl EngineHost {
     }
 
     /// The tick of the pre-state a bug bundle would start its replay from.
-    pub fn pre_state_tick(&self) -> Option<u64> {
+    #[cfg(test)]
+    pub(crate) fn pre_state_tick(&self) -> Option<u64> {
         self.developer_recording
             .as_ref()
             .and_then(|recording| recording.pre_state())
@@ -475,7 +477,7 @@ impl EngineHost {
 
     /// The recorded keys as `input.jsonl` ([`InputRing::recent_input_jsonl`]); empty while
     /// Developer Mode does not record.
-    pub fn recent_input_jsonl(&self, since_tick: Option<u64>) -> String {
+    pub(crate) fn recent_input_jsonl(&self, since_tick: Option<u64>) -> String {
         self.developer_recording
             .as_ref()
             .map(|recording| recording.inputs.recent_input_jsonl(since_tick))
@@ -484,7 +486,7 @@ impl EngineHost {
 
     /// The recorded pointer as `mouse.jsonl` ([`InputRing::recent_mouse_jsonl`]); empty while
     /// Developer Mode does not record.
-    pub fn recent_mouse_jsonl(&self, since_tick: Option<u64>) -> String {
+    pub(crate) fn recent_mouse_jsonl(&self, since_tick: Option<u64>) -> String {
         self.developer_recording
             .as_ref()
             .map(|recording| recording.inputs.recent_mouse_jsonl(since_tick))

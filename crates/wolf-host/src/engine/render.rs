@@ -407,7 +407,7 @@ impl EngineHost {
 
     /// Draws the windows `scale` times larger than the scene (at least 1);
     /// [`Self::presentation`] is the frame to show.
-    pub fn set_ui_scale(&mut self, scale: u32) {
+    pub(crate) fn set_ui_scale(&mut self, scale: u32) {
         let scale = scale.max(1);
         if scale != self.ui_scale {
             // The frame shown is another one, rendered or not.
@@ -418,7 +418,7 @@ impl EngineHost {
 
     /// Turns "Extend Map" on for a screen of shape `aspect` (width over height), or off with `None`.
     /// While on, a screen wider or taller than the game's draws more of the map around the game's
-    /// frame: see [`Self::extended_frame`].
+    /// frame: see [`Self::shown_frame`].
     pub fn set_extend_aspect(&mut self, aspect: Option<f32>) {
         let aspect = aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0);
         let changed = aspect != self.extend_aspect;
@@ -441,7 +441,8 @@ impl EngineHost {
     /// when "Extend Map" is off, the screen has the game's shape, or the frame has no map scene to
     /// extend (a frozen screen, a transition's first run, a zoomed map, which stays inside the
     /// game's frame).
-    pub fn extended_frame(&mut self) -> Option<&FrameBuffer> {
+    #[cfg(test)]
+    pub(crate) fn extended_frame(&mut self) -> Option<&FrameBuffer> {
         self.extended_scene.as_ref()?;
         self.composite_extended_output();
         if self.ui_scale > 1 {
@@ -548,7 +549,7 @@ impl EngineHost {
     /// the moving pictures are drawn that far along, and a jump (a transfer, a teleport) is
     /// drawn at once. `render_dt`, the time since the previous frame, moves
     /// [`Self::camera_smoothing`] on. `output_size` is the size in display pixels the frame is
-    /// shown at ([`Self::output_size`]): with [`Self::subpixel_scrolling`] on, a GPU renderer
+    /// shown at (`output_size`): with [`Self::subpixel_scrolling`] on, a GPU renderer
     /// draws a scene frame at that size.
     ///
     /// Only what is drawn changes, never the game's state.
@@ -1309,7 +1310,7 @@ impl WindowsPass {
     }
 }
 
-/// The camera of the map scene past the game's frame for [`EngineHost::extended_frame`]: `camera`
+/// The camera of the map scene past the game's frame for [`EngineHost::shown_frame`]: `camera`
 /// widened to a screen of shape `aspect` (width over height). `None` when "Extend Map" is off or
 /// the map is zoomed (`aspect` is `None`), or the screen has the game's own shape.
 pub(super) fn extended_view(
@@ -1423,7 +1424,7 @@ fn draw_scene_frame(
     }
 }
 
-/// Draws the map scene past the game's frame for [`EngineHost::extended_frame`] into `slot` with
+/// Draws the map scene past the game's frame for [`EngineHost::shown_frame`] into `slot` with
 /// the camera `wide` (`camera` widened), and tones it. The game's frame is the part of it that starts
 /// at `inset`; the panorama and fog, which a frame anchors to its own corner, are moved so that
 /// part shows what the game's own frame does.

@@ -28,7 +28,7 @@ pub use crate::probe_cursor::{
 use crate::probe_cursor::{Outcome, discover};
 
 /// Ticks a key is held in a probe; the host's own press (one tick of the key,
-/// [`crate::EngineHost::assist_swipes`]) is the same, so a replay is the probe.
+/// `assist_swipes`) is the same, so a replay is the probe.
 pub const PRESS_TICKS: u32 = 1;
 /// Ticks the pictures must stay as they are for a press to be settled.
 pub const SETTLE_TICKS: u32 = 3;

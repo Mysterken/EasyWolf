@@ -1,7 +1,7 @@
 //! The slow, thread-agnostic part of building an [`EngineHost`]: the window skin, the fonts and
 //! the shadow images of a game, which are read and parsed from its files. [`EnginePrep`] holds
 //! them as plain data, so a front end can make them on a worker thread while the screen stays
-//! responsive and finish the engine ([`EngineHost::from_prepared`]) on the thread that owns it.
+//! responsive and finish the engine (`from_prepared`) on the thread that owns it.
 
 use wolf_core::CompatProfile;
 use wolf_render::{FontEngine, Texture, WindowSkin};
@@ -132,7 +132,8 @@ impl EngineHost {
 
     /// [`EngineHost::new`] with the skin, the fonts and the shadows already read ([`EnginePrep`]),
     /// so that nothing slow is left to do. `loaded` must be the game `prep` was made for.
-    pub fn from_prepared(loaded: LoadedGame, prep: EnginePrep) -> Self {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_prepared(loaded: LoadedGame, prep: EnginePrep) -> Self {
         Self::build(loaded, prep, Box::new(wolf_core::NullAudio))
     }
 }
