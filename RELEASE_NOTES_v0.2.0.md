@@ -1,8 +1,8 @@
-# EasyWolf 0.1.1
+# EasyWolf 0.2.0
 
-A fix release: the game library now behaves like a computer program on Windows,
-Linux and macOS, and games made with WOLF RPG Editor 3.740 play with its
-changes on every system.
+The game library now behaves like a computer program on Windows, Linux and
+macOS, and games made with WOLF RPG Editor 3.740 play with its changes on every
+system.
 
 ## Fixed
 
