@@ -61,10 +61,51 @@ fn pixels(logical: f64, scale: f64) -> u32 {
     (logical * scale).round().max(1.0) as u32
 }
 
-/// Sizes and places `window`, still hidden, on the screen it opens on. Where the system tells no
-/// screen it is left as it was asked for.
-pub fn fit_to_screen(window: &Window) {
-    let scale = window.scale_factor();
+/// The inside of a game's window whose picture is `size`: `size` itself when it fits `screen`
+/// with its `frame`, else the largest size of the same proportions that does.
+pub fn fit_keeping_aspect(size: (u32, u32), screen: (u32, u32), frame: (u32, u32)) -> (u32, u32) {
+    let room = (
+        screen.0.saturating_sub(frame.0),
+        screen.1.saturating_sub(frame.1),
+    );
+    let fits = size.0 <= room.0 && size.1 <= room.1;
+    if fits || room.0 == 0 || room.1 == 0 || size.0 == 0 || size.1 == 0 {
+        return size;
+    }
+    let (w, h) = (u64::from(size.0), u64::from(size.1));
+    let narrowed = |value: u64| u32::try_from(value).unwrap_or(u32::MAX).max(1);
+    let by_width = (room.0, narrowed(h * u64::from(room.0) / w));
+    if by_width.1 <= room.1 {
+        by_width
+    } else {
+        (narrowed(w * u64::from(room.1) / h), room.1)
+    }
+}
+
+/// Shrinks a game's window whose inside is `size` to fit the screen it is on, keeping the
+/// picture's proportions, and brings it wholly onto that screen. A window that fits is left
+/// alone.
+pub fn shrink_to_screen(window: &Window, size: PhysicalSize<u32>) {
+    let Some(screen) = usable_screen(window) else {
+        return;
+    };
+    let frame = frame_of(window);
+    let fitted = fit_keeping_aspect((size.width, size.height), screen.size, frame);
+    if fitted == (size.width, size.height) {
+        return;
+    }
+    let _ = window.request_inner_size(PhysicalSize::new(fitted.0, fitted.1));
+    let middle = |origin: i32, room: u32, taken: u32| {
+        origin.saturating_add(i32::try_from(room.saturating_sub(taken) / 2).unwrap_or(0))
+    };
+    window.set_outer_position(PhysicalPosition::new(
+        middle(screen.position.0, screen.size.0, fitted.0 + frame.0),
+        middle(screen.position.1, screen.size.1, fitted.1 + frame.1),
+    ));
+}
+
+/// What the title bar and borders add to the inside of `window`, in physical pixels.
+fn frame_of(window: &Window) -> (u32, u32) {
     let inner = window.inner_size();
     let outer = window.outer_size();
     let mut frame = (
@@ -73,8 +114,16 @@ pub fn fit_to_screen(window: &Window) {
     );
     if frame.1 == 0 {
         // The window manager adds the title bar only once the window shows: leave it room.
-        frame.1 = pixels(TITLE_BAR, scale);
+        frame.1 = pixels(TITLE_BAR, window.scale_factor());
     }
+    frame
+}
+
+/// Sizes and places `window`, still hidden, on the screen it opens on. Where the system tells no
+/// screen it is left as it was asked for.
+pub fn fit_to_screen(window: &Window) {
+    let scale = window.scale_factor();
+    let frame = frame_of(window);
     let Some(placed) = placement(usable_screen(window), scale, frame) else {
         return;
     };
@@ -199,6 +248,26 @@ mod tests {
         let placed = on((-2560, 100), (2560, 1400), 1.0, FRAME);
         assert_eq!(placed.size, (1280, 720));
         assert_eq!(placed.position, (-1928, 420));
+    }
+
+    #[test]
+    fn a_game_wider_than_the_screen_shrinks_and_keeps_its_proportions() {
+        // A 1280 x 960 picture on a portrait 1080 x 1872 screen.
+        assert_eq!(
+            fit_keeping_aspect((1280, 960), (1080, 1872), FRAME),
+            (1064, 798)
+        );
+        // A tall one on a short screen is held by the height.
+        assert_eq!(
+            fit_keeping_aspect((480, 960), (1366, 728), FRAME),
+            (344, 689)
+        );
+        // One that fits is left alone, and so is a screen that says nothing.
+        assert_eq!(
+            fit_keeping_aspect((640, 480), (1920, 1032), FRAME),
+            (640, 480)
+        );
+        assert_eq!(fit_keeping_aspect((640, 480), (0, 0), FRAME), (640, 480));
     }
 
     #[test]

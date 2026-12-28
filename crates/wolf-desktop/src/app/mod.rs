@@ -30,6 +30,7 @@ use crate::input_map::{
     InputMap, NoClipChord, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key,
     is_frame_step_key, system_key,
 };
+use crate::library_window;
 use crate::options::{PacingOptions, RendererChoice, TimerMode};
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
@@ -734,6 +735,7 @@ impl DesktopApp {
         if let Some(applied) = window.request_inner_size(size) {
             presenter.resize(applied);
         }
+        library_window::shrink_to_screen(&window, size.to_physical(window.scale_factor()));
         window.request_redraw();
     }
 
@@ -1040,6 +1042,9 @@ impl ApplicationHandler for DesktopApp {
                 return;
             }
         };
+        if window.fullscreen().is_none() {
+            library_window::shrink_to_screen(&window, size.to_physical(window.scale_factor()));
+        }
         // The player's look and vsync from the start: the swapchain is configured once, not with
         // the defaults first and again on the first frame.
         let settings = PresenterSettings {

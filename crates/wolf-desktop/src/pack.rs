@@ -219,7 +219,7 @@ impl Outcome {
         let mut lines: Vec<String> = self
             .done
             .iter()
-            .map(|(target, path)| format!("{}: {}", target.label(), path.display()))
+            .map(|(target, path)| format!("{}: {}", target.label(), plain_path(path).display()))
             .collect();
         lines.extend(
             self.failed
@@ -347,7 +347,22 @@ pub fn default_out_dir(game_root: &Path, safe_name: &str, home: Option<&Path>) -
         .filter(|desktop| desktop.is_dir())
         .or_else(|| game_root.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("EasyWolf-Exports").join(safe_name)
+    plain_path(&base.join("EasyWolf-Exports").join(safe_name))
+}
+
+/// `path` as a person writes it: without the `\\?\` form Windows gives a resolved path.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        // Only a drive letter has a plain form; a volume GUID does not.
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -799,13 +814,13 @@ pub fn open_folder(folder: &Path) -> Result<(), String> {
 pub fn run_cli(request: &PackRequest, cache: Option<PathBuf>) -> Result<(), String> {
     let outcome = run_with_network(request, cache, &mut |text| println!("{text}"))?;
     for (target, path) in &outcome.done {
-        println!("{}: {}", target.label(), path.display());
+        println!("{}: {}", target.label(), plain_path(path).display());
     }
     for note in &outcome.notes {
         println!("note: {note}");
     }
     if outcome.failed.is_empty() {
-        println!("Done: {}", request.out.display());
+        println!("Done: {}", plain_path(&request.out).display());
         Ok(())
     } else {
         Err(outcome
@@ -870,6 +885,18 @@ mod tests {
     impl Fetch for NoNetwork {
         fn get(&self, url: &str, _limit: u64) -> Result<Vec<u8>, String> {
             panic!("no request expected: {url}")
+        }
+    }
+
+    #[test]
+    fn a_resolved_windows_path_is_shown_plain() {
+        for (from, to) in [
+            (r"\\?\C:\Games\Out", r"C:\Games\Out"),
+            (r"\\?\UNC\host\share\Out", r"\\host\share\Out"),
+            (r"\\?\Volume{a}\Out", r"\\?\Volume{a}\Out"),
+            ("/home/p/Out", "/home/p/Out"),
+        ] {
+            assert_eq!(plain_path(Path::new(from)), PathBuf::from(to), "{from}");
         }
     }
 
