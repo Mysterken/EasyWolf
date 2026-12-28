@@ -895,8 +895,6 @@ pub struct GpuPresenter {
     game_rgb: bool,
     /// The frame, packed for upload; kept to be reused.
     bytes: Vec<u8>,
-    /// The launcher's pixels, as the scene draws them; empty outside the launcher.
-    launcher_pixels: Vec<u32>,
     /// Frames in a row for which the surface was outdated or lost.
     lost_frames: u32,
     /// Frames in a row that failed otherwise.
@@ -1035,7 +1033,6 @@ impl GpuPresenter {
             uploaded: None,
             game_rgb: false,
             bytes: Vec::new(),
-            launcher_pixels: Vec::new(),
             lost_frames: 0,
             failed_frames: 0,
             scale_mode: ScaleMode::default(),
@@ -1133,10 +1130,9 @@ impl GpuPresenter {
         if !self.configured || frame.width == 0 || frame.height == 0 {
             return Outcome::Skipped;
         }
-        // The launcher's screen-sized pixels are not needed while a game runs.
+        // The launcher's screen-sized texture is not needed while a game runs.
         if self.launcher.is_some() {
             self.launcher = None;
-            self.launcher_pixels = Vec::new();
         }
         let size = (frame.width, frame.height);
         // A new filter is a new sampler, which the pictures' bind groups hold: they are made again.
@@ -1187,7 +1183,6 @@ impl GpuPresenter {
         }
         if self.launcher.is_some() {
             self.launcher = None;
-            self.launcher_pixels = Vec::new();
         }
         if self.pass.set_filter(&self.device, self.filter_mode) {
             self.game = None;
@@ -1239,18 +1234,16 @@ impl GpuPresenter {
         let size = (self.config.width, self.config.height);
         // Whatever game comes next is not the one whose frame the game texture holds.
         self.uploaded = None;
-        self.launcher_pixels
-            .resize(size.0 as usize * size.1 as usize, 0);
-        scene.draw(&mut self.launcher_pixels, size.0, size.1);
         let picture = self
             .pass
             .picture(&self.device, &mut self.launcher, "launcher screen", size);
+        // The launcher's own buffer, red first: no second frame is made of it.
         write_texture(
             &self.queue,
             &picture.texture,
             size,
             4,
-            bytemuck::cast_slice(&self.launcher_pixels),
+            scene.frame_bytes(size.0, size.1),
         );
         self.hud.images.clear();
         self.layer.update(&self.device, &self.queue, layer, size);
@@ -1269,7 +1262,8 @@ impl GpuPresenter {
                 FilterMode::Nearest,
             ),
         };
-        let rgb = shown == Shown::Game && self.game_rgb;
+        // The launcher's frame holds red first, a game's packed one blue first.
+        let rgb = shown == Shown::Launcher || self.game_rgb;
         let uniforms = FrameUniforms::new(source, target, scale, portrait)
             .with_filter(filter)
             .with_rgb(rgb)

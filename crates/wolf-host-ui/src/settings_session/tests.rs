@@ -981,7 +981,10 @@ fn reopening_the_modal_reuses_it_and_draws_it_as_a_new_one() {
     close_and_compose(&mut session);
     assert!(!session.freezes_game());
     assert!(!session.is_animating());
-    let parked = session.slint_parked.as_ref().expect("kept for the next time");
+    let parked = session
+        .slint_parked
+        .as_ref()
+        .expect("kept for the next time");
     assert_eq!(parked.frame_len(), 0, "without its frame");
     assert!(
         session.layer().pixels().iter().all(|p| p.a == 0),

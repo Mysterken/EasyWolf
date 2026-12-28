@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# The launcher's frame is handed to a GPU upload as bytes, uncopied.
+bytemuck = "1.25.2"
 wolf-core = { path = "../wolf-core" }
 wolf-render = { path = "../wolf-render" }
 wolf-host = { path = "../wolf-host" }

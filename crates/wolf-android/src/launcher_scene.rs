@@ -904,6 +904,12 @@ impl LauncherScene {
         self.screen.render(pixels, width, height);
     }
 
+    /// The frame [`Self::draw`] writes, as the screen holds it (see
+    /// [`SlintLauncher::frame_bytes`]).
+    pub fn frame_bytes(&mut self, width: u32, height: u32) -> &[u8] {
+        self.screen.frame_bytes(width, height)
+    }
+
     /// The words of the question or sheet that is up (see [`SlintLauncher::dialog_text`]).
     #[cfg(test)]
     pub fn dialog_text_for_test(&self) -> String {

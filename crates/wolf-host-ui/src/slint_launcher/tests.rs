@@ -209,6 +209,21 @@ fn select_swaps_the_layout_and_the_shoulders_step_the_order() {
 }
 
 #[test]
+fn the_frames_own_bytes_are_the_frame_drawn_into_pixels() {
+    let mut launcher = launcher(3, SIZES[2]);
+    let mut pixels = vec![0u32; 960 * 540];
+    launcher.render(&mut pixels, 960, 540);
+    let from_bytes: Vec<u32> = launcher
+        .frame_bytes(960, 540)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]))
+        .collect();
+    assert_eq!(from_bytes, pixels);
+}
+
+#[test]
 fn the_search_row_opens_and_closes_with_the_x_button() {
     let mut launcher = launcher(3, (960, 540));
     assert!(!launcher.is_search_open());

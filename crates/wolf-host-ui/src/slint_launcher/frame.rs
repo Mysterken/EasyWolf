@@ -4,6 +4,11 @@
 use super::*;
 use crate::slint_ui::{SheetControl, SheetKeys};
 
+/// A pixel of the launcher's frame as `0x00RRGGBB`.
+fn opaque(pixel: PremultipliedRgbaColor) -> u32 {
+    u32::from(pixel.red) << 16 | u32::from(pixel.green) << 8 | u32::from(pixel.blue)
+}
+
 impl SlintLauncher {
     /// Sets the size of the window the launcher is drawn for, in pixels. A size it already has is
     /// left alone; a new one draws the launcher again in full.
@@ -190,10 +195,19 @@ impl SlintLauncher {
         let drew = self.refresh();
         self.fresh = false;
         for (target, pixel) in output.iter_mut().zip(&self.buffer) {
-            *target =
-                u32::from(pixel.red) << 16 | u32::from(pixel.green) << 8 | u32::from(pixel.blue);
+            *target = opaque(*pixel);
         }
         drew
+    }
+
+    /// [`Self::render`] without a second frame's worth of pixels: the launcher's own buffer
+    /// as it is, row-major, `width * height` pixels of red, green, blue and alpha bytes (the
+    /// launcher is opaque), for a front end that uploads it to a texture.
+    pub fn frame_bytes(&mut self, width: u32, height: u32) -> &[u8] {
+        self.resize(width, height);
+        self.refresh();
+        self.fresh = false;
+        bytemuck::cast_slice(&self.buffer)
     }
 }
 
