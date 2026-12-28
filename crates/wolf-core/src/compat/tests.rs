@@ -601,3 +601,22 @@ fn common_events_follow_the_map_from_build_3_170() {
         "the engine's own executable says nothing"
     );
 }
+
+#[test]
+fn pen_y_record_order_follows_the_executable_and_the_data() {
+    use wolf_parsers::ExeVersion;
+    let before = |data: i32, build: Option<(u16, u16)>| {
+        CompatProfile::from_adjusted_version(data, 0xC4)
+            .with_executable(build.map(|(major, minor)| ExeVersion { major, minor }))
+            .pen_y_records_before_move
+    };
+    assert!(!before(367, Some((3, 634))));
+    assert!(!before(367, Some((3, 666))));
+    assert!(before(367, Some((3, 678))));
+    assert!(before(367, Some((3, 691))));
+    assert!(!before(365, Some((3, 691))));
+    assert!(!before(224, Some((2, 24))));
+    assert!(!before(229, Some((1, 0))));
+    assert!(before(366, None));
+    assert!(!before(365, None));
+}

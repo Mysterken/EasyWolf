@@ -15,6 +15,9 @@ system.
 - The edge around smoothed text (`\E`) is as heavy as the original's: at 1 and
   4 pixels wide it now fills the corners and no longer turns faint along soft
   letter edges.
+- Text moved up or down with `\my` or `\ay`, such as the numbers on a status
+  panel, stands where the original puts it. In most games made before editor
+  3.678 these lines were a few pixels too low or too high.
 - In games made with editor 2.x, a moved picture still stays attached to the
   map after F12 or a return to the title.
 - On Windows, Linux and macOS, music and video sound recorded at another rate

@@ -179,6 +179,14 @@ pub const RUBY_WHOLE_MESSAGE_VERSION: i32 = 226;
 /// Below this version (3.66) a line holding nothing takes no line spacing.
 pub const EMPTY_LINE_SPACING_VERSION: i32 = 366;
 
+/// First `adjusted_version` (3.66) whose `\ay[n]` and `\my[n]` record the line before they move
+/// the pen, on an executable that knows the rule ([`CompatProfile::pen_y_records_before_move`]).
+pub const PEN_Y_RECORDS_BEFORE_MOVE_VERSION: i32 = 366;
+
+/// First Ver 3 build seen with that order: 3.666 and earlier record after the move whatever the
+/// data says.
+pub const PEN_Y_RECORDS_BEFORE_MOVE_FIRST_BUILD: u16 = 678;
+
 /// First `adjusted_version` (3.34) whose stand-in for a font name the host does not know is the
 /// UI face rather than the fixed-pitch Japanese one. Below it the runtime hands the name to GDI
 /// with a fixed-pitch request, as a 3.27 game shows; the data of 3.34 is the oldest seen to take
@@ -383,6 +391,10 @@ pub struct CompatProfile {
     /// A line with no character, image or pen move takes no line spacing
     /// ([`EMPTY_LINE_SPACING_VERSION`]).
     pub empty_line_skips_spacing: bool,
+    /// `\ay[n]` and `\my[n]` record the line's top and height before they move the pen rather
+    /// than after, which sets how tall a text box is when a line ends in one
+    /// ([`PEN_Y_RECORDS_BEFORE_MOVE_VERSION`], [`PEN_Y_RECORDS_BEFORE_MOVE_FIRST_BUILD`]).
+    pub pen_y_records_before_move: bool,
     /// A named font found nowhere takes the UI face before the fixed-pitch Japanese one
     /// ([`UI_FONT_STAND_IN_VERSION`]); below it the fixed-pitch face comes first.
     pub unknown_font_takes_ui_face: bool,
@@ -551,6 +563,7 @@ impl CompatProfile {
             space_advance_half_round: false,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
+            pen_y_records_before_move: adjusted_version >= PEN_Y_RECORDS_BEFORE_MOVE_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             scripts_read_start_facing: adjusted_version >= START_FACING_READ_VERSION,
@@ -674,6 +687,12 @@ impl CompatProfile {
                 };
             }
             self.nearest_pixel_centre = version.major >= 3;
+            if version.is_pre_v220_game()
+                || version.major == 2
+                || (version.major == 3 && version.minor < PEN_Y_RECORDS_BEFORE_MOVE_FIRST_BUILD)
+            {
+                self.pen_y_records_before_move = false;
+            }
             if version.major > 3 || (version.major == 3 && version.minor >= PMA_PICTURE_FIRST_BUILD)
             {
                 self.pma_picture_textures = true;

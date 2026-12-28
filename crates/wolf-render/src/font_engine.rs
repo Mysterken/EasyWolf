@@ -270,6 +270,8 @@ pub struct FontEngine {
     space_advance_half_round: bool,
     /// `\ay[n]` resets the line's height so far (a rule of the game's editor version).
     ay_resets_line_height: bool,
+    /// Set by [`Self::set_pen_y_records_before_move`].
+    pub(crate) pen_y_records_before_move: bool,
     /// Whether a line holding nothing takes no line spacing
     /// ([`Self::set_empty_line_skips_spacing`]).
     empty_line_skips_spacing: bool,
@@ -400,6 +402,7 @@ impl FontEngine {
             bordered_space_zero: false,
             space_advance_half_round: false,
             ay_resets_line_height: true,
+            pen_y_records_before_move: false,
             empty_line_skips_spacing: true,
             code_page_slots: [false; FONT_SLOTS],
             deferred: RefCell::new(None),
@@ -727,6 +730,11 @@ impl FontEngine {
     /// Whether `\ay[n]` resets the line's height so far.
     pub(crate) fn ay_resets_line_height(&self) -> bool {
         self.ay_resets_line_height
+    }
+
+    /// Sets whether `\ay[n]` and `\my[n]` record the line before moving the pen; off by default.
+    pub fn set_pen_y_records_before_move(&mut self, on: bool) {
+        self.pen_y_records_before_move = on;
     }
 
     /// Sets whether a line with no character, image or pen move takes no line spacing, as

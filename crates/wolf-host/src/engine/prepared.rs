@@ -64,6 +64,7 @@ impl EnginePrep {
         fonts.set_space_advance_half_round(loaded.system_info.compat.space_advance_half_round);
         fonts.set_ay_resets_line_height(loaded.system_info.compat.ay_resets_line_height);
         fonts.set_empty_line_skips_spacing(loaded.system_info.compat.empty_line_skips_spacing);
+        fonts.set_pen_y_records_before_move(loaded.system_info.compat.pen_y_records_before_move);
         fonts.set_line_spacing(loaded.system_info.line_spacing);
         fonts.set_resolution_multiplier(crate::engine::native_text_scale(
             u32::try_from(loaded.system_info.screen_width).unwrap_or(0),
