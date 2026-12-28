@@ -7149,6 +7149,7 @@ dependencies = [
  "fontdb",
  "image",
  "log",
+ "memmap2",
  "miniz_oxide 0.9.1",
  "pretty_assertions",
  "rars",

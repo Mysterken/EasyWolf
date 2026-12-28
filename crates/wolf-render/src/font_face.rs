@@ -25,8 +25,9 @@
 //! again.
 
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
+use crate::font_data::FontData;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
 use skrifa::raw::tables::cmap::Cmap;
@@ -83,7 +84,7 @@ pub struct GlyphBitmap {
 
 /// One face of a font file. Cheap to share behind an `Arc`: drawing takes `&self`.
 pub struct FontFace {
-    bytes: Arc<Vec<u8>>,
+    bytes: FontData,
     index: u32,
     name: Option<String>,
     /// The horizontal line metrics in font units, and the font's units per em.
@@ -129,6 +130,11 @@ impl FontFace {
 
     /// [`Self::from_bytes`] keeping `bytes` without a copy.
     pub fn from_vec(bytes: Vec<u8>, index: u32) -> Result<Self, FaceError> {
+        Self::from_data(bytes.into(), index)
+    }
+
+    /// [`Self::from_bytes`] sharing `bytes`.
+    pub fn from_data(bytes: FontData, index: u32) -> Result<Self, FaceError> {
         let font = FontRef::from_index(&bytes, index).map_err(|e| FaceError(e.to_string()))?;
         let units_per_em = font
             .head()
@@ -179,8 +185,13 @@ impl FontFace {
             has_vdmx: font.table_data(Tag::new(b"VDMX")).is_some(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
-            bytes: Arc::new(bytes),
+            bytes,
         })
+    }
+
+    /// The file the face is parsed from.
+    pub(crate) fn data(&self) -> FontData {
+        self.bytes.clone()
     }
 
     /// This face with its printable ASCII drawn by the half-width forms its `hwid` feature
@@ -197,7 +208,7 @@ impl FontFace {
             }
         }
         Self {
-            bytes: Arc::clone(&self.bytes),
+            bytes: self.bytes.clone(),
             name: self.name.clone(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
@@ -404,7 +415,12 @@ impl FontFace {
     /// The bytes the face holds: the file and the character map (the hinting state of the sizes
     /// drawn hinted is not counted).
     pub fn held_bytes(&self) -> usize {
-        self.bytes.capacity() + self.glyphs.capacity() * size_of::<(char, NonZeroU16)>()
+        let file = if self.bytes.is_mapped() {
+            0
+        } else {
+            self.bytes.len()
+        };
+        file + self.glyphs.capacity() * size_of::<(char, NonZeroU16)>()
     }
 
     /// `c` outlined at `px` pixels per em and filled, unhinted. A character the face lacks is drawn

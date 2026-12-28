@@ -62,6 +62,7 @@ pub mod entity;
 pub mod error;
 pub mod fog;
 pub mod font;
+mod font_data;
 pub mod font_engine;
 pub mod font_face;
 pub mod framebuffer;
@@ -115,6 +116,7 @@ pub use entity::{
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};
 pub use font::GLYPH_SIZE;
+pub use font_data::{FontData, FontInput};
 #[cfg(feature = "mem-stats")]
 pub use font_engine::FontMemory;
 pub use font_engine::{

@@ -60,6 +60,8 @@ fontdb = { version = "0.24", default-features = false, features = ["std"] }
 # system font folders and fontconfig's configuration, in pure Rust.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontdb = { version = "0.24", features = ["fs", "memmap", "fontconfig"] }
+# Android's system fonts are mapped, not read (`fonts::mapped`); `fontdb` uses it too.
+memmap2 = "0.9"
 # Texture decoding runs on all cores; wasm32 has no threads and decodes in
 # sequence.
 rayon = "1.12"
