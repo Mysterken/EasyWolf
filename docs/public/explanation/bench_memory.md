@@ -49,7 +49,7 @@ Measured on 2026-12-25 on Windows 11 Pro (Build 26300): AMD Ryzen 7 5700X (8 cor
 
   <div id="bench-mem-rewot" class="bench-table-panel active" role="tabpanel">
 
-| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Active Dedicated VRAM | GDI / USER (Idle → Active) |
+| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM after the script | GDI / USER (Idle → Active) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Official `Game.exe` (Win32)** | 469.7 ± 0.9 MiB | 404.6 ± 0.5 MiB | 494.8 ± 0.5 MiB | 442.6 ± 1.5 MiB | 75.7 MiB | 22→22 / 26→26 |
 | **EasyWolf Hardware (WGPU)** | 268.4 ± 5.3 MiB | 261.8 ± 5.9 MiB | 287.4 ± 5.0 MiB | 463.9 ± 1.8 MiB | 204.7 MiB | 13→13 / 19→19 |
@@ -59,7 +59,7 @@ Measured on 2026-12-25 on Windows 11 Pro (Build 26300): AMD Ryzen 7 5700X (8 cor
 
   <div id="bench-mem-madfather" class="bench-table-panel" role="tabpanel">
 
-| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Active Dedicated VRAM | GDI / USER (Idle → Active) |
+| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM after the script | GDI / USER (Idle → Active) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Official `Game.exe` (Win32)** | 131.1 ± 2.5 MiB | 159.7 ± 2.5 MiB | 187.0 ± 6.8 MiB | 173.7 ± 0.6 MiB | 76.0 MiB | 18→21 / 25→26 |
 | **EasyWolf Hardware (WGPU)** | 143.7 ± 5.4 MiB | 238.7 ± 4.8 MiB | 243.0 ± 5.2 MiB | 423.5 ± 1.6 MiB | 194.1 MiB | 13→13 / 19→19 |
@@ -69,7 +69,7 @@ Measured on 2026-12-25 on Windows 11 Pro (Build 26300): AMD Ryzen 7 5700X (8 cor
 
   <div id="bench-mem-sample" class="bench-table-panel" role="tabpanel">
 
-| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Active Dedicated VRAM | GDI / USER (Idle → Active) |
+| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM after the script | GDI / USER (Idle → Active) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Official `Game.exe` (Win32)** | 123.7 ± 0.3 MiB | 138.2 ± 3.6 MiB | 142.5 ± 0.3 MiB | 162.1 ± 0.6 MiB | 86.8 MiB | 21→24 / 26→26 |
 | **EasyWolf Hardware (WGPU)** | 133.9 ± 5.9 MiB | 148.3 ± 5.7 MiB | 161.2 ± 6.5 MiB | 271.3 ± 2.1 MiB | 131.5 MiB | 13→13 / 19→21 |

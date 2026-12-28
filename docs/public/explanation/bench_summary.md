@@ -20,7 +20,7 @@ All Windows measurements below were taken on 2026-12-25 on real hardware, withou
 - **Staging & Scripted Input Protocol:** `tools/benchmark_windows.py` copies the binary and the game to a temporary folder with `Start=0` and `WindowModeFlag=1` in the copied `Game.ini`, leaving the original folder untouched, then `tools/benchmark_runner.ps1` runs `N = 5` iterations per program:
   1. **Cold Startup:** Time from process start to the first visible window (at least 160 × 120 px). The first run of a freshly copied program can include a one-time antivirus scan.
   2. **Idle Phase (3.0 s):** After a 2.5 s settle window (and waiting past `Game.exe` startup banners), the runner samples `TotalProcessorTime` CPU% (`100%` = one logical core), Working Set (resident RAM), Private Commit (committed private virtual memory), `GetGuiResources` GDI/USER handles, and Windows Performance Data Helper (PDH) GPU/VRAM counters.
-  3. **Active Gameplay Phase (24 to 40 s):** The runner brings the window to the front, enters the scene, and replays the game's [keyboard script](../benchmarks.md#what-the-scripts-do) through Win32 `SendInput` while sampling CPU, working set, handles and GPU. The window picture is taken after sampling.
+  3. **Active Gameplay Phase (24 to 40 s):** The runner brings the window to the front, enters the scene, and replays the game's [keyboard script](../benchmarks.md#what-the-scripts-do) through Win32 `SendInput` while sampling CPU, working set and handles. Graphics card use and video memory in these tables are one reading taken right after the scripted input ends, on a still screen, for both players: they describe neither the title animation nor movement. The window picture is taken after sampling.
   4. **Pacing Telemetry (`wolf-desktop.exe`):** `--pacing-log` records every presented frame, and only the frames inside the sampled gameplay window are kept, pooled over the 5 runs. It gives the frame interval, jitter (`|interval - median|`), render time, tick time per presented frame and input-to-present time. `Game.exe` has no such log and is marked `—`.
 
 ## Per-Game Bare-Metal Windows Measurements
@@ -54,7 +54,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 | **Active Working Set / Private** | 404.6 / 442.6 MiB | 261.8 / 463.9 MiB | 190.6 / 181.0 MiB |
 | **Peak Working Set** | 494.8 ± 0.5 MiB | 287.4 ± 5.0 MiB | 207.1 ± 0.6 MiB |
 | **Idle VRAM / GPU** | 90.9 MiB / 4.3% | 132.0 MiB / 10.3% | — *(CPU only)* |
-| **Active VRAM / GPU** | 75.7 MiB / 2.0% | 204.7 MiB / 6.4% | — *(CPU only)* |
+| **VRAM / GPU after the script** | 75.7 MiB / 2.0% | 204.7 MiB / 6.4% | — *(CPU only)* |
 | **Handles GDI, USER (Idle → Active)** | 22→22, 26→26 | 13→13, 19→19 | 16→16, 19→19 |
 | **Frames Presented (5 runs)** | — *(uninstrumented)* | 28,677 | 8,145 |
 | **Frame Interval (P50 / P99)** | — *(uninstrumented)* | 4.17 / 4.47 ms | 16.65 / 17.11 ms |
@@ -76,7 +76,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 | **Active Working Set / Private** | 159.7 / 173.7 MiB | 238.7 / 423.5 MiB | 163.8 / 143.0 MiB |
 | **Peak Working Set** | 187.0 ± 6.8 MiB | 243.0 ± 5.2 MiB | 179.2 ± 0.2 MiB |
 | **Idle VRAM / GPU** | 47.5 MiB / 2.0% | 97.7 MiB / 10.1% | — *(CPU only)* |
-| **Active VRAM / GPU** | 76.0 MiB / 2.4% | 194.1 MiB / 5.0% | — *(CPU only)* |
+| **VRAM / GPU after the script** | 76.0 MiB / 2.4% | 194.1 MiB / 5.0% | — *(CPU only)* |
 | **Handles GDI, USER (Idle → Active)** | 18→21, 25→26 | 13→13, 19→19 | 16→16, 19→19 |
 | **Frames Presented (5 runs)** | — *(uninstrumented)* | 40,804 | 13,230 |
 | **Frame Interval (P50 / P99)** | — *(uninstrumented)* | 4.17 / 4.44 ms | 16.59 / 17.02 ms |
@@ -98,7 +98,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 | **Active Working Set / Private** | 138.2 / 162.1 MiB | 148.3 / 271.3 MiB | 81.8 / 60.1 MiB |
 | **Peak Working Set** | 142.5 ± 0.3 MiB | 161.2 ± 6.5 MiB | 84.2 ± 0.6 MiB |
 | **Idle VRAM / GPU** | 60.3 MiB / 1.1% | 98.6 MiB / 12.8% | — *(CPU only)* |
-| **Active VRAM / GPU** | 86.8 MiB / 1.2% | 131.5 MiB / 13.9% | — *(CPU only)* |
+| **VRAM / GPU after the script** | 86.8 MiB / 1.2% | 131.5 MiB / 13.9% | — *(CPU only)* |
 | **Handles GDI, USER (Idle → Active)** | 21→24, 26→26 | 13→13, 19→21 | 16→16, 19→19 |
 | **Frames Presented (5 runs)** | — *(uninstrumented)* | 47,968 | 21,947 |
 | **Frame Interval (P50 / P99)** | — *(uninstrumented)* | 4.17 / 4.45 ms | 4.52 / 16.84 ms |
@@ -120,7 +120,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 
 - **Startup:** `Game.exe` opens its window sooner on Rewot.16 and the sample game. EasyWolf is sooner on Mad Father.
 
-- **GPU:** Hardware uses more of the graphics card than `Game.exe`: `5.0%` to `13.9%` during play against `1.2%` to `2.4%`, and `131` to `205 MiB` of video memory against `76` to `87 MiB`.
+- **GPU:** Hardware uses more of the graphics card than `Game.exe`: `5.0%` to `13.9%` against `1.2%` to `2.4%` in the reading taken on the still screen right after the script, and `131` to `205 MiB` of video memory against `76` to `87 MiB`.
 
 - **Frame pacing:** Hardware presents a frame every `4.17 ms` at the median, the 240 Hz refresh of this display, while the game runs at 60 ticks per second. Software ranges from `4.52 ms` (sample) to `16.65 ms` (Rewot.16). Median input-to-present time is `8.3` to `12.2 ms`.
 

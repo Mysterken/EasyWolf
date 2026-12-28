@@ -37,7 +37,7 @@ Performance measurements comparing the official WOLF RPG Editor runtime (`Game.e
 
 ## Bare-Metal Windows Summary (Idle & Active Gameplay)
 
-Measurements across `N = 5` iterations. `100%` CPU is one logical core, so values above `100%` mean several cores are busy. Cold startup is the median; the first run of a freshly copied program is often much slower than the other four, and every sample is in [`benchmark_results.json`](data/benchmark_results.json). Before measuring, each script was replayed at least three times in `Game.exe` and in both EasyWolf renderers with a window picture every half second, and the three showed the same places, menus and lines of text, apart from a few frames of scrolling and fading.
+Measurements across `N = 5` iterations. `100%` CPU is one logical core, so values above `100%` mean several cores are busy. Cold startup is the median; the first run of a freshly copied program is often much slower than the other four, and every sample is in [`benchmark_results.json`](data/benchmark_results.json). Before measuring, each script was replayed at least three times in `Game.exe` and in both EasyWolf renderers with a window picture every half second, and the three showed the same places, menus and lines of text, apart from a few frames of scrolling and fading. The graphics card and video memory figures marked "after the script" are one reading taken right after the scripted input ends, on a still screen, for both players, not a sample of play.
 
 <div class="bench-switchable-container">
   <div class="bench-segmented-control" role="tablist">
@@ -66,7 +66,7 @@ Measurements across `N = 5` iterations. `100%` CPU is one logical core, so value
 | **Active Working Set** | 404.6 ± 0.5 MiB | 261.8 ± 5.9 MiB | 190.6 ± 0.5 MiB | Hardware -35%, Software -53% |
 | **Peak Working Set** | 494.8 ± 0.5 MiB | 287.4 ± 5.0 MiB | 207.1 ± 0.6 MiB | Hardware -42%, Software -58% |
 | **Active Private Commit** | 442.6 ± 1.5 MiB | 463.9 ± 1.8 MiB | 181.0 ± 0.8 MiB | Hardware +5%, Software -59% |
-| **Active Dedicated VRAM / GPU** | 75.7 MiB (2.0% GPU) | 204.7 MiB (6.4% GPU) | — *(CPU only)* | Hardware VRAM +171% |
+| **Dedicated VRAM / GPU after the script** | 75.7 MiB (2.0% GPU) | 204.7 MiB (6.4% GPU) | — *(CPU only)* | Hardware VRAM +171% |
 | **Handles (Active GDI / USER)** | 22 / 26 | 13 / 19 | 16 / 19 | Fewer in both EasyWolf modes |
 
   </div>
@@ -82,7 +82,7 @@ Measurements across `N = 5` iterations. `100%` CPU is one logical core, so value
 | **Active Working Set** | 159.7 ± 2.5 MiB | 238.7 ± 4.8 MiB | 163.8 ± 0.4 MiB | Hardware +50%, Software +3% |
 | **Peak Working Set** | 187.0 ± 6.8 MiB | 243.0 ± 5.2 MiB | 179.2 ± 0.2 MiB | Hardware +30%, Software -4% |
 | **Active Private Commit** | 173.7 ± 0.6 MiB | 423.5 ± 1.6 MiB | 143.0 ± 0.5 MiB | Hardware +144%, Software -18% |
-| **Active Dedicated VRAM / GPU** | 76.0 MiB (2.4% GPU) | 194.1 MiB (5.0% GPU) | — *(CPU only)* | Hardware VRAM +155% |
+| **Dedicated VRAM / GPU after the script** | 76.0 MiB (2.4% GPU) | 194.1 MiB (5.0% GPU) | — *(CPU only)* | Hardware VRAM +155% |
 | **Handles (Active GDI / USER)** | 21 / 26 | 13 / 19 | 16 / 19 | Fewer in both EasyWolf modes |
 
   </div>
@@ -98,7 +98,7 @@ Measurements across `N = 5` iterations. `100%` CPU is one logical core, so value
 | **Active Working Set** | 138.2 ± 3.6 MiB | 148.3 ± 5.7 MiB | 81.8 ± 0.5 MiB | Hardware +7%, Software -41% |
 | **Peak Working Set** | 142.5 ± 0.3 MiB | 161.2 ± 6.5 MiB | 84.2 ± 0.6 MiB | Hardware +13%, Software -41% |
 | **Active Private Commit** | 162.1 ± 0.6 MiB | 271.3 ± 2.1 MiB | 60.1 ± 0.8 MiB | Hardware +67%, Software -63% |
-| **Active Dedicated VRAM / GPU** | 86.8 MiB (1.2% GPU) | 131.5 MiB (13.9% GPU) | — *(CPU only)* | Hardware VRAM +51% |
+| **Dedicated VRAM / GPU after the script** | 86.8 MiB (1.2% GPU) | 131.5 MiB (13.9% GPU) | — *(CPU only)* | Hardware VRAM +51% |
 | **Handles (Active GDI / USER)** | 24 / 26 | 13 / 21 | 16 / 19 | Fewer in both EasyWolf modes |
 
   </div>
