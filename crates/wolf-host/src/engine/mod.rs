@@ -96,6 +96,8 @@ mod input_ring;
 mod inspect;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
+mod options;
+pub use options::DebugOptions;
 mod prepared;
 mod presentation;
 mod render;
@@ -934,9 +936,9 @@ pub struct EngineHost {
     /// "Margin Tap to Advance" setting), an `EasyWolf` host option. On by default.
     pub margin_taps: bool,
     /// Draw the blocked tiles over the map (the developer "Show Collision" setting).
-    pub show_collision: bool,
+    show_collision: bool,
     /// Draw each map event's ID over it (the developer "Show Event IDs" setting).
-    pub show_event_ids: bool,
+    show_event_ids: bool,
     /// Presses the assist made, which the next tick reads as Confirm and
     /// Cancel: `(confirm, cancel)`.
     assist_pulse: (bool, bool),

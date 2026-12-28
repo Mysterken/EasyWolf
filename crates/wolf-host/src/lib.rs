@@ -163,7 +163,7 @@ pub use containers::{
 pub use engine::{
     BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
     BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, BundleStart,
-    COMPRESSED_STATE_MAGIC, EngineHost, EnginePrep, INPUT_RING_CAPACITY, InputRing,
+    COMPRESSED_STATE_MAGIC, DebugOptions, EngineHost, EnginePrep, INPUT_RING_CAPACITY, InputRing,
     MemoryPressureLevel, PRE_STATE_INTERVAL_TICKS, PendingTransfer, REPLAY_TICKS_PER_STEP,
     START_RECORDING_MAX_BYTES, START_RECORDING_MAX_TICKS, StartAction, StateRestoreError,
     StateRestoreReport, TRACE_RING_CAPACITY, TapInteraction, TestStart, TraceRingSink,

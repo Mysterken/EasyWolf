@@ -167,7 +167,7 @@ fn the_quick_tools_flip_the_developer_settings_only_while_it_is_unlocked() {
     assert!(session.has_unsaved(), "an edit to save");
     session.sync_host(&mut host, false);
     assert!(host.events.world.no_clip);
-    assert!(host.show_collision && host.show_event_ids);
+    assert!(host.debug_options().show_collision && host.debug_options().show_event_ids);
     session.toggle_tool(HudTool::NoClip);
     session.sync_host(&mut host, false);
     assert!(!host.events.world.no_clip);
@@ -731,7 +731,7 @@ fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
         "on by default, over the engine's off"
     );
     assert_eq!(host.swipe_step_mm, 8.0);
-    assert!(!host.show_collision && !host.show_event_ids);
+    assert!(!host.debug_options().show_collision && !host.debug_options().show_event_ids);
 
     session.replace_settings(PlayerSettings {
         two_finger_cancel: false,
@@ -749,7 +749,7 @@ fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
     assert_eq!(host.swipe_step_mm, 14.0);
     assert_eq!(host.long_press_ms, 900);
     assert!(
-        !host.show_collision && !host.show_event_ids,
+        !host.debug_options().show_collision && !host.debug_options().show_event_ids,
         "the developer options are locked"
     );
 
@@ -760,7 +760,7 @@ fn the_host_follows_the_pointer_settings_and_the_overlays_only_when_unlocked() {
         ..PlayerSettings::default()
     });
     session.sync_host(&mut host, false);
-    assert!(host.show_collision && !host.show_event_ids);
+    assert!(host.debug_options().show_collision && !host.debug_options().show_event_ids);
 }
 
 #[test]

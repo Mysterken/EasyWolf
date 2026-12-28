@@ -24,7 +24,7 @@ use crate::slint_overlay::{
 };
 use crate::slint_platform;
 use wolf_host::audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled, scaled_speech};
-use wolf_host::engine::EngineHost;
+use wolf_host::engine::{DebugOptions, EngineHost};
 use wolf_host::overlay_layer::OverlayLayer;
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
@@ -1166,8 +1166,11 @@ impl SettingsSession {
             host.probe_taps = self.settings.probe_taps;
             host.margin_taps = self.settings.margin_taps;
             host.swipe_step_mm = self.settings.swipe_step_mm;
-            host.show_collision = self.settings.developer_options && self.settings.show_collision;
-            host.show_event_ids = self.settings.developer_options && self.settings.show_event_ids;
+            host.set_debug_options(DebugOptions {
+                show_collision: self.settings.developer_options && self.settings.show_collision,
+                show_event_ids: self.settings.developer_options && self.settings.show_event_ids,
+                ..host.debug_options()
+            });
             host.frame_interpolation = self.settings.frame_interpolation;
             host.subpixel_scrolling = self.settings.subpixel_scrolling;
             host.camera_smoothing = self.settings.camera_smoothing;
@@ -1186,8 +1189,10 @@ impl SettingsSession {
         if self.applied == Some(self.revision) {
             self.pull_system_variables(host);
         }
-        host.events.world.no_clip =
-            self.no_clip() || (self.settings.developer_options && held_no_clip);
+        host.set_debug_options(DebugOptions {
+            no_clip: self.no_clip() || (self.settings.developer_options && held_no_clip),
+            ..host.debug_options()
+        });
         // The report's recent trace: kept only while the developer options are unlocked.
         host.set_trace_ring_enabled(self.settings.developer_options);
         host.set_developer_recording_enabled(self.settings.developer_options);
