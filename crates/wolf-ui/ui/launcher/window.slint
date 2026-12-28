@@ -6,7 +6,7 @@ import { UserText } from "../user_text.slint";
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
 import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
-import { Env, GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
+import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveCopy, Spot } from "../palette.slint";
 import { ContextMenu } from "menu.slint";
 import { DesktopBar, ListHeader, SelectionBar, Sidebar, TableRow } from "desktop.slint";
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
@@ -45,6 +45,8 @@ export component LauncherWindow inherits Window {
 
     // The saves sheet.
     in property <string> saves-summary: "";
+    in property <[SaveCopy]> save-copies;
+    callback restore-save-copy(int);
     in property <bool> saves-can-undo: false;
     // The patches sheet.
     in property <[PatchItem]> patch-items: [];
@@ -370,6 +372,8 @@ export component LauncherWindow inherits Window {
     out property <Spot> confirm-remove-spot <=> confirm-remove-sheet.confirm-remove-spot;
     out property <Spot> cancel-remove-spot <=> confirm-remove-sheet.cancel-remove-spot;
     out property <Spot> confirm-remove-patch-spot <=> confirm-remove-patch-sheet.confirm-remove-patch-spot;
+    out property <Spot> copy-restore-spot <=> action-sheet.copy-restore-spot;
+    out property <Spot> copy-confirm-spot <=> action-sheet.copy-confirm-spot;
     out property <Spot> replace-saves-spot <=> confirm-saves-sheet.replace-saves-spot;
     out property <Spot> keep-saves-spot <=> confirm-saves-sheet.keep-saves-spot;
     out property <Spot> allow-shared-spot <=> shared-folder-sheet.allow-shared-spot;
@@ -1285,6 +1289,8 @@ export component LauncherWindow inherits Window {
         saves-can-undo: root.saves-can-undo;
         saves-game <=> root.saves-game;
         saves-summary: root.saves-summary;
+        save-copies: root.save-copies;
+        restore-save-copy(a0) => { root.restore-save-copy(a0); }
         toggle-favorite(a0) => { root.toggle-favorite(a0); }
         toggle-patch(a0, a1) => { root.toggle-patch(a0, a1); }
         undo-saves(a0) => { root.undo-saves(a0); }

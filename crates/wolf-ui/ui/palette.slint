@@ -144,6 +144,12 @@ export struct GameItem {
     details: string,
 }
 
+// An earlier copy of a save, as the Saves Manager lists it.
+export struct SaveCopy {
+    slot: string,
+    when: string,
+}
+
 export struct PatchItem {
     // The place of the patch in the game's list, the top one first.
     id: int,

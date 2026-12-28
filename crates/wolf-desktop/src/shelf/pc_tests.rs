@@ -690,3 +690,33 @@ fn a_patch_is_added_turned_off_and_removed_without_touching_the_game() {
     assert!(shelf.screen.patches().is_empty());
     assert_eq!(files_of(&mine), before);
 }
+
+#[test]
+fn an_earlier_copy_of_a_save_is_restored_after_asking_and_nothing_else_changes() {
+    use wolf_core::SaveFiles;
+    let rig = Rig::new("copies", &[]);
+    let mine = own_game(&rig, "Gamma");
+    {
+        let game = wolf_host::DiskGameFolder::new(&mine)
+            .keeping_history(wolf_host::save_history::SaveHistory::of_game_folder(&mine));
+        assert!(game.write("Save/SaveData01.sav", b"newer"));
+    }
+    let data = files_of(&mine.join("Data"));
+    let mut shelf = rig.shelf();
+    add(&mut shelf, &mine);
+    open_sheet(&mut shelf);
+    tap(&mut shelf, LauncherSpot::SavesRow);
+    assert_eq!(shelf.screen.save_copies().len(), 1);
+    assert_eq!(shelf.screen.save_copies()[0].slot, "Slot 1");
+    let save = mine.join("Save/SaveData01.sav");
+    tap(&mut shelf, LauncherSpot::RestoreCopy);
+    assert_eq!(std::fs::read(&save).unwrap(), b"newer", "asked first");
+    tap(&mut shelf, LauncherSpot::ConfirmRestoreCopy);
+    assert_eq!(std::fs::read(&save).unwrap(), b"save");
+    assert_eq!(
+        shelf.screen.save_copies().len(),
+        2,
+        "the replaced one is kept"
+    );
+    assert_eq!(files_of(&mine.join("Data")), data);
+}

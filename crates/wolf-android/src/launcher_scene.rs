@@ -14,6 +14,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
+use wolf_host::save_history::KeptSave;
+use wolf_host_ui::slint_launcher::copy_rows;
 
 use winit::event::TouchPhase;
 use wolf_host::ThemeMode;
@@ -24,7 +26,7 @@ use wolf_host_ui::slint_launcher::{DetailsForm, ImportShown, PatchData};
 use wolf_host_ui::{InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher};
 
 /// What removing a game does, said in its confirmation.
-pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves are kept: adding the game again finds them.";
+pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves and their earlier copies are kept: adding the game again finds them.";
 
 /// What the player chose on the screen, for the app to carry out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,8 @@ pub enum LauncherEvent {
     DeclineSavesImport,
     /// Put the saves back as they were before the last import.
     UndoSaves,
+    /// Put back earlier copy `n` of [`SavesView::copies`] (confirmed).
+    RestoreSaveCopy(usize),
     /// Open the folder picker for the folder the games are kept in.
     ChangeSharedFolder,
     /// Keep the games in the default folder again.
@@ -196,6 +200,10 @@ pub struct SavesView {
     pub summary: String,
     /// There is an import to undo.
     pub can_undo: bool,
+    /// The earlier copies of the saves, the newest first.
+    pub copies: Vec<KeptSave>,
+    /// The offset from UTC their dates are shown in, in seconds east.
+    pub utc_offset: i32,
 }
 
 /// The library screen for a list of games.
@@ -403,7 +411,7 @@ impl LauncherScene {
     fn remove_note(&self, game: Option<&GameDescriptor>) -> String {
         match (game, &self.shared_games_dir) {
             (Some(game), Some(shared)) if game.source_path.starts_with(shared) => format!(
-                "This deletes the game's {} {} from shared storage. Its saves are kept: adding the game again finds them.",
+                "This deletes the game's {} {} from shared storage. Its saves and their earlier copies are kept: adding the game again finds them.",
                 if game.is_archive { "file" } else { "folder" },
                 game.source_path.display()
             ),
@@ -523,6 +531,8 @@ impl LauncherScene {
     pub fn show_saves(&mut self, game: usize, view: SavesView) {
         self.finger = None;
         self.screen.show_saves(game, &view.summary, view.can_undo);
+        self.screen
+            .set_save_copies(&copy_rows(&view.copies, view.utc_offset));
         self.saves_view = view;
         self.dirty = true;
     }
@@ -530,6 +540,8 @@ impl LauncherScene {
     /// Replaces what the saves sheet says, as the saves changed.
     pub fn set_saves_view(&mut self, view: SavesView) {
         self.screen.update_saves(&view.summary, view.can_undo);
+        self.screen
+            .set_save_copies(&copy_rows(&view.copies, view.utc_offset));
         self.saves_view = view;
         self.dirty = true;
     }
@@ -625,6 +637,7 @@ impl LauncherScene {
                 LauncherUiEvent::ImportSavesFolder => LauncherEvent::ImportSavesFolder,
                 LauncherUiEvent::ImportSavesFile => LauncherEvent::ImportSavesFile,
                 LauncherUiEvent::UndoSaves => LauncherEvent::UndoSaves,
+                LauncherUiEvent::RestoreSaveCopy(at) => LauncherEvent::RestoreSaveCopy(at),
                 LauncherUiEvent::AddPatchFolder => LauncherEvent::AddPatchFolder,
                 LauncherUiEvent::AddPatchFile => LauncherEvent::AddPatchFile,
                 LauncherUiEvent::TogglePatch(at) => LauncherEvent::TogglePatch(at),
@@ -1244,6 +1257,7 @@ mod tests {
             SavesView {
                 summary: "No saves yet".to_owned(),
                 can_undo: false,
+                ..SavesView::default()
             },
         );
         assert_eq!(scene.saves_game(), Some(1));

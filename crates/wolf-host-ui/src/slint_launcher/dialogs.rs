@@ -2,6 +2,7 @@
 //! the confirmations, the back key, and the search text input.
 
 use super::*;
+use slint::{ModelRc, VecModel};
 
 impl SlintLauncher {
     /// The controller's confirm button: it answers the sheet or the question that is up with its
@@ -258,6 +259,26 @@ impl SlintLauncher {
     pub fn update_saves(&mut self, summary: &str, can_undo: bool) {
         self.ui.set_saves_summary(SharedString::from(summary));
         self.ui.set_saves_can_undo(can_undo);
+    }
+
+    /// Lists the earlier copies the saves sheet offers, the newest first. A question about one
+    /// closes: the list it pointed into changed.
+    pub fn set_save_copies(&mut self, copies: &[SaveCopyData]) {
+        let items: Vec<SaveCopy> = copies
+            .iter()
+            .map(|copy| SaveCopy {
+                slot: SharedString::from(copy.slot.as_str()),
+                when: SharedString::from(copy.when.as_str()),
+            })
+            .collect();
+        self.ui.set_save_copies(ModelRc::new(VecModel::from(items)));
+        self.save_copies = copies.to_vec();
+        self.fresh = true;
+    }
+
+    /// The earlier copies the saves sheet lists.
+    pub fn save_copies(&self) -> &[SaveCopyData] {
+        &self.save_copies
     }
 
     /// The game whose saves sheet is up.

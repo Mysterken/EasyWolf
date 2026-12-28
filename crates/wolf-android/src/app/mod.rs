@@ -75,6 +75,7 @@ mod orientation;
 #[cfg(test)]
 mod policy_tests;
 mod render;
+mod saves;
 mod settings;
 #[cfg(test)]
 mod tests;

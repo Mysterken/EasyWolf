@@ -333,6 +333,7 @@ impl MobileApp {
             LauncherEvent::ConfirmSavesImport => self.start_saves_import(),
             LauncherEvent::DeclineSavesImport => self.saves_pending = None,
             LauncherEvent::UndoSaves => self.undo_saves(),
+            LauncherEvent::RestoreSaveCopy(at) => self.restore_save_copy(at),
             LauncherEvent::ToggleFavorite(at) => self.toggle_favorite(at),
             LauncherEvent::ChangeIcon => self.pick(
                 PickPurpose::Icon,

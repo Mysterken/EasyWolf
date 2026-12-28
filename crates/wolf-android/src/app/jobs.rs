@@ -347,81 +347,6 @@ impl MobileApp {
 
     // ----- saves -----
 
-    /// Tells the screen whether the library keeps saves it can export and import, and how many
-    /// each game has.
-    pub(super) fn sync_saves(&mut self) {
-        let store = self.library.as_ref().and_then(|library| library.saves());
-        let Mode::Launcher(scene) = &mut self.mode else {
-            return;
-        };
-        scene.set_saves_available(store.is_some());
-        let counts = scene
-            .games()
-            .iter()
-            .map(|game| {
-                store.as_ref().map_or(0, |store| {
-                    u32::try_from(store.summary(&game.slug).files).unwrap_or(u32::MAX)
-                })
-            })
-            .collect();
-        scene.set_save_counts(counts);
-    }
-
-    /// The store of saves and the game whose saves the screen shows; `None` when the library
-    /// keeps none or another screen shows.
-    pub(super) fn saves_target(&self) -> Option<(SaveStore, wolf_host::sideload::GameDescriptor)> {
-        let Mode::Launcher(scene) = &self.mode else {
-            return None;
-        };
-        let game = scene.games().get(scene.saves_game()?)?.clone();
-        Some((self.library.as_ref()?.saves()?, game))
-    }
-
-    /// How far the device's local time is from UTC at `unix`, in seconds east.
-    pub(super) fn utc_offset(&self, unix: i64) -> i32 {
-        self.picker
-            .as_ref()
-            .map_or(0, |picker| picker.utc_offset_seconds(unix))
-    }
-
-    /// What the Saves screen of `slug` shows.
-    pub(super) fn saves_view(&self, store: &SaveStore, slug: &str) -> SavesView {
-        let offset = self.utc_offset(unix_now());
-        SavesView {
-            summary: store.summary(slug).text(offset),
-            can_undo: store.has_backup(slug),
-        }
-    }
-
-    /// Shows the Saves screen of game `index` of the list.
-    pub(super) fn open_saves(&mut self, index: usize) {
-        let Some(store) = self.library.as_ref().and_then(|library| library.saves()) else {
-            self.say("The app cannot keep saves here.");
-            return;
-        };
-        let Mode::Launcher(scene) = &self.mode else {
-            return;
-        };
-        let Some(game) = scene.games().get(index) else {
-            return;
-        };
-        let view = self.saves_view(&store, &game.slug);
-        if let Mode::Launcher(scene) = &mut self.mode {
-            scene.show_saves(index, view);
-        }
-    }
-
-    /// Shows the counts, the summary and the Undo row again, as the saves changed.
-    pub(super) fn refresh_saves(&mut self) {
-        self.sync_saves();
-        if let Some((store, game)) = self.saves_target() {
-            let view = self.saves_view(&store, &game.slug);
-            if let Mode::Launcher(scene) = &mut self.mode {
-                scene.set_saves_view(view);
-            }
-        }
-    }
-
     /// Opens the save-to dialog for an export of the saves the screen shows.
     pub(super) fn ask_saves_export(&mut self) {
         let Some((store, game)) = self.saves_target() else {
@@ -1380,7 +1305,9 @@ impl MobileApp {
             return;
         };
         match removed {
-            Ok(()) => scene.set_notice(format!("Removed {title}. Its saves are kept.")),
+            Ok(()) => scene.set_notice(format!(
+                "Removed {title}. Its saves and their earlier copies are kept."
+            )),
             Err(why) => scene.set_message(Some(why)),
         }
     }

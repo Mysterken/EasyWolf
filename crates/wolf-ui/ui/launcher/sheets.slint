@@ -6,8 +6,10 @@
 import { UserText } from "../user_text.slint";
 import { ArchiveBoxIcon, ArrowRightIcon, ChevronIcon, FloppyIcon, FolderIcon, GamepadGlyph, GearIcon, PencilIcon, PuzzleIcon, ResetArrowIcon, StarIcon, TrashIcon } from "../icons.slint";
 import { Thumb } from "game_card.slint";
-import { Env, GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
+import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveCopy, Spot } from "../palette.slint";
 import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, SegmentedChoice, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle, ZipBadge } from "../widgets.slint";
+
+import { SaveCopies } from "save_copies.slint";
 
 export component ActionSheet inherits Sheet {
     in-out property <GameItem> action-item;
@@ -54,6 +56,11 @@ export component ActionSheet inherits Sheet {
     callback toggle-favorite(int);
     callback toggle-patch(int, int);
     callback undo-saves(int);
+    // The earlier copies of the saves of the game in view.
+    in property <[SaveCopy]> save-copies;
+    callback restore-save-copy(int);
+    out property <Spot> copy-restore-spot: copies-list.first-spot;
+    out property <Spot> copy-confirm-spot: copies-list.confirm-spot;
 
     // The game sheet's measures. A window under 560 pixels high (a phone on its side) gets a closer
     // set, so that a section can open with its foot in view; the grab handle belongs to the bottom
@@ -120,6 +127,7 @@ export component ActionSheet inherits Sheet {
     }
 
     changed saves-game => {
+        copies-list.asked = -1;
         root.settle-sheet(root.saves-game >= 0);
     }
 
@@ -494,7 +502,7 @@ export component ActionSheet inherits Sheet {
                 }
                 VerticalLayout {
                     visible: root.saves-game >= 0;
-                    height: root.saves-game >= 0 ? root.sheet-gap + 40px + root.sheet-gap + 32px : 0px;
+                    height: root.saves-game >= 0 ? root.sheet-gap + 40px + root.sheet-gap + 32px + root.sheet-gap + copies-list.height : 0px;
                     padding-top: root.sheet-gap;
                     spacing: root.sheet-gap;
                     alignment: start;
@@ -547,6 +555,12 @@ export component ActionSheet inherits Sheet {
                             ResetArrowIcon {
                                 fg: root.saves-can-undo ? Pal.amber : Pal.dim;
                             }
+                        }
+                    }
+                    copies-list := SaveCopies {
+                        copies: root.save-copies;
+                        restore(at) => {
+                            root.restore-save-copy(at);
                         }
                     }
                 }

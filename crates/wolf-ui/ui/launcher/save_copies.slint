@@ -1,0 +1,137 @@
+// The earlier copies of a game's saves, on their own: the list, and the question before one is put
+// back. Whoever shows it gives it the copies and takes `restore` back; it knows nothing of the sheet
+// around it.
+import { Pal, SaveCopy, Spot } from "../palette.slint";
+import { UserText } from "../user_text.slint";
+import { Btn } from "../widgets.slint";
+
+export component SaveCopies inherits Rectangle {
+    in property <[SaveCopy]> copies;
+    // The copy the player is asked about; -1 is none.
+    in-out property <int> asked: -1;
+    callback restore(int);
+
+    property <length> row-h: 48px;
+    property <length> title-h: 24px;
+    property <bool> asking: root.asked >= 0 && root.asked < root.copies.length;
+    // Up to four copies show, then the list scrolls.
+    property <length> body-h: root.asking ? 132px : root.copies.length == 0 ? 36px : Math.min(root.copies.length, 4) * root.row-h;
+
+    height: root.title-h + root.body-h;
+
+    // The first copy's button and the question's two, in window pixels.
+    out property <Spot> first-spot: { x: list.absolute-position.x + list.width - 44px, y: list.absolute-position.y + root.row-h / 2 };
+    out property <Spot> confirm-spot: confirm-btn.spot;
+    out property <Spot> cancel-spot: cancel-btn.spot;
+
+    changed copies => {
+        root.asked = -1;
+    }
+
+    Text {
+        y: 0px;
+        width: parent.width;
+        height: root.title-h;
+        text: "Earlier copies";
+        color: Pal.text;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+
+    Text {
+        visible: !root.asking && root.copies.length == 0;
+        y: root.title-h;
+        width: parent.width;
+        height: root.body-h;
+        text: "None yet. One is kept when a game writes over a save.";
+        color: Pal.muted;
+        font-size: 12px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+
+    list := Flickable {
+        visible: !root.asking && root.copies.length > 0;
+        y: root.title-h;
+        width: parent.width;
+        height: root.body-h;
+        content-height: root.copies.length * root.row-h;
+        for copy[at] in root.copies: Rectangle {
+            y: at * root.row-h;
+            height: root.row-h;
+            width: list.width;
+            VerticalLayout {
+                x: 0px;
+                width: parent.width - 100px;
+                alignment: center;
+                UserText {
+                    text: copy.slot;
+                    color: Pal.text;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+                Text {
+                    text: "Saved " + copy.when;
+                    color: Pal.muted;
+                    font-size: 12px;
+                }
+            }
+            Btn {
+                x: parent.width - self.width;
+                y: 2px;
+                width: 88px;
+                height: 44px;
+                text: "Restore";
+                font-size: 12.5px;
+                clicked => {
+                    root.asked = at;
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: root.asking;
+        y: root.title-h;
+        width: parent.width;
+        height: root.body-h;
+        VerticalLayout {
+            spacing: 6px;
+            UserText {
+                text: root.asking ? "Restore " + root.copies[root.asked].slot + " from " + root.copies[root.asked].when + "?" : "";
+                color: Pal.text;
+                font-size: 13px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "The save you have now is kept as a copy. Other slots and the system data stay as they are.";
+                color: Pal.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                height: 44px;
+                spacing: 8px;
+                cancel-btn := Btn {
+                    text: "Cancel";
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.asked = -1;
+                    }
+                }
+                confirm-btn := Btn {
+                    text: "Restore";
+                    primary: true;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.restore(root.asked);
+                        root.asked = -1;
+                    }
+                }
+            }
+        }
+    }
+}

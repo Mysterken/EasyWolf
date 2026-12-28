@@ -12,6 +12,7 @@ use wolf_host::importer::{PatchJob, patch_name_for};
 use wolf_host::library::{GameLibrary, game_folder};
 use wolf_host::patches::{ImportedPatch, PatchError, PatchStore};
 use wolf_host::picker::{Documents, Picked, PickedKind, Picker, source_for};
+use wolf_host::save_history::KeptSave;
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::saves_jobs::{
     ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, files_text,
@@ -19,7 +20,9 @@ use wolf_host::saves_jobs::{
 };
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::{ArchiveNames, resolve_ignoring_case};
-use wolf_host_ui::slint_launcher::{ImportShown, LauncherUiEvent, PatchData};
+use wolf_host_ui::slint_launcher::{
+    ImportShown, LauncherUiEvent, PatchData, copy_rows, restore_text,
+};
 
 use super::Shelf;
 use super::actions::PickKind;
@@ -204,6 +207,8 @@ enum Job {
 pub(super) struct Managing {
     job: Option<Job>,
     shown: Option<ImportShown>,
+    /// The earlier copies the Saves Manager lists, as it lists them.
+    copies: Vec<KeptSave>,
     /// The pick the player is asked about before it replaces saves, and whose they are.
     pending: Option<(Picked, String)>,
 }
@@ -226,6 +231,7 @@ impl Shelf {
             LauncherUiEvent::ConfirmSavesImport => self.start_saves_import(),
             LauncherUiEvent::DeclineSavesImport => self.decline_saves_import(),
             LauncherUiEvent::UndoSaves => self.undo_saves(),
+            LauncherUiEvent::RestoreSaveCopy(at) => self.restore_save_copy(at),
             LauncherUiEvent::OpenPatches(at) => self.open_patches(at),
             LauncherUiEvent::AddPatchFolder => self.pick(PickKind::PatchFolder),
             LauncherUiEvent::AddPatchFile => self.pick(PickKind::PatchFile),
@@ -279,6 +285,34 @@ impl Shelf {
         let summary = store.summary(&game.slug).text(utc_offset(unix_now()));
         let can_undo = store.has_backup(&game.slug);
         self.screen.show_saves(at, &summary, can_undo);
+        self.list_copies(&store, &game.slug);
+    }
+
+    fn list_copies(&mut self, store: &SaveStore, slug: &str) {
+        self.work.managing.copies = store
+            .history(slug)
+            .map_or_else(Vec::new, |history| history.copies());
+        let rows = copy_rows(&self.work.managing.copies, utc_offset(unix_now()));
+        self.screen.set_save_copies(&rows);
+    }
+
+    /// Puts back earlier copy `at` of the list the Saves Manager shows.
+    fn restore_save_copy(&mut self, at: usize) {
+        let target = self.saves_target();
+        let copy = self.work.managing.copies.get(at).cloned();
+        let Some(((store, game), copy)) = target.zip(copy) else {
+            return;
+        };
+        let offset = utc_offset(unix_now());
+        let Some(history) = store.history(&game.slug) else {
+            return;
+        };
+        let restored = history.at_utc_offset(offset).restore(&copy);
+        self.refresh_saves();
+        match restore_text(&copy, offset, restored) {
+            Ok(text) => self.tell(&text),
+            Err(text) => self.say(&text),
+        }
     }
 
     /// Reads the game's saves again, for the sheet and the cards.
@@ -288,6 +322,7 @@ impl Shelf {
             let summary = store.summary(&game.slug).text(utc_offset(unix_now()));
             self.screen
                 .update_saves(&summary, store.has_backup(&game.slug));
+            self.list_copies(&store, &game.slug);
         }
     }
 

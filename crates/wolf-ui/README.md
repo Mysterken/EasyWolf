@@ -22,7 +22,7 @@ Compiling `ui/main.slint` produces roughly **11 MB** of generated Rust code (~2â
 | `SettingsModal` | [`ui/settings/modal.slint`](ui/settings/modal.slint) | In-game & launcher settings (display, audio, controls, touch pad, system) |
 | `DeveloperHud` | [`ui/hud/diagnostic.slint`](ui/hud/diagnostic.slint) | Interactive developer HUD overlay tabs, cells, and rows (`HudCellData`, `HudRowData`) |
 | `TouchEditor` | [`ui/editor/touch_editor.slint`](ui/editor/touch_editor.slint) | Live paused-frame Touch Layout Editor toolbar, preset picker, and button inspector |
-| `Pal`, `Spot`, `Env`, `GameItem`, `PatchItem` | [`ui/palette.slint`](ui/palette.slint) | Theme palette globals and typed list/card data models |
+| `Pal`, `Spot`, `Env`, `GameItem`, `PatchItem`, `SaveCopy` | [`ui/palette.slint`](ui/palette.slint) | Theme palette globals and typed list/card data models |
 
 ---
 

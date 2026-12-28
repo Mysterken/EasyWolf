@@ -471,9 +471,14 @@ impl Shelf {
             .iter()
             .map(|game| {
                 if self.library.is_linked(&game.source_path) {
-                    "Only takes it off the list. Its folder and saves are not touched."
+                    "Only takes it off the list. Its folder, saves and their earlier copies are \
+                     not touched."
+                } else if game.is_archive {
+                    "Deletes the archive from the Games folder. Saves and their earlier copies \
+                     kept beside it stay."
                 } else {
-                    "Deletes its copy in the Games folder, with any saves inside it."
+                    "Deletes its copy in the Games folder, with any saves inside it and their \
+                     earlier copies."
                 }
                 .to_owned()
             })
@@ -524,6 +529,7 @@ impl Shelf {
             | LauncherUiEvent::ConfirmSavesImport
             | LauncherUiEvent::DeclineSavesImport
             | LauncherUiEvent::UndoSaves
+            | LauncherUiEvent::RestoreSaveCopy(_)
             | LauncherUiEvent::OpenPatches(_)
             | LauncherUiEvent::AddPatchFolder
             | LauncherUiEvent::AddPatchFile

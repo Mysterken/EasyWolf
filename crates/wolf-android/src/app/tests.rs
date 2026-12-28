@@ -2900,7 +2900,7 @@ fn a_long_press_then_remove_deletes_the_game_and_keeps_its_saves() {
     assert_eq!(rig.app.scene().unwrap().games().len(), 2);
     assert_eq!(
         rig.app.scene().unwrap().message(),
-        Some("Removed Game 2. Its saves are kept.")
+        Some("Removed Game 2. Its saves and their earlier copies are kept.")
     );
     assert!(rig.scans.get() >= 2);
 }
@@ -4706,7 +4706,7 @@ fn a_removal_shows_a_progress_strip_without_cancel_and_ends_with_a_notice() {
     assert!(scene.is_notice());
     assert_eq!(
         scene.message(),
-        Some("Removed EasyWolf Blank Project. Its saves are kept.")
+        Some("Removed EasyWolf Blank Project. Its saves and their earlier copies are kept.")
     );
     assert!(scene.games().is_empty(), "the library was scanned again");
     assert!(!rig.root.0.join("Games/Fixture Game").exists());
@@ -7378,4 +7378,29 @@ fn a_still_game_asks_for_no_frame_between_ticks_and_keeps_no_frame_time() {
     assert!(app.draw_game_frame());
     assert_eq!(app.last_render, None, "the pause is not a frame interval");
     assert!(!app.draws_between_ticks());
+}
+
+#[test]
+fn an_earlier_copy_of_a_save_is_restored_after_asking() {
+    use wolf_core::SaveFiles;
+    let mut rig = PatchRig::new();
+    let saves = saves_of(&rig).save_dir("fixture-game").unwrap();
+    {
+        let game = wolf_host::DiskGameFolder::new(&saves).keeping_history(
+            wolf_host::save_history::SaveHistory::of_saves_folder(&saves),
+        );
+        assert!(game.write("Save/SaveData01.sav", b"first"));
+        assert!(game.write("Save/SaveData01.sav", b"second"));
+    }
+    rig.open_saves();
+    assert_eq!(rig.scene().saves_view().copies.len(), 1);
+    tap_spot(&mut rig.app, LauncherSpot::RestoreCopy);
+    assert_eq!(
+        rig.read_save("SaveData01.sav").unwrap(),
+        b"second",
+        "asked first"
+    );
+    tap_spot(&mut rig.app, LauncherSpot::ConfirmRestoreCopy);
+    assert_eq!(rig.read_save("SaveData01.sav").unwrap(), b"first");
+    assert_eq!(rig.scene().saves_view().copies.len(), 2);
 }

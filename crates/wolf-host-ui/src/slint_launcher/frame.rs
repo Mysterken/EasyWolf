@@ -258,6 +258,8 @@ impl SlintLauncher {
             LauncherSpot::ExportSaves => ui.get_export_spot(),
             LauncherSpot::ImportSaves => ui.get_import_spot(),
             LauncherSpot::UndoSaves => ui.get_undo_spot(),
+            LauncherSpot::RestoreCopy => ui.get_copy_restore_spot(),
+            LauncherSpot::ConfirmRestoreCopy => ui.get_copy_confirm_spot(),
             LauncherSpot::ImportFolder => ui.get_import_folder_spot(),
             LauncherSpot::ImportFile => ui.get_import_file_spot(),
             LauncherSpot::ReplaceSaves => ui.get_replace_saves_spot(),

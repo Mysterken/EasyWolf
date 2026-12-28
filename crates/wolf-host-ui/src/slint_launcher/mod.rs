@@ -29,7 +29,7 @@ use wolf_render::{Color, Texture};
 use crate::slint_overlay::{PointerPhase, scale_for};
 use crate::slint_platform;
 use crate::slint_ui::{
-    Env, GameItem, Glide, Label, LauncherWindow, OptionItem, Pal, PatchItem, Spot,
+    Env, GameItem, Glide, Label, LauncherWindow, OptionItem, Pal, PatchItem, SaveCopy, Spot,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use wolf_host::library::{DetailsForm, IconEdit};
@@ -38,6 +38,8 @@ use wolf_host::settings::ThemeMode;
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod copies;
 mod desktop;
 mod dialogs;
 mod distribution;
@@ -48,6 +50,8 @@ mod library;
 mod progress;
 use self::library::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use copies::{copy_rows, restore_text};
 pub use desktop::{CARD_SIZES, SortColumn};
 mod frame;
 
@@ -116,6 +120,8 @@ pub enum LauncherUiEvent {
     RemovePatch(usize),
     /// "Reset to original".
     ResetPatches,
+    /// Put back earlier copy `n` of the saves sheet's list (confirmed).
+    RestoreSaveCopy(usize),
     /// "Replace" on the question [`SlintLauncher::ask_import_saves`] put.
     ConfirmSavesImport,
     /// The question was answered "Cancel" or dismissed.
@@ -300,6 +306,10 @@ pub enum LauncherSpot {
     ImportSaves,
     /// "Undo last import" of the saves sheet.
     UndoSaves,
+    /// "Restore" of the newest earlier copy of the saves sheet.
+    RestoreCopy,
+    /// "Restore" on the question that follows it.
+    ConfirmRestoreCopy,
     /// "Folder" of the import sheet.
     ImportFolder,
     /// "Zip file" of the import sheet.
@@ -490,6 +500,15 @@ impl PackageState {
     }
 }
 
+/// An earlier copy of a save, as the saves sheet lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveCopyData {
+    /// "Slot 1".
+    pub slot: String,
+    /// When it was saved.
+    pub when: String,
+}
+
 /// A patch of the game whose patches show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchData {
@@ -664,6 +683,7 @@ pub struct SlintLauncher {
     /// The details sheet has been up since [`LauncherUiEvent::OpenDetails`] was raised.
     details_announced: bool,
     patches: Vec<PatchData>,
+    save_copies: Vec<SaveCopyData>,
     texts: Texts,
     message_is_notice: bool,
     /// When the notice shown goes by itself, on the clock of [`slint_platform::now`]; `None` for
@@ -738,6 +758,7 @@ impl SlintLauncher {
             controls: std::collections::HashMap::new(),
             details_announced: false,
             patches: Vec::new(),
+            save_copies: Vec::new(),
             texts: Texts::default(),
             message_is_notice: false,
             notice_expires_at: None,
@@ -813,6 +834,7 @@ impl SlintLauncher {
         ui.on_import_saves_folder(ignoring_game(LauncherUiEvent::ImportSavesFolder));
         ui.on_import_saves_file(ignoring_game(LauncherUiEvent::ImportSavesFile));
         ui.on_undo_saves(ignoring_game(LauncherUiEvent::UndoSaves));
+        ui.on_restore_save_copy(with_index(LauncherUiEvent::RestoreSaveCopy));
         ui.on_add_patch_folder(ignoring_game(LauncherUiEvent::AddPatchFolder));
         ui.on_add_patch_file(ignoring_game(LauncherUiEvent::AddPatchFile));
         ui.on_toggle_patch(with_patch(LauncherUiEvent::TogglePatch));
