@@ -256,6 +256,13 @@ wasm-check:
     {{slot}}cargo check -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
     {{slot}}cargo clippy -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
 
+# CI's android-check job: clippy for aarch64 Android, then wolf-android's tests. Needs an NDK under
+# ANDROID_HOME; the pre-push hook runs it when the pushed commits can change what it sees.
+[group('check')]
+[doc('Run the CI Android check (needs the Android NDK)')]
+android-check:
+    {{slot}}python3 tools/android_check.py
+
 # --- desktop ------------------------------------------------------------------------------------
 
 # GAME: the game's Data folder (default: EASYWOLF_DATA_DIR). Without one, the window opens the

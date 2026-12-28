@@ -4,7 +4,8 @@
 # pre-commit hook runs no cargo command, so nothing else looks at the code before CI does.
 #
 # It runs `just quick` (fmt, workspace clippy, `lint-lib`, boundaries, complexity, wasm32 clippy)
-# when the pushed commits change Rust code, a manifest, the justfile or the workflows. The checks
+# when the pushed commits change Rust code, a manifest, the justfile or the workflows, then
+# `just android-check` when they change wolf-android or a crate it uses and an NDK is there. The checks
 # read the working tree, so commit or stash an unrelated edit first. After them, `just target-size`
 # warns (never blocks) when target/ has grown past its limit.
 
@@ -60,6 +61,23 @@ if ! just quick; then
     echo "Fix it and push again." >&2
     exit 1
 fi
+status=0
+printf '%s\n' "$CHANGED" | python3 tools/android_check.py --needed || status=$?
+case "$status" in
+    0)
+        echo "pre-push: running 'just android-check'..." >&2
+        if ! just android-check; then
+            echo "ERROR [pre-push hook]: 'just android-check' failed; CI would fail the same way." >&2
+            echo "Fix it and push again." >&2
+            exit 1
+        fi
+        ;;
+    10) ;; # skipped, and said why
+    *)
+        echo "ERROR [pre-push hook]: tools/android_check.py could not decide (exit $status)." >&2
+        exit 1
+        ;;
+esac
 # A reminder only: a large target/ never stops a push.
 just target-size >&2 || true
 exit 0

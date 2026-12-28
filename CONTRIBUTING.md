@@ -34,6 +34,7 @@ These are refused in issues and pull requests alike, whatever the reason:
 ## Working on the code
 
 ```sh
+just android-check  # the CI Android job; needs an NDK under ANDROID_HOME
 just check      # formatting, strict clippy, unit and tool tests, wasm build
 ```
 
@@ -52,6 +53,8 @@ one-arm-per-case table opts out with `// lint-complexity: allow(reason = "...")`
 `just lint-extra` (ruff on the Python
 tools, typos, shellcheck, actionlint and zizmor on the workflows; they run
 through `uvx`, so [uv](https://docs.astral.sh/uv/) is the only thing to install).
+`just check` leaves out the Android job: `just android-check` runs it, and the pre-push
+hook does when a push changes `wolf-android` or a crate it uses and an NDK is found.
 `just deny` checks the dependency licenses and advisories against `deny.toml`
 (`cargo install cargo-deny --locked`). The stricter clippy lints (no `unwrap`, unchecked
 index, plain arithmetic on data or `as` cast) are `deny` in the library code of `wolf-core`
