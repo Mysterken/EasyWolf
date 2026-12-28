@@ -204,7 +204,7 @@ mod tests {
 
         #[test]
         fn a_half_hour_zone_keeps_its_half_hour() {
-            in_zone("a_half_hour_zone_keeps_its_half_hour", "IST-5:30", || {
+            in_zone("a_half_hour_zone_keeps_its_half_hour", "INDIA-5:30", || {
                 assert_india(offset);
             });
         }

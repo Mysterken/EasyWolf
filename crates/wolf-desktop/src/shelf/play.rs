@@ -51,7 +51,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn the_game_gets_the_shelfs_options_its_library_and_its_path() {
+    fn a_game_from_the_shelf_gets_its_options_its_library_and_its_path() {
         let play = Play {
             path: PathBuf::from("/mine/Game"),
             library: PathBuf::from("/lib"),
