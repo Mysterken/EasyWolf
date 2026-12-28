@@ -8,6 +8,8 @@ changes on every system.
 
 - On Windows, Linux and macOS, music and video sound recorded at another rate
   than your device plays no longer has a tiny break just after it starts.
+- The video decoder is updated: some MP4 videos that were refused or showed
+  wrong pictures now play correctly.
 - **Edit Details** saves a game's new title, version and icon, and **Change
   Icon** opens a picker for an image.
 - **Game Settings** opens the settings of that game, which apply when you play
