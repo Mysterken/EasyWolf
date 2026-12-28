@@ -84,9 +84,77 @@ pub fn archive_save_dir(zip: &Path, slug: &str, data_home: Option<&Path>) -> Opt
     if std::fs::create_dir_all(&beside).is_ok() {
         return Some(beside);
     }
-    let fallback = data_home?.join("easywolf/saves").join(slug);
-    std::fs::create_dir_all(&fallback).ok()?;
-    Some(fallback)
+    fallback_save_dir(zip, slug, data_home)
+}
+
+/// Whose saves a folder among the player's data holds: the file beside it, and the folder of
+/// another game that suggests the same name.
+struct Fallback {
+    shared: PathBuf,
+    owner: PathBuf,
+    /// The shared folder as it was before it had an owner.
+    before: PathBuf,
+    own: PathBuf,
+    /// The name of this game's archive.
+    name: String,
+}
+
+impl Fallback {
+    fn new(zip: &Path, slug: &str, data_home: &Path) -> Self {
+        let saves = data_home.join("easywolf/saves");
+        let name = zip
+            .file_stem()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        Self {
+            shared: saves.join(slug),
+            owner: saves.join(format!("{slug}.owner")),
+            before: saves.join(format!("{slug}.before-split")),
+            own: saves.join(format!("{slug}-{hash:08x}")),
+            name,
+        }
+    }
+
+    fn is_another_games(&self) -> bool {
+        std::fs::read_to_string(&self.owner).is_ok_and(|owner| owner != self.name)
+    }
+}
+
+/// Copies the folder `from` to `to`, which appears whole or not at all.
+fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut staging = to.as_os_str().to_owned();
+    staging.push(".copying");
+    let staging = PathBuf::from(staging);
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    wolf_host::library::copy_tree(from, &staging)?;
+    std::fs::rename(&staging, to)
+}
+
+/// `easywolf/saves/<slug>` below `data_home`, made. It belongs to the game that asked for it
+/// first; another one with the same name is given a folder of its own, which starts from what
+/// the shared one held before anyone owned it, so that neither writes over the other's saves.
+/// `None` when a folder or a copy cannot be made.
+pub fn fallback_save_dir(zip: &Path, slug: &str, data_home: Option<&Path>) -> Option<PathBuf> {
+    let fallback = Fallback::new(zip, slug, data_home?);
+    if fallback.is_another_games() {
+        if !fallback.own.is_dir() && fallback.before.is_dir() {
+            copy_whole(&fallback.before, &fallback.own).ok()?;
+        }
+        std::fs::create_dir_all(&fallback.own).ok()?;
+        return Some(fallback.own);
+    }
+    let unclaimed = !fallback.owner.exists();
+    let held = std::fs::read_dir(&fallback.shared).is_ok_and(|mut files| files.next().is_some());
+    if unclaimed && held && !fallback.before.is_dir() {
+        copy_whole(&fallback.shared, &fallback.before).ok()?;
+    }
+    std::fs::create_dir_all(&fallback.shared).ok()?;
+    std::fs::write(&fallback.owner, &fallback.name).ok()?;
+    Some(fallback.shared)
 }
 
 /// The folder [`archive_save_dir`] gave the game in `zip`, without making one: `None` when the
@@ -100,8 +168,14 @@ pub fn existing_archive_save_dir(
     if beside.is_dir() {
         return Some(beside);
     }
-    let fallback = data_home?.join("easywolf/saves").join(slug);
-    fallback.is_dir().then_some(fallback)
+    let fallback = Fallback::new(zip, slug, data_home?);
+    // Before another game's namesake has a folder of its own, it is what it will start from.
+    let dir = match (fallback.is_another_games(), fallback.own.is_dir()) {
+        (true, true) => fallback.own,
+        (true, false) => fallback.before,
+        (false, _) => fallback.shared,
+    };
+    dir.is_dir().then_some(dir)
 }
 
 #[cfg(test)]
@@ -280,5 +354,46 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_games_of_one_name_never_write_one_fallback_folder() {
+        let dir = scratch_dir("fallback");
+        let data = dir.join("data");
+        let shared = data.join("easywolf/saves/game");
+        write(&shared.join("Save/SaveData01.sav"), b"mixed");
+        let (star, moon) = (dir.join("星.zip"), dir.join("月.zip"));
+        let first = fallback_save_dir(&star, "game", Some(&data)).unwrap();
+        assert_eq!(first, shared, "a game alone stays where it was");
+        write(&first.join("Save/SaveData01.sav"), b"star");
+        let second = fallback_save_dir(&moon, "game", Some(&data)).unwrap();
+        assert_ne!(second, shared);
+        let read = |folder: &Path| std::fs::read(folder.join("Save/SaveData01.sav")).unwrap();
+        assert_eq!(read(&second), b"mixed");
+        assert_eq!(read(&first), b"star");
+        assert_eq!(
+            fallback_save_dir(&moon, "game", Some(&data)),
+            Some(second.clone())
+        );
+        assert_eq!(
+            existing_archive_save_dir(&moon, "game", Some(&data)),
+            Some(second)
+        );
+        assert_eq!(
+            existing_archive_save_dir(&star, "game", Some(&data)),
+            Some(first)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_game_added_after_a_fresh_one_starts_empty() {
+        let dir = scratch_dir("fallback-fresh");
+        let data = dir.join("data");
+        let first = fallback_save_dir(&dir.join("星.zip"), "game", Some(&data)).unwrap();
+        write(&first.join("Save/SaveData01.sav"), b"star");
+        let second = fallback_save_dir(&dir.join("月.zip"), "game", Some(&data)).unwrap();
+        assert!(!second.join("Save").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -48,7 +48,7 @@ Open a game's card menu and choose **Add to Home Screen**. Android asks you to c
 - **Removed games:** removing a game turns its icon off, and Android says why when you tap it. Adding the game again under the same folder or file name turns it back on.
 - **Moved or renamed games:** if you move or rename the folder yourself, the icon opens the library with a message.
 
-If two games have folder names that EasyWolf cannot tell apart (for example two names written only in Japanese), it does not make a shortcut for them.
+Games with folder names in Japanese, or names that look alike, each get their own icon.
 
 ### New Versions
 
@@ -129,6 +129,8 @@ EasyWolf reads and writes the same `.sav` files as Windows `Game.exe`, on Androi
 - **Where your saves are:** EasyWolf keeps every game's saves in its own private app storage, however you added the game: with **Add Game**, by copying it into `EasyWolf/Games/`, or as a packaged app. File managers and other apps cannot see that storage.
 
 - **A `Save` folder that came with a game is not read.** This includes one copied from your PC into `EasyWolf/Games/<GameName>/Save/`. Bring those saves in with **Import Saves**.
+
+- **Games with alike folder names** have their own saves and settings, including folders named only in Japanese. In 0.1.0 such games could share one set. After the update, each of them starts from a copy of the shared saves, settings, details and patches, so you may see another game's saves in the list. The shared files are not changed or deleted.
 
 - **Removing a game from the library** keeps its saves. Add it again under the same folder or file name to find them.
 

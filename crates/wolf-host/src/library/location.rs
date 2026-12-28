@@ -147,6 +147,20 @@ pub mod test_support {
 
     use super::LibraryLocation;
 
+    /// The two folders [`namesakes`] writes. Neither name has a Latin letter or digit, so both
+    /// suggest one name (`game`) for what is kept by game.
+    pub const NAMESAKES: [&str; 2] = ["星の庭", "月の庭"];
+
+    /// Writes two different games with one suggested name into `games_dir`. Every test library
+    /// that keeps something by game holds them, so that two games never share it unnoticed.
+    pub fn namesakes(games_dir: &Path) {
+        for name in NAMESAKES {
+            let dir = games_dir.join(name);
+            std::fs::create_dir_all(&dir).expect("a test folder");
+            std::fs::write(dir.join("Data.wolf"), name).expect("a test file");
+        }
+    }
+
     /// A location with the folders it is given, for the tests that need two game folders or none.
     pub struct FixedDirs(pub Vec<PathBuf>);
 

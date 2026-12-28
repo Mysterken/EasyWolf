@@ -462,7 +462,19 @@ impl Shelf {
     /// Lists the games that are in the library now.
     pub fn refresh(&mut self) {
         self.games = self.library.scan();
-        let kept = self.store.load();
+        let mut kept = self.store.load();
+        // A game given a name of its own keeps the star of the one it shared.
+        let splits = self.library.take_split_games();
+        let mut starred = false;
+        for (shared, own) in splits {
+            starred |= kept.is_favorite(&shared) && kept.set_favorite(&own, true);
+        }
+        if starred {
+            match kept.save(self.store.path()) {
+                Ok(()) => self.session.adopt(kept.clone()),
+                Err(error) => log::warn!("The favorites could not be kept: {error}"),
+            }
+        }
         for game in &mut self.games {
             game.is_favorite = kept.is_favorite(&game.slug);
         }
@@ -506,7 +518,6 @@ impl Shelf {
 
     /// Answers what the player pressed. `Some` is the game chosen.
     pub fn handle(&mut self, event: LauncherUiEvent) -> Option<PathBuf> {
-        // Every event is named: a new one does not compile until the shelf says what it does.
         match event {
             LauncherUiEvent::Launch(at) | LauncherUiEvent::InstallGame(at) => {
                 return self.launch(at);

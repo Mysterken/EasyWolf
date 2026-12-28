@@ -111,6 +111,7 @@ fn a_window_that_grew_without_a_resize_event_is_found() {
     );
 }
 
+mod identities;
 mod shortcuts;
 
 /// Runs the one tick that is next due.

@@ -152,15 +152,13 @@ fn store_of(
     match launch::resolve(Some(&game.source_path), names) {
         Source::Archive(path) => {
             let slug = GameDescriptor::slug_for(&path, true, Some(&game.title));
-            let saves =
-                launch::existing_archive_save_dir(&path, &slug, data_home).or_else(|| {
-                    let beside = path.with_extension("saves");
-                    if can_save_into(&beside) {
-                        Some(beside)
-                    } else {
-                        Some(data_home?.join("easywolf/saves").join(&slug))
-                    }
-                })?;
+            let beside = path.with_extension("saves");
+            let elsewhere = launch::existing_archive_save_dir(&path, &slug, data_home).is_some();
+            let saves = if beside.is_dir() || (!elsewhere && can_save_into(&beside)) {
+                beside
+            } else {
+                launch::fallback_save_dir(&path, &slug, data_home)?
+            };
             Some(SaveStore::for_folder(&saves, backup(&saves)))
         }
         Source::Disk(data_dir) => {

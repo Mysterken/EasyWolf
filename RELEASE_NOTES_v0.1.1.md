@@ -60,6 +60,17 @@ changes on every system.
 - The copies are stored outside the game's `Save` folder, and no packager takes
   them. The web player does not keep them.
 
+## Games no longer share saves
+
+- Games whose folder names EasyWolf could not tell apart, such as two named only
+  in Japanese, kept one set of saves, settings, details and patches between
+  them. Each now has its own.
+- If you already have such games, each starts from a copy of what they shared,
+  and the shared files are left as they are. A game that was alone under its
+  name is not touched.
+- Going back to 0.1.0 shows the shared files as they were when you updated.
+  What you saved since is not shown there, and comes back when you update again.
+
 ## Home screen shortcuts on Android
 
 - **Add to Home Screen** in a game's menu puts an icon with the game's picture

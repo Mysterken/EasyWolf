@@ -18,12 +18,15 @@ use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipGame, open_zip_game};
 use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
 
+mod identities;
 mod links;
 mod location;
 mod paths;
 mod start;
 mod state;
 
+pub use identities::copy_tree;
+use identities::{Entry, Identities};
 pub use links::{LinkedGame, LinkedGames, NOT_FOUND_LABEL, describe_source};
 #[cfg(any(test, feature = "test-support"))]
 pub use location::test_support;
@@ -330,6 +333,12 @@ pub trait GameLibrary {
         None
     }
 
+    /// The games that shared one name and were since given their own, as `(shared, own)`: what
+    /// the app keeps by name (the favorite mark) is carried over. Each is told once.
+    fn take_split_games(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Where the saves of the games are kept, for exporting and importing them; `None` when the
     /// library keeps them nowhere the app can reach, and the app shows nothing about saves.
     fn saves(&self) -> Option<SaveStore> {
@@ -366,6 +375,17 @@ fn edited_metadata(
             IconEdit::Replace(bytes) => Some(bytes.clone()),
             IconEdit::Reset => None,
         },
+    }
+}
+
+/// What [`identities`] knows a game by: the name of its folder or file, so that moving the games
+/// folder keeps it, or the whole path of a game used where it is.
+fn identity_name(path: &Path, linked: bool) -> String {
+    if linked {
+        path.display().to_string()
+    } else {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }
 }
 
@@ -705,10 +725,13 @@ impl DiskLibrary {
         {
             return Err(format!("{} is in the library already.", there.title));
         }
-        let taken: HashSet<&str> = listed.iter().map(|game| game.slug.as_str()).collect();
+        let mut taken: HashSet<String> = listed.iter().map(|game| game.slug.clone()).collect();
+        if let Some(identities) = self.identities() {
+            taken.extend(identities.taken_by_others(&identity_name(&path, true)));
+        }
         let slug = std::iter::once(game.slug.clone())
             .chain((2..).map(|n| format!("{}-{n}", game.slug)))
-            .find(|slug| !taken.contains(slug.as_str()))
+            .find(|slug| !taken.contains(slug))
             .unwrap_or_else(|| game.slug.clone());
         links.add(LinkedGame {
             slug,
@@ -720,6 +743,95 @@ impl DiskLibrary {
 
     /// True if `game` sits directly in one of the folders the app keeps its games in, which is
     /// what makes it the app's to delete.
+    /// What [`GameLibrary::scan`] lists.
+    fn listed(&self) -> Vec<GameDescriptor> {
+        let names = crate::ArchiveNames::of(&self.registry);
+        let mut games =
+            scan_dirs_reading(&self.location.game_dirs(), self.legacy.as_slice(), names);
+        let links = self
+            .location
+            .linked_games()
+            .map(|links| links.list())
+            .unwrap_or_default();
+        if !links.is_empty() {
+            games.extend(links.iter().map(|linked| linked.describe(names)));
+            games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
+        }
+        // Before the player's own titles are applied: the game's own tells it apart.
+        self.tell_games_apart(&mut games, &links);
+        if let Some(store) = self.metadata_store() {
+            store.apply_all(&mut games);
+        }
+        if let Some(state) = self.state() {
+            state.apply(&mut games);
+        }
+        games
+    }
+
+    fn identities(&self) -> Option<Identities> {
+        let paths = self.paths.as_ref()?;
+        let mut data_dirs = vec![
+            paths.saves_dir.clone(),
+            paths.saves_backup_dir.clone(),
+            paths.metadata_dir.clone(),
+            paths.settings_dir.clone(),
+            paths.controls_dir.clone(),
+            paths.patches_dir.clone(),
+        ];
+        if let Some(store) = &self.patches
+            && store.root() != paths.patches_dir
+        {
+            data_dirs.push(store.root().to_path_buf());
+        }
+        Some(Identities {
+            state_dir: paths.state_dir.clone(),
+            data_dirs,
+        })
+    }
+
+    /// Gives each game that can be played its identity ([`identities`]).
+    fn tell_games_apart(&self, games: &mut [GameDescriptor], links: &[LinkedGame]) {
+        let Some(identities) = self.identities() else {
+            return;
+        };
+        let mut played: Vec<&mut GameDescriptor> = games
+            .iter_mut()
+            .filter(|game| !game.is_installable)
+            .collect();
+        played.sort_by(|a, b| a.source_path.cmp(&b.source_path));
+        let entries: Vec<Entry> = played
+            .iter()
+            .map(|game| {
+                let linked = links.iter().find(|link| link.path == game.source_path);
+                Entry {
+                    name: identity_name(&game.source_path, linked.is_some()),
+                    base: linked.map_or_else(|| game.slug.clone(), |link| link.slug.clone()),
+                    title: game.title.clone(),
+                    dir: match linked {
+                        Some(_) => None,
+                        None => game.source_path.parent().map(Path::to_path_buf),
+                    },
+                }
+            })
+            .collect();
+        for (game, identity) in played.into_iter().zip(identities.assign(&entries)) {
+            game.slug = identity;
+        }
+    }
+
+    /// Whether a game other than `game` is kept under its identity (a `.zip` and its folder).
+    fn shares_identity(&self, game: &GameDescriptor) -> bool {
+        self.listed()
+            .iter()
+            .any(|other| other.slug == game.slug && other.source_path != game.source_path)
+    }
+
+    fn forget_identity(&self, game: &GameDescriptor, linked: bool) {
+        if let Some(identities) = self.identities() {
+            identities.removed(&identity_name(&game.source_path, linked));
+        }
+    }
+
     fn holds(&self, game: &GameDescriptor) -> bool {
         self.holds_path(&game.source_path)
     }
@@ -762,20 +874,7 @@ impl GameLibrary for DiskLibrary {
     }
 
     fn scan(&mut self) -> Vec<GameDescriptor> {
-        let names = crate::ArchiveNames::of(&self.registry);
-        let mut games =
-            scan_dirs_reading(&self.location.game_dirs(), self.legacy.as_slice(), names);
-        if let Some(links) = self.location.linked_games() {
-            games.extend(links.list().iter().map(|linked| linked.describe(names)));
-            games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
-        }
-        if let Some(store) = self.metadata_store() {
-            store.apply_all(&mut games);
-        }
-        if let Some(state) = self.state() {
-            state.apply(&mut games);
-        }
-        games
+        self.listed()
     }
 
     fn save_details(&mut self, game: &GameDescriptor, form: &DetailsForm) -> Result<(), String> {
@@ -817,6 +916,12 @@ impl GameLibrary for DiskLibrary {
         self.location.shared_folder()
     }
 
+    fn take_split_games(&mut self) -> Vec<(String, String)> {
+        self.identities()
+            .map(|identities| identities.take_splits())
+            .unwrap_or_default()
+    }
+
     fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
         // A game used where it is is only forgotten: there is nothing to delete.
         if self.is_linked(&game.source_path) {
@@ -827,12 +932,16 @@ impl GameLibrary for DiskLibrary {
                 "Only a game added to the app can be removed.".to_owned()
             ));
         }
+        let patches = self
+            .patches
+            .as_ref()
+            .filter(|_| !self.shares_identity(game))
+            .map(|store| store.root().to_path_buf());
+        self.forget_identity(game, false);
         Some(Ok(RemoveJob::start(
             game.title.clone(),
             game.source_path.clone(),
-            self.patches
-                .as_ref()
-                .map(|store| store.root().to_path_buf()),
+            patches,
             game.slug.clone(),
         )))
     }
@@ -843,19 +952,22 @@ impl GameLibrary for DiskLibrary {
         if let Some(links) = self.location.linked_games()
             && links.forget(&game.source_path)?
         {
+            self.forget_identity(game, true);
             return Ok(());
         }
         if !self.holds(game) {
             return Err("Only a game added to the app can be removed.".to_owned());
         }
+        let shared = self.shares_identity(game);
         let removed = if game.source_path.is_dir() {
             std::fs::remove_dir_all(&game.source_path)
         } else {
             std::fs::remove_file(&game.source_path)
         };
         removed.map_err(|error| format!("{} could not be removed: {error}", game.title))?;
+        self.forget_identity(game, false);
         // The game's patches go with it; its saves stay.
-        if let Some(store) = &self.patches {
+        if let Some(store) = self.patches.as_ref().filter(|_| !shared) {
             store.remove_game(&game.slug).map_err(|error| {
                 format!(
                     "{} was removed, but its patches could not be: {error}",

@@ -503,9 +503,24 @@ impl MobileApp {
 
     /// Marks the games the player starred on the library screen.
     pub(super) fn sync_favorites(&mut self) {
-        let Some(store) = &self.settings else {
+        let Some(store) = &mut self.settings else {
             return;
         };
+        // A game given a name of its own keeps the star of the one it shared.
+        let splits = self
+            .library
+            .as_mut()
+            .map(|library| library.take_split_games())
+            .unwrap_or_default();
+        for (shared, own) in splits {
+            let held = &store.settings().favorites;
+            if held.contains(&shared)
+                && !held.contains(&own)
+                && let Err(message) = store.toggle_favorite(&own)
+            {
+                log::warn!("{message}");
+            }
+        }
         let favorites = store.settings().favorites.clone();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.set_favorites(&favorites);
