@@ -102,6 +102,7 @@ cd EasyWolf
 | `crates/wolf-host` | Platform abstraction layer: VFS, archive mounting, audio/MIDI mixing, settings, and custom controls. |
 | `crates/wolf-ui` | Compiled Slint UI components (launcher, settings modal, touch editor, developer HUD). |
 | `crates/wolf-host-ui` | Slint UI host bridges keeping `slint` decoupled from headless `wolf-host` and `wolf-tools`. |
+| `crates/wolf-native` | What the desktop and Android players share: the sound player. |
 | `crates/wolf-desktop` | Native desktop player (`winit`, `wgpu`, `softbuffer`) and headless `--pack` CLI. |
 | `crates/wolf-web` | WebAssembly browser player (`wasm32-unknown-unknown`) with HTTP Range streaming. |
 | `crates/wolf-android` | Android `NativeActivity` player (`aarch64-linux-android`) with AAudio and touch/gamepad support. |

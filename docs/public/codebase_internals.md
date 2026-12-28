@@ -6,7 +6,7 @@ Related pages: [Architecture](architecture.md) (high-level design), [Engine Exec
 
 ## Subsystem Architecture Map
 
-Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-video` uses `wolf-render`; `wolf-host` uses all four; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
+Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-video` uses `wolf-render`; `wolf-host` uses all four; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. The two native frontends also share `wolf-native` (the sound player), which uses `wolf-core` and `wolf-host`. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
 
 <div id="crate-matrix-widget" class="internals-widget-container">
   <div class="internals-widget-header">
@@ -62,6 +62,10 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-v
     <div class="crate-interactive-card" data-crate="wolf-web">
       <span class="crate-card-title">wolf-web</span>
       <span class="crate-card-tag">WASM &amp; Range Streaming</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-native">
+      <span class="crate-card-title">wolf-native</span>
+      <span class="crate-card-tag">Native Sound Player</span>
     </div>
     <div class="crate-interactive-card" data-crate="wolf-desktop">
       <span class="crate-card-title">wolf-desktop</span>

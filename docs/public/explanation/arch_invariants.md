@@ -13,6 +13,7 @@ EasyWolf maintains rigorous unidirectional dependencies and strict isolation bou
 | `wolf-render` | Software Rasterizer & Compositor, GPU scene batcher | `wolf-core`, `wolf-parsers`, `skrifa`, `zeno`, `image`, `bytemuck`, `etagere`, `thiserror`, target-gated `rayon`; `wgpu` and `log` only with the `gpu` feature | No GPU API bindings without the `gpu` feature (and never `gl` or surfaces: offscreen targets only), no windowing (`winit`), no OS filesystem APIs. |
 | `wolf-video` | Video decoders and playback clock | `wolf-render`, `ogg`, `rusty_h264-decoder`, `symphonia`, `bytemuck` | No OS I/O, no threads, no clock: a video is opened from its bytes. |
 | `wolf-host` | Platform Abstraction Bridge | `wolf-core`, `wolf-parsers`, `wolf-render`, `wolf-video`, `miniz_oxide`, `encoding_rs`, `fontdb`, `bytemuck`, `log`, `rayon`; feature-gated `winit`, `rodio`, `rustysynth`, `sevenz-rust2`, `rars` | No UI toolkit (`slint` lives in `wolf-host-ui`); encapsulates all VFS mounts, audio callbacks, and surface blit formatting. |
+| `wolf-native` | Shared part of the native front ends (sound player) | `wolf-core`, `wolf-host` (`native-audio`), `rodio` | No window, no device of its own: a front end hands it its output stream. |
 | Frontends | Native Presentation Shells | `wolf-host`, `wolf-host-ui`, core crates | Zero simulation logic; handles only OS window lifecycle, touch events, and display canvas presentation. |
 
 ## Clean-Room Engineering Boundary

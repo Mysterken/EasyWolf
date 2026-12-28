@@ -13,6 +13,7 @@ flowchart TD
     Video["<b>wolf-video</b><br/>Ogg Theora, H.264 MP4 &amp; AVI decoders and player"]
     Host["<b>wolf-host</b> + <b>wolf-host-ui</b> / <b>wolf-ui</b><br/>Layered VFS, Audio/MIDI (BlockRing), Scaler, SaveStore, PatchStore, Slint Overlays"]
     Packer["<b>wolf-packer</b><br/>Zero-Toolchain Repacker (--pack)"]
+    Native["<b>wolf-native</b><br/>Sound player of the native front ends"]
     Desktop["<b>wolf-desktop</b><br/>winit + wgpu/softbuffer"]
     Android["<b>wolf-android</b><br/>NativeActivity + Vulkan/AAudio"]
     Web["<b>wolf-web</b><br/>WASM + WebGL2/WebAudio"]
@@ -30,6 +31,9 @@ flowchart TD
     Host -->|"Frames, Audio & Overlays"| Android
     Host -->|"Frames, Audio & Overlays"| Web
     Host -->|"Headless Runner & Trace"| Tools
+    Host --> Native
+    Native --> Desktop
+    Native --> Android
     Packer -->|"Standalone Exports"| Desktop
 ```
 

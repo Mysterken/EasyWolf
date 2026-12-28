@@ -1,15 +1,9 @@
-//! The output device opened on a background thread, so that the window and its first frame do
-//! not wait for the system's audio stack: the calls the game makes before the device is open are
-//! kept, in order, and played on it once it opens ([`super::DesktopAudio::open_in_background`]).
+//! The calls a game makes while its output device is still opening, kept in order and played on it
+//! once it is open ([`SoundPlayer::wait_for`](super::SoundPlayer::wait_for)).
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use wolf_core::{AudioEngine, BgmTrack, SoundEffect, VideoAudio, VideoAudioState};
-use wolf_host::native_audio::UiVoice;
-
-use super::{AudioProbe, Backend};
 
 /// A call to the audio engine made while its device was still opening.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,15 +94,15 @@ pub(super) fn replay(engine: &dyn AudioEngine, calls: Vec<Deferred>) {
 }
 
 /// The device being opened, and the calls made meanwhile.
-pub(super) struct Opening {
-    /// Where the opening thread sends the device, or why there is none.
-    pub(super) ready: Receiver<Result<Backend, String>>,
+pub(super) struct Opening<O> {
+    /// Where the opening thread sends the output, or why there is none.
+    pub(super) ready: Receiver<Result<O, String>>,
     pub(super) journal: Journal,
 }
 
-impl Opening {
+impl<O> Opening<O> {
     /// The outcome of the opening when the thread has sent it; `None` while it is still at work.
-    pub(super) fn poll(&self) -> Option<Result<Backend, String>> {
+    pub(super) fn poll(&self) -> Option<Result<O, String>> {
         match self.ready.try_recv() {
             Ok(opened) => Some(opened),
             Err(TryRecvError::Empty) => None,
@@ -119,29 +113,50 @@ impl Opening {
     }
 }
 
-/// The handles on the output the window needs beside the engine (which the host owns): the
-/// stream's figures for the HUD and the voice of the settings modal's sounds. They exist once the
-/// device is open; until then the window plays its cues nowhere.
-#[derive(Clone, Default)]
-pub struct OutputLinks(Rc<RefCell<Option<OutputHandles>>>);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
 
-/// The handles [`OutputLinks`] hands over once the device has opened (both `None` when it
-/// could not).
-pub struct OutputHandles {
-    /// [`super::DesktopAudio::probe`].
-    pub probe: Option<AudioProbe>,
-    /// [`super::DesktopAudio::ui_voice`].
-    pub ui_voice: Option<UiVoice>,
-}
-
-impl OutputLinks {
-    /// Hands over the handles once, after the device has opened; `None` before and after.
-    pub fn take(&self) -> Option<OutputHandles> {
-        self.0.borrow_mut().take()
+    fn sound(file: &str) -> SoundEffect {
+        SoundEffect::from_percents(file.to_owned(), 100, 100, 0.0)
     }
 
-    /// Publishes the handles of the device just opened.
-    pub(super) fn fill(&self, handles: OutputHandles) {
-        *self.0.borrow_mut() = Some(handles);
+    fn track(file: &str) -> BgmTrack {
+        BgmTrack::from_percents(file.to_owned(), 100, 100)
+    }
+
+    #[test]
+    fn the_journal_keeps_calls_in_order_folds_fade_steps_and_is_bounded() {
+        let mut journal = Journal::default();
+        journal.push(Deferred::Bgm(track("BGM/a.ogg")));
+        for level in [0.1, 0.2, 0.3] {
+            journal.push(Deferred::BgmLevel(level));
+        }
+        journal.push(Deferred::BgsLevel(1, 0.5));
+        journal.push(Deferred::BgsLevel(2, 0.5));
+        journal.push(Deferred::BgsLevel(2, 0.7));
+        journal.push(Deferred::Sound(sound("SE/a.ogg")));
+        journal.push(Deferred::BgmLevel(0.4));
+        assert_eq!(journal.sounds(), 1);
+        let (calls, dropped) = journal.into_calls();
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            calls,
+            [
+                Deferred::Bgm(track("BGM/a.ogg")),
+                Deferred::BgmLevel(0.3),
+                Deferred::BgsLevel(1, 0.5),
+                Deferred::BgsLevel(2, 0.7),
+                Deferred::Sound(sound("SE/a.ogg")),
+                Deferred::BgmLevel(0.4),
+            ]
+        );
+        let mut journal = Journal::default();
+        for _ in 0..MAX_DEFERRED + 3 {
+            journal.push(Deferred::Sound(sound("SE/a.ogg")));
+        }
+        let (calls, dropped) = journal.into_calls();
+        assert_eq!((calls.len(), dropped), (MAX_DEFERRED, 3));
     }
 }

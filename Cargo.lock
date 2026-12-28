@@ -6869,6 +6869,7 @@ dependencies = [
  "wolf-core",
  "wolf-host",
  "wolf-host-ui",
+ "wolf-native",
  "wolf-parsers",
  "wolf-plugin",
  "wolf-render",
@@ -6916,6 +6917,7 @@ dependencies = [
  "wolf-core",
  "wolf-host",
  "wolf-host-ui",
+ "wolf-native",
  "wolf-packer",
  "wolf-parsers",
  "wolf-plugin",
@@ -6958,6 +6960,17 @@ dependencies = [
  "wolf-parsers",
  "wolf-render",
  "wolf-ui",
+]
+
+[[package]]
+name = "wolf-native"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "pretty_assertions",
+ "rodio",
+ "wolf-core",
+ "wolf-host",
 ]
 
 [[package]]

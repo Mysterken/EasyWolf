@@ -37,7 +37,7 @@
 | [`lib.rs`](src/lib.rs), [`app/`](src/app/) | `NativeActivity` entry (`run`), lifecycle callbacks, launcher/game loop |
 | [`launcher_scene.rs`](src/launcher_scene.rs) | Console game shelf scene, game cards, settings overlay |
 | [`gpu.rs`](src/gpu.rs), [`presenter.rs`](src/presenter.rs) | Hardware Vulkan surface presentation and WGSL shaders |
-| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs), [`soundfonts.rs`](src/soundfonts.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at the same rate), device changes, and SoundFont loading |
+| [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs), [`soundfonts.rs`](src/soundfonts.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at the same rate), device changes, SoundFont loading, and pausing while the app is away; the sounds themselves are played by [`wolf-native`](../wolf-native/) |
 | [`adpf.rs`](src/adpf.rs) | `APerformanceHint` session (ADPF, Android 13+) reporting each game frame's work to the scheduler |
 | [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs), [`key_capture.rs`](src/key_capture.rs) | Multi-touch gestures, virtual controls, live layout editor input, gamepads, interactive key capture, and vibration feedback |
 | [`speech.rs`](src/speech.rs), [`jni_speech.rs`](src/jni_speech.rs) | Synthetic voice for `<<MS_VOICE_PLAY`: calls Android `TextToSpeech` through JNI (the manifest `<queries>` names the TTS service so Android 11+ can resolve an engine) |

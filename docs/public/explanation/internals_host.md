@@ -103,6 +103,7 @@ The host audio subsystem (`native_audio/`) prioritizes clickless, low-latency pl
 - **Capacity-Bounded Caches:** Music byte buffers are bounded by `BGM_CACHE_LIMIT = 4` active tracks, while decoded sound effects are bounded by `SOUND_CACHE_LIMIT = 64`. Reaching capacity flushes the table to guarantee bounded memory usage.
 - **BlockRing MIDI Pipeline:** MIDI synthesis (`rustysynth`) runs on a dedicated worker thread, rendering 512-frame blocks into a bounded, recycling channel (`BlockRing`). The audio device callback drains buffers via non-blocking `try_recv()`, completely isolating real-time audio output from simulation load or synthesis spikes.
 - **SoundFont Loader Abstraction:** `wolf-host` provides the `SoundFontLoader` trait to load General MIDI banks, while embedding of the default 128-instrument soundbank (`microGM.sf2`) is handled by the platform frontends (`wolf-desktop`, `wolf-web`).
+- **One Native Sound Player:** The desktop and Android apps play through the same `SoundPlayer` (in `wolf-native`), which decides what is playing, on which channel and at what level. Each app keeps only its output stream, its files and its SoundFont search.
 
 ## Pure-Rust Font Discovery and Typography (fontdb & skrifa)
 

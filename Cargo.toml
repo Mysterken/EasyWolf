@@ -7,6 +7,7 @@ members = [
     "crates/wolf-host",
     "crates/wolf-video",
     "crates/wolf-host-ui",
+    "crates/wolf-native",
     "crates/wolf-ui",
     "crates/wolf-desktop",
     "crates/wolf-web",
@@ -57,6 +58,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.wolf-video]
+opt-level = 3
+
+[profile.release.package.wolf-native]
 opt-level = 3
 
 [profile.release.package.wolf-host]

@@ -152,6 +152,7 @@ crates/
 ├── wolf-host      # Platform traits, VFS overlay, MIDI synthesis, settings, library, custom controls
 ├── wolf-ui        # Compiled Slint UI components (launcher, settings modal, touch editor, DevHUD)
 ├── wolf-host-ui   # Slint host bridges connecting wolf-ui to frontends
+├── wolf-native    # What the desktop and Android players share: the sound player
 ├── wolf-desktop   # Native desktop player (winit, WGPU / softbuffer)
 ├── wolf-web       # WebAssembly player (Canvas / WebGL2, HTTP Range streaming, PWA)
 ├── wolf-android   # Android NativeActivity player (Vulkan WGPU, AAudio, touch & gamepad controls)
@@ -168,6 +169,7 @@ crates/
 | [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synth, settings, library | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_host/) |
 | [`wolf-ui`](crates/wolf-ui/) | Compiled Slint UI (`LauncherWindow`, `SettingsModal`, `DeveloperHud`) | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_ui/) |
 | [`wolf-host-ui`](crates/wolf-host-ui/) | Slint host bridges for launcher, settings, editor, and DevHUD | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_host_ui/) |
+| [`wolf-native`](crates/wolf-native/) | The sound player of the desktop and Android apps | [API](https://mysterken.github.io/EasyWolf/api/wolf_native/) |
 | [`wolf-desktop`](crates/wolf-desktop/) | Native desktop runtime with settings modal and packager | [Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_desktop/) |
 | [`wolf-web`](crates/wolf-web/) | WebAssembly player with drag-and-drop and byte-range streaming | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_web.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_web/) |
 | [`wolf-android`](crates/wolf-android/) | Android player with library shelf, touch editor, and gamepads | [Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_android/) |

@@ -2291,6 +2291,17 @@
         down: 'wolf-desktop, wolf-android, wolf-web',
         link: 'explanation/internals_host.html#declarative-ui-wolf-host-ui--overlaylayer'
       },
+      'wolf-native': {
+        name: 'wolf-native',
+        cat: 'media',
+        desc: 'What the desktop and Android front ends share: the sound player',
+        entry: 'SoundPlayer, SoundOutput, forward_audio_engine!',
+        bounds: 'Opens no window and no device; a front end hands it its output stream.',
+        inv: 'Each front end keeps its own output stream, files and SoundFont search.',
+        up: 'wolf-host, wolf-core',
+        down: 'wolf-desktop, wolf-android',
+        link: 'explanation/internals_host.html'
+      },
       'wolf-packer': {
         name: 'wolf-packer',
         cat: 'tooling',

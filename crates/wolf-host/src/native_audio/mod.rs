@@ -1,7 +1,7 @@
 //! What the native front ends' `rodio` audio engines share: the sound sources and their cache
 //! limits (`sources`), the MIDI synthesizer and its SoundFont loader (`midi`), and the
-//! library that finds, decodes and caches a game's sounds (`library`). The output device, the
-//! sinks and the stream's recovery are each front end's.
+//! library that finds, decodes and caches a game's sounds (`library`). What is playing is
+//! `wolf-native`'s sound player; the output device and its recovery are each front end's.
 
 mod library;
 mod midi;

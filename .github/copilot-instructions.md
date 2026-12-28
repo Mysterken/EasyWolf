@@ -14,7 +14,8 @@ Follow the strict layered pipeline; never leak platform/OS APIs into lower crate
 6. `crates/wolf-ui`: Compiled `.slint` UI components (launcher, settings, touch layout editor, developer HUD), kept separate to isolate generated code and build RAM.
 7. `crates/wolf-host-ui`: Slint UI host bridges decoupling `slint` from headless `wolf-host` and `wolf-tools`.
 8. `crates/wolf-packer`: Pure-Rust zero-toolchain game repacker targeting released EasyWolf runtimes.
-9. Frontends & Tooling: `crates/wolf-desktop`, `crates/wolf-web`, `crates/wolf-android` (no gameplay logic in frontends), plus `crates/wolf-tools` (headless QA audits, fuzzers, golden comparison, typography inspection).
+9. `crates/wolf-native`: What the desktop and Android front ends share: the sound player.
+10. Frontends & Tooling: `crates/wolf-desktop`, `crates/wolf-web`, `crates/wolf-android` (no gameplay logic in frontends), plus `crates/wolf-tools` (headless QA audits, fuzzers, golden comparison, typography inspection).
 
 ## Documentation & Safety Invariants
 
