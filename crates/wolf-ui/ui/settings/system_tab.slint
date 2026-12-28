@@ -48,6 +48,14 @@ export component SystemTab inherits Page {
     in-out property <Spot> export-spot;
     callback export-logs-clicked();
 
+    // The running game's own panels, where it has them.
+    in property <bool> show-save-anywhere;
+    in property <bool> show-messages;
+    in-out property <Spot> save-anywhere-spot;
+    in-out property <Spot> messages-spot;
+    callback open-save-anywhere-clicked();
+    callback open-messages-clicked();
+
     // Developer Mode and what it unlocks.
     in-out property <bool> developer-options;
     in-out property <bool> no-clip;
@@ -70,6 +78,36 @@ export component SystemTab inherits Page {
     // with the update check.
     property <bool> release-notice: root.update-status == 3 && Shown.update-check;
     property <bool> engine-credit: Shown.app-chrome && Shown.show-engine-credit;
+    if root.show-save-anywhere || root.show-messages: Section {
+        title: "THIS GAME";
+        if root.show-save-anywhere: Row {
+            label: "Save anywhere";
+            hint: "Keeps this exact moment, to come back to later";
+            SpotButton {
+                text: "Open";
+                width: 72px;
+                height: 34px;
+                spot <=> root.save-anywhere-spot;
+                clicked => {
+                    root.open-save-anywhere-clicked();
+                }
+            }
+        }
+        if root.show-save-anywhere && root.show-messages: Divider { }
+        if root.show-messages: Row {
+            label: "Messages";
+            hint: "Reads back what was said";
+            SpotButton {
+                text: "Open";
+                width: 72px;
+                height: 34px;
+                spot <=> root.messages-spot;
+                clicked => {
+                    root.open-messages-clicked();
+                }
+            }
+        }
+    }
     if root.show-about && (root.engine-credit || (root.show-updates && root.release-notice)): Section {
         title: "EASYWOLF";
         if root.engine-credit: Row {

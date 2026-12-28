@@ -209,6 +209,7 @@ impl SettingsSession {
         self.quick_bar.set_moments_kept(files.is_some());
         self.panels.store = files;
         self.panels.stale = true;
+        self.push_panel_rows();
     }
 
     /// The time now, in milliseconds since 1970, and the seconds local time is ahead of UTC:
@@ -241,6 +242,25 @@ impl SettingsSession {
         panels.events.clear();
         panels.stale = true;
         true
+    }
+
+    /// The key or button of `panel`: opens it, or closes it when it is the one open. False when
+    /// it cannot be opened here, so the press is the game's.
+    pub fn toggle_panel(&mut self, panel: PlayPanelKind) -> bool {
+        if self.panel() == Some(panel) {
+            self.close_panel();
+            return true;
+        }
+        self.open_panel(panel)
+    }
+
+    /// Shows the "Save anywhere" and "Messages" rows of the settings of a running game.
+    pub(super) fn push_panel_rows(&mut self) {
+        let save = self.in_game && self.panel_allowed(PlayPanelKind::SaveAnywhere);
+        let messages = self.in_game && self.panel_allowed(PlayPanelKind::Messages);
+        if let Some(slint) = &mut self.slint {
+            slint.set_panel_rows(save, messages);
+        }
     }
 
     /// The panel open, if any.

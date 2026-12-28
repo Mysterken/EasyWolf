@@ -24,6 +24,7 @@ use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use wolf_core::InputSnapshot;
 use wolf_host::pack_config::ControlsPolicy;
+use wolf_host_ui::PlayPanelKind;
 use wolf_render::HudKey;
 
 /// The diagnostic panel key `code` is, if it is one. The function keys are
@@ -57,6 +58,15 @@ pub enum SystemKey {
     ToggleFullscreen,
     /// `F12`: back to the title screen.
     ReturnToTitle,
+}
+
+/// The panel `code` opens and closes: Page Up the messages, Page Down "Save anywhere".
+pub fn panel_key(code: KeyCode) -> Option<PlayPanelKind> {
+    match code {
+        KeyCode::PageUp => Some(PlayPanelKind::Messages),
+        KeyCode::PageDown => Some(PlayPanelKind::SaveAnywhere),
+        _ => None,
+    }
 }
 
 /// The system key `code` is, if it is one.

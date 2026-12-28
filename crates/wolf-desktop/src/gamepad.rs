@@ -312,6 +312,11 @@ pub struct PadState {
     /// first frame is on screen, as listing the pads can take a while on some systems).
     pads: Option<Pads>,
     held: InputSnapshot,
+    /// A panel or the settings were up: the game reads nothing until everything is let go, so the
+    /// button that closed them is not the game's too.
+    muted: bool,
+    /// The numbered buttons the app keeps for itself.
+    taken: u16,
 }
 
 /// What a poll of the pads asks of the settings modal.
@@ -321,17 +326,25 @@ pub struct PadPoll {
     pub toggle_settings: bool,
     /// A direction, Confirm or Back went down: the modal's input, while it is open.
     pub nav: Option<wolf_host::SettingsNav>,
+    /// Select went down: the message history.
+    pub messages: bool,
+    /// The right stick went down: "Save anywhere".
+    pub save_anywhere: bool,
 }
 
 /// Start's bit among the numbered pad buttons: the app takes it, to open the settings.
 const START_BIT: u16 = 1 << wolf_host::gamepad::PAD_START;
+/// Select's bit: the app takes it where there is a message history.
+pub const SELECT_BIT: u16 = 1 << wolf_host::gamepad::PAD_SELECT;
+/// The right stick's: the app takes it where the game can be saved anywhere.
+pub const R3_BIT: u16 = 1 << wolf_host::gamepad::PAD_R3;
 
 impl PadState {
     /// The pads, none held yet.
     pub fn new() -> Self {
         Self {
             pads: Some(Pads::new()),
-            held: InputSnapshot::default(),
+            ..Self::unopened()
         }
     }
 
@@ -341,6 +354,8 @@ impl PadState {
         Self {
             pads: None,
             held: InputSnapshot::default(),
+            muted: false,
+            taken: 0,
         }
     }
 
@@ -359,17 +374,24 @@ impl PadState {
 
     /// Reads the pads. `swap` is the Nintendo layout (the setting `pad_confirm_cancel_swap`): B
     /// confirms and A cancels, for the game and the modal alike.
-    pub fn poll(&mut self, swap: bool) -> PadPoll {
+    pub fn poll(&mut self, swap: bool, modal_up: bool) -> PadPoll {
         let read = self
             .pads
             .as_mut()
             .map_or_else(InputSnapshot::default, Pads::poll);
-        let now = arranged(read, swap);
+        self.take(arranged(read, swap), modal_up)
+    }
+
+    /// Takes `now` as what the pads hold, and tells what went down since the last time.
+    fn take(&mut self, now: InputSnapshot, modal_up: bool) -> PadPoll {
+        let down = |bit: u16| now.pad_buttons & bit != 0 && self.held.pad_buttons & bit == 0;
         let poll = PadPoll {
-            toggle_settings: now.pad_buttons & START_BIT != 0
-                && self.held.pad_buttons & START_BIT == 0,
+            toggle_settings: down(START_BIT),
             nav: wolf_host::gamepad::settings_nav(&self.held, &now),
+            messages: down(SELECT_BIT),
+            save_anywhere: down(R3_BIT),
         };
+        self.muted = modal_up || (self.muted && now != InputSnapshot::default());
         self.held = now;
         poll
     }
@@ -395,10 +417,19 @@ impl PadState {
         }
     }
 
-    /// The game keys the pads held at the last poll, Start left out.
+    /// The buttons of `bits` are the app's from now on: the game does not read them.
+    pub fn keep(&mut self, bits: u16) {
+        self.taken = bits;
+    }
+
+    /// The game keys the pads held at the last poll, Start and the app's buttons left out;
+    /// nothing while what was held over a panel or the settings is still down.
     pub fn held(&self) -> InputSnapshot {
+        if self.muted {
+            return InputSnapshot::default();
+        }
         InputSnapshot {
-            pad_buttons: self.held.pad_buttons & !START_BIT,
+            pad_buttons: self.held.pad_buttons & !(START_BIT | self.taken),
             ..self.held
         }
     }
@@ -431,6 +462,31 @@ mod tests {
     fn pad(indices: &[usize]) -> InputSnapshot {
         let buttons: Vec<bool> = (0..PAD_BUTTONS).map(|i| indices.contains(&i)).collect();
         standard_snapshot(&buttons, &[])
+    }
+
+    #[test]
+    fn the_button_that_closed_a_panel_is_not_the_games_until_let_go() {
+        let b = pad(&[wolf_host::gamepad::PAD_B]);
+        let mut state = PadState::unopened();
+        // B goes down with the panel up: it closes it.
+        assert_eq!(state.take(b, true).nav, Some(wolf_host::SettingsNav::Back));
+        assert_eq!(state.held(), InputSnapshot::default());
+        // Still down with the panel gone.
+        state.take(b, false);
+        assert_eq!(state.held(), InputSnapshot::default());
+        state.take(InputSnapshot::default(), false);
+        state.take(b, false);
+        assert!(state.held().cancel);
+    }
+
+    #[test]
+    fn a_button_the_app_keeps_is_not_the_games() {
+        let select = pad(&[wolf_host::gamepad::PAD_SELECT]);
+        let mut state = PadState::unopened();
+        assert!(state.take(select, false).messages);
+        assert_eq!(state.held().pad_buttons & SELECT_BIT, SELECT_BIT);
+        state.keep(SELECT_BIT);
+        assert_eq!(state.held().pad_buttons & SELECT_BIT, 0);
     }
 
     #[test]
@@ -501,7 +557,7 @@ mod tests {
     fn unopened_pads_read_and_rumble_nothing_until_opened() {
         let mut state = PadState::unopened();
         assert!(!state.is_open());
-        assert_eq!(state.poll(false), PadPoll::default());
+        assert_eq!(state.poll(false, false), PadPoll::default());
         assert_eq!(state.held(), InputSnapshot::default());
         state.haptics(3, true);
         state.ui_cues(&[UiCue::LaunchChime], true);

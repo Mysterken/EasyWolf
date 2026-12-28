@@ -372,20 +372,18 @@ pub fn run(
     attach_saves_and_fonts(&mut host, archive.as_ref(), data_dir.as_deref());
     configure_play(&mut host);
     let mut preferences = settings_of(&profile, game_settings, &title);
-    // `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
-    // Developer HUD.
-    if command.boot.opens_debug_window() && preferences.session.hud_allowed() {
-        host.hud_key(wolf_render::HudKey::Engine);
-    }
-    let audio = desktop_audio(data_dir, audio_files);
-    // The device opens on its own thread while the window and the GPU come up: the probe and the
-    // UI voice reach the window through these links once it is open.
-    let audio_links = audio.links();
-    host.set_audio(preferences.session.wrap_audio(Box::new(audio)));
-    host.set_speech_engine(preferences.session.wrap_speech(engine::system_speech()));
-    println!("  Pacing:      {}", command.pacing.summary());
+    keep_moments(
+        &mut preferences.session,
+        archive.as_ref(),
+        data_dir.as_deref(),
+    );
+    open_boot_debug_window(
+        &mut host,
+        &preferences.session,
+        command.boot.opens_debug_window(),
+    );
+    let audio_links = attach_sound(&mut host, &mut preferences.session, data_dir, audio_files);
     let (_timer, timer_note) = raise_timer(&command.pacing);
-    println!("  Timer:       {timer_note}");
     let mut app = DesktopApp::new(
         host,
         title,
@@ -415,7 +413,7 @@ fn run_window(mut app: DesktopApp) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Raises the timer resolution as `pacing` asks, and says how it stands. The first value is held
-/// until the window closes: the resolution goes back when it drops.
+/// until the window closes: the resolution goes back when it drops. Prints the pacing and the timer.
 fn raise_timer(pacing: &options::PacingOptions) -> (timer::TimerResolution, String) {
     let timer = timer::TimerResolution::raise(pacing.timer_mode());
     let note = if pacing.auto_sharpens_timer() {
@@ -424,6 +422,8 @@ fn raise_timer(pacing: &options::PacingOptions) -> (timer::TimerResolution, Stri
     } else {
         timer.describe(pacing.timer_mode())
     };
+    println!("  Pacing:      {}", pacing.summary());
+    println!("  Timer:       {note}");
     (timer, note)
 }
 
@@ -620,6 +620,35 @@ fn attach_saves_and_fonts(
     println!("  Fonts:       {}", fonts_summary(host));
 }
 
+/// `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
+/// Developer HUD.
+fn open_boot_debug_window(
+    host: &mut wolf_host::EngineHost,
+    session: &wolf_host_ui::SettingsSession,
+    asked: bool,
+) {
+    if asked && session.hud_allowed() {
+        host.hud_key(wolf_render::HudKey::Engine);
+    }
+}
+
+/// Gives "Save anywhere" the folder of the game's moments, beside its saves; a game that runs
+/// unsaved has none.
+fn keep_moments(
+    session: &mut wolf_host_ui::SettingsSession,
+    archive: Option<&Archive>,
+    data_dir: Option<&std::path::Path>,
+) {
+    use wolf_host::moments::MomentFolder;
+    let folder = match archive {
+        Some(archive) => archive.save_dir.as_deref().map(MomentFolder::beside),
+        None => data_dir
+            .and_then(wolf_host::library::game_folder)
+            .map(MomentFolder::of_game_folder),
+    };
+    session.set_moment_files(folder.map(|folder| Box::new(folder) as _));
+}
+
 /// A new run rolls new numbers (tests keep the default seed), and the hero moves by the
 /// game's own unit (half tiles in the Sample Game), unless the debug override asks for whole
 /// tiles.
@@ -644,6 +673,22 @@ fn configure_play(host: &mut wolf_host::EngineHost) {
     } else {
         println!("  Movement:    the game's unit (whole tiles)");
     }
+}
+
+/// The game's sound and voice, at the player's volumes. The device opens on its own thread while
+/// the window and the GPU come up: the probe and the UI voice reach the window through the links
+/// returned, once it is open.
+fn attach_sound(
+    host: &mut wolf_host::EngineHost,
+    session: &mut wolf_host_ui::SettingsSession,
+    data_dir: Option<PathBuf>,
+    audio_files: Option<std::sync::Arc<dyn wolf_host::GameFiles>>,
+) -> audio::OutputLinks {
+    let audio = desktop_audio(data_dir, audio_files);
+    let links = audio.links();
+    host.set_audio(session.wrap_audio(Box::new(audio)));
+    host.set_speech_engine(session.wrap_speech(engine::system_speech()));
+    links
 }
 
 /// The desktop's audio: the default output device (opened on a background thread), the sounds

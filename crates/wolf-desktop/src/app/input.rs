@@ -25,10 +25,11 @@ impl DesktopApp {
             PhysicalKey::Unidentified(_) => None,
         };
         if let Some(code) = settings_code
-            && self.settings_key(code, event.state.is_pressed(), event.repeat)
+            && (self.settings_key(code, event.state.is_pressed(), event.repeat)
+                || self.opening_key(code, event.state.is_pressed() && !event.repeat))
         {
-            // The modal took the key.
-        } else if self.session.is_open() {
+            // The modal or a panel took the key.
+        } else if self.session.freezes_game() {
             // A release while the modal is open: the game's key map only lets go.
             self.input_map.handle_key(event.physical_key, event.state);
         } else if self.host.text_entry.is_some() && event.state.is_pressed() {
@@ -53,7 +54,7 @@ impl DesktopApp {
         self.cursor = Some(position);
         if let Some(anchor) = self.panel_mouse {
             self.panel_mouse = Some(self.panel_drag(anchor, position));
-        } else if !self.session.is_open() {
+        } else if !self.session.freezes_game() {
             // The mouse moving, a button down or not, is the click's, the drag's and the
             // hover's of a choice window or a script screen.
             self.feed_pointer_scale();
@@ -73,16 +74,21 @@ impl DesktopApp {
         let pressed = state == ElementState::Pressed;
         if button == MouseButton::Left && !pressed && self.panel_mouse.take().is_some() {
             // The panel's press ends here.
+        } else if pressed
+            && let Some(panel) = panel_button(button)
+            && self.open_panel_from_game(panel)
+        {
+            // A side button opened or closed a panel.
         } else if button == MouseButton::Left
             && pressed
-            && !self.session.is_open()
+            && !self.session.freezes_game()
             && self.host.hud.is_open()
             && let Some(position) = self.cursor
             && let Some(size) = self.window_size()
         {
             self.panel_mouse = Some(position);
             self.panel_press(position, size);
-        } else if self.host.hud.is_open() && !self.session.is_open() {
+        } else if self.host.hud.is_open() && !self.session.freezes_game() {
             // The panel covers the window: no other button reaches the game.
         } else if button == MouseButton::Left
             && let Some(size) = self.window_size()
@@ -94,7 +100,7 @@ impl DesktopApp {
             && self.quick_bar_mouse(pressed, size)
         {
             // The Quick Actions pill took the button.
-        } else if self.session.is_open() {
+        } else if self.session.freezes_game() {
             // The modal covers the window: no other button reaches the game.
         } else if let Some(bit) = button_bit(button) {
             self.game_button(bit, pressed);
@@ -116,7 +122,7 @@ impl DesktopApp {
     /// The mouse left the window: it hovers nothing now.
     pub(super) fn on_cursor_left(&mut self) {
         self.cursor = None;
-        if !self.session.is_open() {
+        if !self.session.freezes_game() {
             self.pointer.cursor(None);
             self.host.assist_drag(&mut self.pointer);
         }
@@ -125,7 +131,7 @@ impl DesktopApp {
     /// A turn of the mouse wheel: the open modal's page, else the diagnostic panel's list
     /// or the game.
     pub(super) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        if self.session.is_open() {
+        if self.session.freezes_game() {
             self.modal_wheel(delta);
         } else {
             self.game_wheel(delta);
@@ -168,7 +174,7 @@ impl DesktopApp {
     pub(super) fn on_touch(&mut self, touch: &Touch) {
         self.pacing.note_input(Instant::now());
         let location = (touch.location.x, touch.location.y);
-        if !self.session.is_open()
+        if !self.session.freezes_game()
             && let Some(size) = self.window_size()
             && self.panel_touch(touch.id, touch.phase, location, size)
         {
@@ -188,7 +194,7 @@ impl DesktopApp {
         {
             return;
         }
-        if self.session.is_open() {
+        if self.session.freezes_game() {
             // The modal covers the window: a finger that did not begin on it is ignored.
             return;
         }
@@ -228,7 +234,7 @@ impl DesktopApp {
             }
         }
         if self.pointer.take_settings_gesture() && self.host.text_entry.is_none() {
-            let was_open = self.session.is_open();
+            let was_open = self.session.freezes_game();
             self.session.open();
             self.settings_touched(was_open);
         }
@@ -283,12 +289,21 @@ impl DesktopApp {
     /// are not: they still reach the game's key map, so no key stays held. A pack with no Settings
     /// leaves `F2` to the game.
     pub(super) fn settings_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         if !pressed || (!was_open && !self.session.policy().settings_menu_enabled()) {
             return false;
         }
         if !was_open && (!is_toggle_key(code) || self.host.text_entry.is_some()) {
             return false;
+        }
+        if let Some(panel) = self.session.panel()
+            && panel_key(code) == Some(panel)
+        {
+            if !repeat {
+                self.session.close_panel();
+                self.settings_touched(was_open);
+            }
+            return true;
         }
         if is_toggle_key(code) {
             if !repeat {
@@ -306,10 +321,28 @@ impl DesktopApp {
         true
     }
 
+    /// Page Up or Page Down over the game: its panel. False where the press is the game's.
+    fn opening_key(&mut self, code: KeyCode, pressed: bool) -> bool {
+        pressed && panel_key(code).is_some_and(|panel| self.open_panel_from_game(panel))
+    }
+
+    /// A panel's key or button, unless the input box or the developer HUD has the screen.
+    pub(super) fn open_panel_from_game(&mut self, panel: PlayPanelKind) -> bool {
+        let was_open = self.session.freezes_game();
+        if self.host.text_entry.is_some()
+            || self.host.hud.is_open()
+            || !self.session.toggle_panel(panel)
+        {
+            return false;
+        }
+        self.settings_touched(was_open);
+        true
+    }
+
     /// A press at window position `position` on a window of `size`: the gear opens the modal and
     /// a press on the open modal edits it. True when the settings took the press.
     pub(super) fn settings_press(&mut self, position: (f64, f64), size: (u32, u32)) -> bool {
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         #[allow(clippy::cast_possible_truncation)]
         let (x, y) = (position.0 as i32, position.1 as i32);
         let taken = self.session.press(x, y, size.0, size.1);
@@ -329,7 +362,7 @@ impl DesktopApp {
                     #[allow(clippy::cast_possible_truncation)]
                     self.session.release(x as i32, y as i32, size.0, size.1);
                 }
-                let open = self.session.is_open();
+                let open = self.session.freezes_game();
                 self.settings_touched(open);
                 return true;
             }
@@ -340,7 +373,7 @@ impl DesktopApp {
         };
         // A press on the open modal is always taken; counting it as held first defers the save
         // of a slider press until the button is up.
-        self.modal_mouse = self.session.is_open();
+        self.modal_mouse = self.session.freezes_game();
         let taken = self.settings_press(position, size);
         self.modal_mouse = taken;
         taken
@@ -351,7 +384,7 @@ impl DesktopApp {
         #[allow(clippy::cast_possible_truncation)]
         let (x, y) = (position.0 as i32, position.1 as i32);
         if self.session.drag(x, y, size.0, size.1) {
-            let open = self.session.is_open();
+            let open = self.session.freezes_game();
             self.settings_touched(open);
         }
     }
@@ -446,7 +479,7 @@ impl DesktopApp {
         match phase {
             TouchPhase::Started => {
                 if self.settings_press(position, size) {
-                    if self.session.is_open() {
+                    if self.session.freezes_game() {
                         self.modal_touches.push(id);
                     }
                     return true;
@@ -466,7 +499,7 @@ impl DesktopApp {
                 } else {
                     self.session.cancel();
                 }
-                let open = self.session.is_open();
+                let open = self.session.freezes_game();
                 self.settings_touched(open);
                 true
             }
@@ -480,11 +513,11 @@ impl DesktopApp {
     fn quick_bar_press(&mut self, id: u64, position: (f64, f64), size: (u32, u32)) -> bool {
         #[allow(clippy::cast_possible_truncation)]
         let (x, y) = (position.0.round() as i32, position.1.round() as i32);
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         if !self.session.quick_bar_press(id, x, y, size.0, size.1) {
             return false;
         }
-        if self.session.is_open() != was_open {
+        if self.session.freezes_game() != was_open {
             self.settings_touched(was_open);
         }
         self.request_redraw();
@@ -548,3 +581,12 @@ impl DesktopApp {
 /// The id the left mouse button holds a button of the Quick Actions pill with: no finger's (a
 /// finger's id is small).
 const QUICK_MOUSE: u64 = u64::MAX;
+
+/// The panel a mouse's side button opens: back the messages, forward "Save anywhere".
+fn panel_button(button: MouseButton) -> Option<PlayPanelKind> {
+    match button {
+        MouseButton::Back => Some(PlayPanelKind::Messages),
+        MouseButton::Forward => Some(PlayPanelKind::SaveAnywhere),
+        _ => None,
+    }
+}

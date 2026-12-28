@@ -273,6 +273,13 @@ pub struct MomentFolder {
 }
 
 impl MomentFolder {
+    /// The moments of the game in the folder `game`, which keeps its saves inside it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn of_game_folder(game: &Path) -> Self {
+        Self::beside(&game.join(crate::save_history::SAVE_FOLDER))
+    }
+
     /// The moments of the game whose saves are in `saves`: a folder beside it.
     pub fn beside(saves: &Path) -> Self {
         let mut folder = saves.as_os_str().to_owned();

@@ -41,6 +41,7 @@ use card::{CARD_RADIUS, DrawerSlide};
 use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE};
 pub use gamepad::{GamepadPickerView, GamepadRemapRow};
 
+use crate::PlayPanelKind;
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{Setting, SettingsTab, locked_keys};
 use crate::slint_platform;
@@ -211,6 +212,8 @@ pub enum SlintEvent {
     ViewRelease,
     /// The System tab's "Export Logs" button.
     ExportLogs,
+    /// "Open" of one of the running game's panels on the System tab.
+    OpenPanel(PlayPanelKind),
     /// One of the creator's links of the System tab (`[[branding.links]]`): the address, which the
     /// manifest checked to be `http(s)`.
     OpenUrl(String),
@@ -880,6 +883,8 @@ impl SlintOverlay {
         ui.on_check_updates_clicked(on(SlintEvent::CheckForUpdates));
         ui.on_view_release_clicked(on(SlintEvent::ViewRelease));
         ui.on_export_logs_clicked(on(SlintEvent::ExportLogs));
+        ui.on_open_save_anywhere_clicked(on(SlintEvent::OpenPanel(PlayPanelKind::SaveAnywhere)));
+        ui.on_open_messages_clicked(on(SlintEvent::OpenPanel(PlayPanelKind::Messages)));
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let gamepad = gamepad::GamepadList::wire(&ui, &events);
@@ -1445,6 +1450,10 @@ pub enum ModalSpot {
     ViewRelease,
     /// The System tab's "Export Logs" button.
     ExportLogs,
+    /// The System tab's "Save anywhere" button.
+    SaveAnywhere,
+    /// The System tab's "Messages" button.
+    Messages,
     /// The System tab's "Change Games Folder" button.
     ChangeFolder,
     /// The System tab's "Use Default Games Folder" button.
@@ -1482,6 +1491,8 @@ impl SlintOverlay {
             ModalSpot::CheckUpdates => self.ui.get_check_spot(),
             ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
             ModalSpot::ExportLogs => self.ui.get_export_spot(),
+            ModalSpot::SaveAnywhere => self.ui.get_save_anywhere_spot(),
+            ModalSpot::Messages => self.ui.get_messages_spot(),
             ModalSpot::Link(at) => self
                 .link_spots
                 .borrow()

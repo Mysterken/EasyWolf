@@ -33,7 +33,7 @@ const MAX_KEPT_BYTES: u64 = 64 * 1024 * 1024;
 const COPY_SUFFIX: &str = ".bak";
 
 /// The folder of saves a game has inside its own folder.
-const SAVE_FOLDER: &str = "Save";
+pub(crate) const SAVE_FOLDER: &str = "Save";
 
 /// What the player calls the save `file` (as the game names it): "Save 1", "Autosave", "System
 /// data", else the file's name.

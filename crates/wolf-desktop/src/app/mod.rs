@@ -23,13 +23,13 @@ use wolf_host::{
     EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, VsyncMode,
     composite_onto,
 };
-use wolf_host_ui::SettingsSession;
+use wolf_host_ui::{PlayPanelKind, SettingsSession};
 use wolf_render::FrameBuffer;
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{
     InputMap, NoClipChord, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key,
-    is_frame_step_key, system_key,
+    is_frame_step_key, panel_key, system_key,
 };
 use crate::library_window;
 use crate::options::{PacingOptions, RendererChoice, TimerMode};
@@ -926,6 +926,17 @@ impl DesktopApp {
         self.session.quick_bar_release_all();
     }
 
+    /// Tells the session the time: what a new moment is stamped with.
+    fn stamp_moment_time(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        self.session
+            .set_moment_time(now, crate::engine::local_utc_offset_now());
+    }
+
     /// Shows the Quick Actions pill once a finger has touched the window, except while the game
     /// asks for text (the input box has the keys then). Hiding it lets go of its keys.
     fn sync_quick_bar(&mut self) {
@@ -937,10 +948,11 @@ impl DesktopApp {
     /// the host takes the settings, the file is written, and a closed modal hands back the
     /// keys. `was_open` is whether the modal was open before the input.
     fn settings_touched(&mut self, was_open: bool) {
-        let is_open = self.session.is_open();
+        let is_open = self.session.freezes_game();
         if is_open && !was_open {
             self.release_game_input();
         }
+        self.stamp_moment_time();
         self.session
             .sync_host(&mut self.host, self.no_clip_chord.held());
         // Dragging a slider saves once, when the button or finger comes up; a closed modal saves
@@ -1846,6 +1858,37 @@ mod tests {
         assert_eq!(next_window_scale(1, base, hd, 1.5), 1, "2x is 1920x1440");
         assert_eq!(next_window_scale(1, base, Some((2560, 1600)), 1.25), 2);
         assert_eq!(next_window_scale(2, (320, 240), hd, 1.0), 3);
+    }
+
+    #[test]
+    fn a_panel_opens_from_the_game_and_the_key_that_closes_it_is_not_the_games() {
+        let mut rig = rig("panel");
+        let app = &mut rig.app;
+        app.input_map
+            .handle_key(PhysicalKey::Code(KeyCode::Enter), ElementState::Pressed);
+        app.on_mouse_input(ElementState::Pressed, winit::event::MouseButton::Back);
+        assert_eq!(app.session.panel(), Some(PlayPanelKind::Messages));
+        assert!(app.session.freezes_game());
+        assert!(
+            !app.input_map.snapshot.action,
+            "opening lets go of held keys"
+        );
+        assert!(key(app, KeyCode::KeyZ));
+        assert!(key(app, KeyCode::Escape));
+        assert_eq!(app.session.panel(), None);
+        assert!(!app.input_map.snapshot.cancel);
+
+        // Its own key closes it too, and so does the settings' key.
+        assert!(app.open_panel_from_game(PlayPanelKind::Messages));
+        assert!(key(app, KeyCode::PageUp));
+        assert_eq!(app.session.panel(), None);
+        assert!(app.open_panel_from_game(PlayPanelKind::Messages));
+        assert!(key(app, KeyCode::F2));
+        assert_eq!(app.session.panel(), None);
+        assert!(!app.session.is_open());
+
+        // This run keeps no moments: the press stays the game's.
+        assert!(!app.open_panel_from_game(PlayPanelKind::SaveAnywhere));
     }
 
     #[test]

@@ -138,6 +138,12 @@ export component SettingsModal inherits Window {
     in-out property <Spot> check-spot;
     in property <string> export-status;
     in-out property <Spot> export-spot;
+    in property <bool> show-save-anywhere;
+    in property <bool> show-messages;
+    in-out property <Spot> save-anywhere-spot;
+    in-out property <Spot> messages-spot;
+    callback open-save-anywhere-clicked();
+    callback open-messages-clicked();
     in-out property <Spot> view-release-spot;
     out property <bool> about-shown: root.show-about;
     out property <bool> check-row-shown: root.show-about && root.show-updates;
@@ -590,6 +596,12 @@ export component SettingsModal inherits Window {
                     export-status <=> root.export-status;
                     export-spot <=> root.export-spot;
                     export-logs-clicked() => { root.export-logs-clicked(); }
+                    show-save-anywhere: root.show-save-anywhere;
+                    show-messages: root.show-messages;
+                    save-anywhere-spot <=> root.save-anywhere-spot;
+                    messages-spot <=> root.messages-spot;
+                    open-save-anywhere-clicked() => { root.open-save-anywhere-clicked(); }
+                    open-messages-clicked() => { root.open-messages-clicked(); }
                     check-updates-clicked() => { root.check-updates-clicked(); }
                     custom-games-folder: root.custom-games-folder;
                     default-folder-spot <=> root.default-folder-spot;

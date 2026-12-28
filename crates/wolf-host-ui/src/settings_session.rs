@@ -189,6 +189,8 @@ pub struct SettingsSession {
     /// The modal's "Diagnostic Panel" row closed it, and [`Self::sync_host`] has not opened the
     /// panel yet.
     diagnostic_pending: bool,
+    /// A "Open" button of the settings asked for one of the running game's panels.
+    panel_from_settings: Option<PlayPanelKind>,
     /// The Material modal Slint draws and takes the pointer for, while the modal is open (and a
     /// drawer slides out).
     slint: Option<SlintOverlay>,
@@ -326,6 +328,7 @@ impl SettingsSession {
             seen_title_returns: 0,
             unsaved: false,
             diagnostic_pending: false,
+            panel_from_settings: None,
             slint: None,
             slint_parked: None,
             layer_is_slint: false,
@@ -550,6 +553,7 @@ impl SettingsSession {
             let label = footer.unwrap_or(Footer::ReturnToLauncher).label();
             slint.set_context(eyebrow, title, subtitle, label, footer.is_some());
         }
+        self.push_panel_rows();
         self.push_about();
         self.push_storage();
         self.push_gamepad();
@@ -696,12 +700,18 @@ impl SettingsSession {
     /// Opens the modal, or closes it. A close reports the edits for saving. Nothing opens when the
     /// policy has no Settings.
     pub fn toggle(&mut self) {
+        // With a panel up, the settings' key or button closes it.
+        if self.panel().is_some() {
+            self.close_panel();
+            return;
+        }
         self.overlay.toggle();
     }
 
     /// Opens the modal unless it is open already, or the policy has no Settings.
     pub fn open(&mut self) {
         if !self.overlay.is_open() && self.policy.settings_menu_enabled() {
+            self.close_panel();
             self.overlay.toggle();
         }
     }
@@ -952,6 +962,7 @@ impl SettingsSession {
                     );
                 }
                 SlintEvent::OpenDiagnostic => self.overlay.request_diagnostic(),
+                SlintEvent::OpenPanel(panel) => self.panel_from_settings = Some(panel),
                 SlintEvent::OpenRepository => {
                     self.open_url = Some(REPOSITORY_URL.to_owned());
                 }
@@ -1060,6 +1071,10 @@ impl SettingsSession {
         if self.overlay.take_open_diagnostic() && self.hud_allowed() {
             self.overlay.close();
             self.diagnostic_pending = true;
+        }
+        if let Some(panel) = self.panel_from_settings.take() {
+            self.overlay.close();
+            self.open_panel(panel);
         }
     }
 

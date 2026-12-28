@@ -6,6 +6,7 @@ use wolf_render::Camera2D;
 
 use super::present_gate::PresentState;
 use super::*;
+use crate::gamepad::{R3_BIT, SELECT_BIT};
 use crate::options::TickSource;
 
 /// The refresh rate frames between ticks are paced by when the monitor reports none, in
@@ -106,9 +107,21 @@ impl DesktopApp {
     /// Escape key would.
     fn poll_pads(&mut self) {
         let swap = self.session.settings().pad_confirm_cancel_swap;
-        let poll = self.pads.poll(swap);
-        let was_open = self.session.is_open();
-        if poll.toggle_settings && self.host.text_entry.is_none() {
+        let was_open = self.session.freezes_game();
+        let mut kept = 0;
+        if self.session.panel_allowed(PlayPanelKind::Messages) {
+            kept |= SELECT_BIT;
+        }
+        if self.session.panel_allowed(PlayPanelKind::SaveAnywhere) {
+            kept |= R3_BIT;
+        }
+        self.pads.keep(kept);
+        let poll = self.pads.poll(swap, was_open);
+        if poll.messages && self.open_panel_from_game(PlayPanelKind::Messages) {
+            // Select opened or closed the history.
+        } else if poll.save_anywhere && self.open_panel_from_game(PlayPanelKind::SaveAnywhere) {
+            // The right stick's button did the same for "Save anywhere".
+        } else if poll.toggle_settings && self.host.text_entry.is_none() {
             self.session.toggle();
             self.settings_touched(was_open);
         } else if let Some(nav) = poll.nav

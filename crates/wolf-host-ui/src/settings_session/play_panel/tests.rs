@@ -9,6 +9,8 @@ use wolf_host::settings::PlayerSettings;
 use wolf_render::overlay::HudStats;
 
 use super::*;
+use crate::settings_overlay::SettingsTab;
+use crate::slint_overlay::{ModalSpot, SettingsPresentation};
 
 #[derive(Debug, Default, Clone)]
 struct Files(Rc<RefCell<BTreeMap<String, Vec<u8>>>>);
@@ -267,4 +269,23 @@ fn sample_moments(host: &mut EngineHost, files: &Files) {
         MomentKind::Player,
         false,
     );
+}
+
+#[test]
+fn the_settings_rows_open_the_panels_of_a_running_game() {
+    for (spot, panel) in [
+        (ModalSpot::SaveAnywhere, PlayPanelKind::SaveAnywhere),
+        (ModalSpot::Messages, PlayPanelKind::Messages),
+    ] {
+        let (mut session, mut host, _files) = setup();
+        session.open_tab(SettingsTab::System);
+        session.set_presentation(SettingsPresentation::SideDrawer);
+        session.sync_host(&mut host, false);
+        session.compose(1280, 4800, &HudStats::default());
+        let (x, y) = session.modal_spot(1280, 4800, spot).unwrap();
+        session.press(x, y, 1280, 4800);
+        session.release(x, y, 1280, 4800);
+        assert!(!session.is_open(), "the settings make way");
+        assert_eq!(session.panel(), Some(panel));
+    }
 }
