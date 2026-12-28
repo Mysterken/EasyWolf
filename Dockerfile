@@ -101,7 +101,7 @@ FROM jdk AS android
 ARG CMDLINE_TOOLS_BUILD=11076708
 ARG ANDROID_PLATFORM=android-34
 ARG ANDROID_BUILD_TOOLS=34.0.0
-ARG ANDROID_NDK_VERSION=26.3.11579264
+ARG ANDROID_NDK_VERSION=28.2.13676358
 
 ENV ANDROID_HOME=/opt/android
 
@@ -124,7 +124,7 @@ RUN yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /de
 # ---------------------------------------------------------------------------
 FROM jdk AS dev
 
-ARG ANDROID_NDK_VERSION=26.3.11579264
+ARG ANDROID_NDK_VERSION=28.2.13676358
 
 ENV ANDROID_HOME=/opt/android \
     ANDROID_SDK_ROOT=/opt/android \
