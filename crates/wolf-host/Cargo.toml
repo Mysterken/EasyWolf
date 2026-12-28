@@ -67,7 +67,7 @@ rayon = "1.12"
 
 # The system default locale, which names the pad buttons (`system_language`).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+windows-sys = { version = "0.101", features = ["Win32_Globalization"] }
 
 [dev-dependencies]
 # Videos built in code for the engine's video tests.
