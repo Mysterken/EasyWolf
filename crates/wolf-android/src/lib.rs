@@ -104,6 +104,7 @@ pub mod platform;
 pub mod preferences;
 pub mod presenter;
 pub mod reopen;
+pub mod shortcuts;
 pub mod soundfonts;
 pub mod speech;
 pub mod system_ui;

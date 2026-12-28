@@ -77,6 +77,7 @@ mod policy_tests;
 mod render;
 mod saves;
 mod settings;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -201,6 +202,12 @@ pub struct MobileApp {
     window_focused: bool,
     /// The game being read on a worker thread before it begins, if any.
     start_job: Option<StartGameJob>,
+    /// The library's slug and title of the game that runs, when it came from the library.
+    running_game: Option<(String, String)>,
+    /// The game a home screen shortcut asked for, not yet opened.
+    shortcut_wanted: Option<String>,
+    /// The game to leave the running one for, while the player is asked.
+    switch_to: Option<String>,
     /// What the activity was last told the screen shows, for its orientation.
     orientation_shown: Option<orientation::Shown>,
     /// The game being deleted from the library, if any.
@@ -388,6 +395,9 @@ impl MobileApp {
             active_remove_slug: None,
             window_focused: false,
             start_job: None,
+            running_game: None,
+            shortcut_wanted: None,
+            switch_to: None,
             orientation_shown: None,
             remove_job: None,
             import_notice: NoticeThrottle::default(),

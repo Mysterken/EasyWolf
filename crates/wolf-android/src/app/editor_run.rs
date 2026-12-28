@@ -211,7 +211,7 @@ impl MobileApp {
 
     /// Whether the game stands still: the settings are open, or the editor is.
     pub(super) fn game_stands_still(&self) -> bool {
-        self.session.freezes_game() || self.editor.is_some()
+        self.session.freezes_game() || self.editor.is_some() || self.switch_to.is_some()
     }
 
     /// The folder of the player's presets: beside the settings file.

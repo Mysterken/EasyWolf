@@ -1142,6 +1142,7 @@ impl MobileApp {
         }
         match result {
             Ok((session, scan_files)) => {
+                self.running_game = Some((game.slug.clone(), game.title.clone()));
                 self.note_launched(&game.slug);
                 self.begin(session, scope);
                 self.begin_controls(&game.slug, known, scan_files);
@@ -1301,6 +1302,9 @@ impl MobileApp {
             self.forget_import_notification(slug);
         }
         self.refresh_games();
+        if removed.is_ok() {
+            self.drop_shortcut(slug);
+        }
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };

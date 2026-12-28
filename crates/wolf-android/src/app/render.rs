@@ -248,6 +248,7 @@ impl MobileApp {
     /// resting.
     pub fn tick(&mut self, now: Instant) -> TickReport {
         self.poll_update_check();
+        self.poll_shortcut();
         self.repeat_stick();
         // When the first of the ticks this wake-up runs is due.
         let due = self.timestep.next_tick();

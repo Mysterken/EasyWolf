@@ -122,6 +122,8 @@ pub enum LauncherUiEvent {
     ResetPatches,
     /// Put back earlier copy `n` of the saves sheet's list (confirmed).
     RestoreSaveCopy(usize),
+    /// The sheet asks for a shortcut to the game on the home screen.
+    AddHomeShortcut(usize),
     /// "Replace" on the question [`SlintLauncher::ask_import_saves`] put.
     ConfirmSavesImport,
     /// The question was answered "Cancel" or dismissed.
@@ -193,6 +195,8 @@ pub enum LauncherSpot {
     FavoritesChip,
     /// "Favorite" / "Unfavorite" of the action sheet.
     FavoriteRow,
+    /// The sheet's "Add to Home Screen" row.
+    HomeShortcutRow,
     /// "Edit Details" of the action sheet.
     EditRow,
     /// The title field of the details sheet.
@@ -835,6 +839,7 @@ impl SlintLauncher {
         ui.on_import_saves_file(ignoring_game(LauncherUiEvent::ImportSavesFile));
         ui.on_undo_saves(ignoring_game(LauncherUiEvent::UndoSaves));
         ui.on_restore_save_copy(with_index(LauncherUiEvent::RestoreSaveCopy));
+        ui.on_add_home_shortcut(with_index(LauncherUiEvent::AddHomeShortcut));
         ui.on_add_patch_folder(ignoring_game(LauncherUiEvent::AddPatchFolder));
         ui.on_add_patch_file(ignoring_game(LauncherUiEvent::AddPatchFile));
         ui.on_toggle_patch(with_patch(LauncherUiEvent::TogglePatch));

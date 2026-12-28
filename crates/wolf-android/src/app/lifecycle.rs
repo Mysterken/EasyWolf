@@ -116,6 +116,7 @@ impl MobileApp {
                 };
                 match library.start(&game) {
                     Ok(session) => {
+                        self.running_game = Some((game.slug.clone(), game.title.clone()));
                         self.note_launched(&game.slug);
                         self.begin(session, scope);
                         self.begin_controls(&game.slug, known, scan_files);
@@ -272,6 +273,8 @@ impl MobileApp {
         // enough, and a dialog in the middle of a narrow portrait screen.
         self.set_library_presentation();
         self.leave_game_scope();
+        self.running_game = None;
+        self.switch_to = None;
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.quick_fingers.clear();
@@ -309,6 +312,7 @@ impl MobileApp {
         self.sync_favorites();
         self.sync_patches();
         self.sync_saves();
+        self.sync_shortcuts();
         self.sync_location();
         self.refresh_settings();
         self.clear_seen_notifications();
@@ -451,7 +455,9 @@ impl MobileApp {
         self.host.set_window_active(true);
         self.window_focused = true;
         self.clear_seen_notifications();
-        self.audio.resume();
+        if self.switch_to.is_none() {
+            self.audio.resume();
+        }
         self.timestep.reset(Instant::now());
         // The gap while the app was away is not a frame interval.
         self.last_render = None;

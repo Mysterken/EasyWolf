@@ -28,6 +28,8 @@
 
 * **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
 
+* **Home Screen Shortcuts:** A game's menu pins an icon that starts it directly (`src/shortcuts.rs`, `java/`). The shortcut carries only the library's name of the game; an intent that names no game of the library opens nothing.
+
 * **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.
 
 ## Architecture & Subsystems

@@ -106,6 +106,8 @@ pub enum LauncherEvent {
     UndoSaves,
     /// Put back earlier copy `n` of [`SavesView::copies`] (confirmed).
     RestoreSaveCopy(usize),
+    /// Put a shortcut to this game on the home screen.
+    AddHomeShortcut(usize),
     /// Open the folder picker for the folder the games are kept in.
     ChangeSharedFolder,
     /// Keep the games in the default folder again.
@@ -537,6 +539,12 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Says whether the game sheet offers a home screen shortcut.
+    pub fn set_shortcuts_available(&mut self, available: bool) {
+        self.screen.set_home_shortcuts_available(available);
+        self.dirty = true;
+    }
+
     /// Replaces what the saves sheet says, as the saves changed.
     pub fn set_saves_view(&mut self, view: SavesView) {
         self.screen.update_saves(&view.summary, view.can_undo);
@@ -638,6 +646,7 @@ impl LauncherScene {
                 LauncherUiEvent::ImportSavesFile => LauncherEvent::ImportSavesFile,
                 LauncherUiEvent::UndoSaves => LauncherEvent::UndoSaves,
                 LauncherUiEvent::RestoreSaveCopy(at) => LauncherEvent::RestoreSaveCopy(at),
+                LauncherUiEvent::AddHomeShortcut(at) => LauncherEvent::AddHomeShortcut(at),
                 LauncherUiEvent::AddPatchFolder => LauncherEvent::AddPatchFolder,
                 LauncherUiEvent::AddPatchFile => LauncherEvent::AddPatchFile,
                 LauncherUiEvent::TogglePatch(at) => LauncherEvent::TogglePatch(at),

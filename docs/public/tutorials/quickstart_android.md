@@ -36,7 +36,19 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
   - **Favorite** / **Unfavorite** and **Edit Details:** Customize title, subtitle, or cover art.
   - **Saves Manager:** Back up and restore saves with **Export ZIP**, **Import Saves**, and **Undo Last Import**, or restore an [earlier copy of a save](#earlier-copies-of-your-saves).
   - **Patch Manager:** Layer translation or gameplay mods non-destructively (**+ Add patch**, reorder load priority `#1`, `#2`, …, or **Reset to original**).
+  - **Add to Home Screen:** An icon on your phone's home screen that [starts this game directly](#home-screen-shortcuts).
   - **Remove from Library:** Remove the entry from your shelf (or delete imported files). Saves and their earlier copies are kept, and adding the game again finds them.
+
+### Home Screen Shortcuts
+
+Open a game's card menu and choose **Add to Home Screen**. Android asks you to confirm, then puts an icon with the game's picture and title on your home screen. Tapping it starts the game without opening the library first. The row is missing where your phone or its home screen app cannot take shortcuts, and packaged games do not have it.
+
+- **Leaving the game** works as usual and takes you back to the library.
+- **Another game is running:** EasyWolf asks before leaving it, because progress since your last save is lost.
+- **Removed games:** removing a game turns its icon off, and Android says why when you tap it. Adding the game again under the same folder or file name turns it back on.
+- **Moved or renamed games:** if you move or rename the folder yourself, the icon opens the library with a message.
+
+If two games have folder names that EasyWolf cannot tell apart (for example two names written only in Japanese), it does not make a shortcut for them.
 
 ### New Versions
 

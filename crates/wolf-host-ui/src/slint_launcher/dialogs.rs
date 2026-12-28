@@ -261,6 +261,11 @@ impl SlintLauncher {
         self.ui.set_saves_can_undo(can_undo);
     }
 
+    /// Says whether the game sheet offers a home screen shortcut.
+    pub fn set_home_shortcuts_available(&mut self, available: bool) {
+        self.ui.set_home_shortcuts_available(available);
+    }
+
     /// Lists the earlier copies the saves sheet offers, the newest first. A question about one
     /// closes: the list it pointed into changed.
     pub fn set_save_copies(&mut self, copies: &[SaveCopyData]) {

@@ -94,6 +94,16 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         rotation.apply();
         super.onCreate(savedInstanceState);
         startSpeech();
+        // A restored activity still holds the intent it was first started with: not a new tap.
+        if (savedInstanceState == null) {
+            readShortcut(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        readShortcut(intent);
     }
 
     @Override
@@ -742,4 +752,76 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         }
         return "";
     }
+
+    // Home screen shortcuts (`HomeShortcuts`). The app polls what was asked and answered.
+
+    private String shortcut;
+    private SwitchQuestion question;
+    private String switchAnswer;
+
+    private synchronized void readShortcut(Intent intent) {
+        String asked = HomeShortcuts.requested(intent);
+        if (asked != null) {
+            shortcut = asked;
+        }
+    }
+
+    public synchronized String takeShortcut() {
+        String asked = shortcut;
+        shortcut = null;
+        return asked;
+    }
+
+    public boolean canPinShortcuts() {
+        return HomeShortcuts.canPin(this);
+    }
+
+    public boolean pinShortcut(String slug, String title, int[] pixels, int width, int height) {
+        return HomeShortcuts.pin(this, slug, title, pixels, width, height);
+    }
+
+    public boolean refreshShortcut(
+            String slug, String title, int[] pixels, int width, int height) {
+        return HomeShortcuts.refresh(this, slug, title, pixels, width, height);
+    }
+
+    public void disableShortcut(String slug, String message) {
+        HomeShortcuts.disable(this, slug, message);
+    }
+
+    public String pinnedShortcuts() {
+        return HomeShortcuts.pinned(this);
+    }
+
+    public synchronized void askSwitchGame(String message, String leave, String stay) {
+        dismissSwitchQuestion();
+        question = new SwitchQuestion(this, message, leave, stay);
+        runOnUiThread(question);
+    }
+
+    public synchronized void dismissSwitchQuestion() {
+        switchAnswer = null;
+        if (question != null) {
+            question.drop();
+            question = null;
+        }
+    }
+
+    synchronized void answerSwitch(SwitchQuestion asked, boolean leave) {
+        if (asked == question) {
+            switchAnswer = leave ? "leave" : "stay";
+            question = null;
+        }
+    }
+
+    public synchronized String takeSwitchAnswer() {
+        String answer = switchAnswer;
+        switchAnswer = null;
+        return answer;
+    }
+
+    public void showToast(String message) {
+        runOnUiThread(new ToastLine(this, message));
+    }
+
 }

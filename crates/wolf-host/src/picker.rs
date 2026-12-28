@@ -129,6 +129,17 @@ pub fn open_local_path(uri: &str) -> Option<io::Result<File>> {
         .then(|| File::open(path))
 }
 
+/// A game as a home screen shortcut shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeShortcut {
+    /// The library's name for the game: all the shortcut carries back.
+    pub slug: String,
+    /// The title the library shows.
+    pub title: String,
+    /// The game's picture: width, height and `0xAARRGGBB` pixels by rows. `None` shows the app's.
+    pub picture: Option<(u32, u32, Vec<i32>)>,
+}
+
 /// The system's file picker, started from the render loop and polled from it.
 pub trait Picker: Send + Sync {
     /// Opens the picker on a game folder.
@@ -214,6 +225,49 @@ pub trait Picker: Send + Sync {
 
     /// What the player chose, once; `None` while nothing new came.
     fn take_picked(&self) -> Option<Picked>;
+
+    /// Whether the home screen takes a shortcut to a game.
+    fn can_pin_shortcuts(&self) -> bool {
+        false
+    }
+
+    /// Asks the system to put `shortcut` on the home screen; the system asks the player. `false`
+    /// when it would not.
+    fn pin_shortcut(&self, _shortcut: &HomeShortcut) -> bool {
+        false
+    }
+
+    /// The slugs of the games that have a shortcut on the home screen.
+    fn pinned_shortcuts(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Gives the shortcut of the game its title and picture of now, and lets it open again.
+    fn refresh_shortcut(&self, _shortcut: &HomeShortcut) {}
+
+    /// Turns off the shortcut of the game `slug`, which shows `message` when it is tapped.
+    fn disable_shortcut(&self, _slug: &str, _message: &str) {}
+
+    /// The game a shortcut asked for since the last call, as the intent said it: any app may
+    /// have sent it.
+    fn take_shortcut(&self) -> Option<String> {
+        None
+    }
+
+    /// Asks the player whether to leave the game that runs for another, with the system's own
+    /// dialog. The answer comes through [`Picker::take_switch_answer`].
+    fn ask_switch_game(&self, _message: &str, _leave: &str, _stay: &str) {}
+
+    /// The answer to [`Picker::ask_switch_game`], once; `true` to leave.
+    fn take_switch_answer(&self) -> Option<bool> {
+        None
+    }
+
+    /// Takes the question down, unanswered.
+    fn dismiss_switch_question(&self) {}
+
+    /// Shows `message` over whatever the app shows, for a few seconds.
+    fn show_toast(&self, _message: &str) {}
 
     /// Opens the system's save-to dialog for a new `.zip` document, `suggested_name` to begin
     /// with. The answer comes through [`Picker::take_created`]. The default does nothing: a

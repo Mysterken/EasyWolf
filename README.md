@@ -127,7 +127,7 @@ See the [Desktop Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quic
 
 1. Install `easywolf-android.apk` (`com.easywolf.engine`) on your phone, tablet, or handheld.
 2. Tap **Add Game** and select a game folder or `.zip` / `.7z` / `.rar` archive (or drop games into `EasyWolf/Games/` when All-files access is enabled).
-3. Tap the game card to play. Press the Android **Back** button or swipe three fingers down to open Settings, customize your on-screen touch layout, or remap controller buttons.
+3. Tap the game card to play. Press the Android **Back** button or swipe three fingers down to open Settings, customize your on-screen touch layout, or remap controller buttons. A game's menu can also **Add to Home Screen**, an icon that starts that game directly.
 
 See the [Android Quickstart](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html) for all touch gestures, presets, and save backup steps.
 

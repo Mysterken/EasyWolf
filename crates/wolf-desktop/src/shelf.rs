@@ -539,6 +539,8 @@ impl Shelf {
             | LauncherUiEvent::RemovePatch(_)
             | LauncherUiEvent::ResetPatches
             | LauncherUiEvent::CancelImport => self.manage(event),
+            // Home screen shortcuts are Android's: this shelf offers no row for one.
+            LauncherUiEvent::AddHomeShortcut(_) => {}
             LauncherUiEvent::RunPackage(_) => self.run_package(),
             LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
             LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),

@@ -256,6 +256,9 @@ export component LauncherWindow inherits Window {
     callback view-update();
     callback dismiss-update();
     callback toggle-favorite(int);
+    // Whether the home screen takes shortcuts to games, and the sheet's request for one.
+    in property <bool> home-shortcuts-available: false;
+    callback add-home-shortcut(int);
     callback save-details(int);
     callback change-icon();
     callback open-package(int);
@@ -323,6 +326,7 @@ export component LauncherWindow inherits Window {
     public function patch-up-spot(index: int) -> Spot { return action-sheet.patch-up-spot(index); }
     public function patch-switch-spot(index: int) -> Spot { return action-sheet.patch-switch-spot(index); }
     out property <Spot> favorite-row-spot <=> action-sheet.favorite-row-spot;
+    out property <Spot> home-shortcut-spot <=> action-sheet.home-shortcut-spot;
     out property <Spot> edit-row-spot <=> action-sheet.edit-row-spot;
     out property <Spot> package-row-spot <=> action-sheet.package-row-spot;
     out property <bool> package-row-shown <=> action-sheet.package-row-shown;
@@ -1267,6 +1271,8 @@ export component LauncherWindow inherits Window {
         export-saves(a0) => { root.export-saves(a0); }
         extract-game(a0) => { root.extract-game(a0); }
         favorite-row-text: root.favorite-row-text;
+        home-shortcuts-available: root.home-shortcuts-available;
+        add-home-shortcut(a0) => { root.add-home-shortcut(a0); }
         import-saves-open <=> root.import-saves-open;
         install-game(a0) => { root.install-game(a0); }
         launch-game(a0) => { root.launch-game(a0); }

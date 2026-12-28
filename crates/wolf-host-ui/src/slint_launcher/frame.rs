@@ -220,6 +220,7 @@ impl SlintLauncher {
             LauncherSpot::AllChip => ui.get_all_chip_spot(),
             LauncherSpot::FavoritesChip => ui.get_favorites_chip_spot(),
             LauncherSpot::FavoriteRow => ui.get_favorite_row_spot(),
+            LauncherSpot::HomeShortcutRow => ui.get_home_shortcut_spot(),
             LauncherSpot::EditRow => ui.get_edit_row_spot(),
             LauncherSpot::TitleField => ui.get_title_field_spot(),
             LauncherSpot::VersionField => ui.get_version_field_spot(),

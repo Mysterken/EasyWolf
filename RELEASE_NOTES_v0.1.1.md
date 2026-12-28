@@ -56,6 +56,13 @@ changes on every system.
 - The copies are stored outside the game's `Save` folder, and no packager takes
   them. The web player does not keep them.
 
+## Home screen shortcuts on Android
+
+- **Add to Home Screen** in a game's menu puts an icon with the game's picture
+  and title on your phone. Tapping it starts that game directly.
+- If another game is running, EasyWolf asks before leaving it.
+- Removing a game turns its icon off; adding it again turns it back on.
+
 ## New on computers
 
 - A new library layout: a sidebar (**All**, **Recent**, **Favorites**), a bar

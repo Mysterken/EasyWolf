@@ -9,6 +9,7 @@ import { Thumb } from "game_card.slint";
 import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveCopy, Spot } from "../palette.slint";
 import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, SegmentedChoice, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle, ZipBadge } from "../widgets.slint";
 
+import { HomeShortcutRow } from "home_shortcut_row.slint";
 import { SaveCopies } from "save_copies.slint";
 
 export component ActionSheet inherits Sheet {
@@ -32,6 +33,11 @@ export component ActionSheet inherits Sheet {
     property <bool> zipped: root.action-item.source-label == "Archive" && !root.action-item.is-installable;
     property <bool> extract-shown: root.extract-available && root.zipped && !root.focus-patches;
     in property <string> favorite-row-text;
+    // The row that puts the game on the home screen, and its request.
+    in property <bool> home-shortcuts-available: false;
+    property <bool> home-row-shown: root.home-shortcuts-available && !root.focus-patches && !root.action-item.is-installable;
+    callback add-home-shortcut(int);
+    out property <Spot> home-shortcut-spot: home-row.spot;
     in-out property <bool> import-saves-open;
     callback install-game(int);
     callback launch-game(int);
@@ -84,7 +90,7 @@ export component ActionSheet inherits Sheet {
     property <bool> focus-patches: root.compact && root.patches-game >= 0;
 
     // The launch button, then the rows of the settings, the favorite and the details, and two gaps.
-    property <length> top-rows-h: root.focus-patches ? 0px : root.play-h + 3 * root.head-h + 2 * root.sheet-gap + (root.package-available ? root.head-h + root.sheet-gap : 0px) + (root.extract-shown ? root.head-h + root.sheet-gap : 0px);
+    property <length> top-rows-h: root.focus-patches ? 0px : root.play-h + 3 * root.head-h + 2 * root.sheet-gap + (root.package-available ? root.head-h + root.sheet-gap : 0px) + (root.extract-shown ? root.head-h + root.sheet-gap : 0px) + (root.home-row-shown ? root.head-h + root.sheet-gap : 0px);
 
     // What the sheet holds besides the patch list when the patches are open: its padding, the rows
     // (the game, the launch button, the settings, two section headers, the removal) and the gaps
@@ -362,6 +368,13 @@ export component ActionSheet inherits Sheet {
                         font-size: 11.5px;
                         overflow: elide;
                     }
+                }
+            }
+            home-row := HomeShortcutRow {
+                visible: root.home-row-shown;
+                height: root.home-row-shown ? root.head-h : 0px;
+                clicked => {
+                    root.add-home-shortcut(root.action-item.id);
                 }
             }
             // Edit Details: the title, the version label and the icon the library shows.

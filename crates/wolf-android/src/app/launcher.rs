@@ -53,6 +53,7 @@ impl MobileApp {
         self.orientation_shown = None;
         self.sync_orientation();
         self.setup_about();
+        self.sync_shortcuts();
     }
 
     /// Gives the settings the About section when the picker can open a link and fetch the newest
@@ -287,6 +288,7 @@ impl MobileApp {
             }
             LauncherEvent::CancelImport => self.cancel_jobs(),
             LauncherEvent::Remove(index) => self.remove_game(index),
+            LauncherEvent::AddHomeShortcut(index) => self.add_home_shortcut(index),
             LauncherEvent::InstallGame(index) => self.install_game(index),
             LauncherEvent::ExtractGame(index) => self.extract_game(index),
             LauncherEvent::DuplicateCancel
@@ -811,6 +813,7 @@ impl MobileApp {
         self.sync_favorites();
         self.sync_patches();
         self.sync_saves();
+        self.sync_shortcuts();
         self.sync_location();
         self.refresh_settings();
     }

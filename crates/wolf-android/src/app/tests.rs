@@ -111,6 +111,8 @@ fn a_window_that_grew_without_a_resize_event_is_found() {
     );
 }
 
+mod shortcuts;
+
 /// Runs the one tick that is next due.
 fn tick(app: &mut MobileApp) -> TickReport {
     let due = app.timestep.next_tick();
