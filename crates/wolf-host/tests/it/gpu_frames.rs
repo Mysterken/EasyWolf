@@ -246,8 +246,8 @@ fn a_screenshot_picture_and_a_transition_read_the_gpu_frame() {
     }
     step_both(&mut cpu, &mut gpu);
     let (shot_cpu, shot_gpu) = (
-        &cpu.picture_textures["<SCREENSHOT>"],
-        &gpu.picture_textures["<SCREENSHOT>"],
+        &cpu.picture_textures()["<SCREENSHOT>"],
+        &gpu.picture_textures()["<SCREENSHOT>"],
     );
     assert_eq!(
         (shot_cpu.width, shot_cpu.height),
@@ -488,8 +488,8 @@ fn choices_with_an_additive_cursor(high_res_ui: bool) {
     };
     for host in [&mut cpu, &mut gpu] {
         let pixels = vec![wolf_render::Color::rgba(90, 60, 30, 255); 16 * 16];
-        host.window_skin.cursor = wolf_render::Texture::from_rgba(16, 16, pixels).ok();
-        host.window_skin.cursor_frames = 1;
+        host.window_skin_mut().cursor = wolf_render::Texture::from_rgba(16, 16, pixels).ok();
+        host.window_skin_mut().cursor_frames = 1;
         // System variable 22: the choice cursor's blend.
         host.events.world.variables.system.insert(22, 1);
         crate::support::start(host, &[command_with_strings(102, &[0x32], &["Yes", "No"])]);

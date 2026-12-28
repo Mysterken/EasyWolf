@@ -997,11 +997,11 @@ impl Walk<'_> {
         let host = &self.host;
         let mut faults = Vec::new();
 
-        let skipped: Vec<String> = host.skipped[self.seen.skipped..]
+        let skipped: Vec<String> = host.skipped()[self.seen.skipped..]
             .iter()
             .map(|c| host.describe(c))
             .collect();
-        self.seen.skipped = host.skipped.len();
+        self.seen.skipped = host.skipped().len();
         if !skipped.is_empty() {
             faults.push(format!("skipped {skipped:?}"));
         }

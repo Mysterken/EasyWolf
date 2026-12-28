@@ -50,7 +50,7 @@ fn screen_camera(host: &EngineHost) -> (i32, i32) {
     let scale = host.presentation().width as f32 / host.framebuffer.width as f32;
     #[allow(clippy::cast_possible_truncation)]
     let px = |logical: f32| (logical * scale).round() as i32;
-    (px(host.camera.x), px(host.camera.y))
+    (px(host.camera().x), px(host.camera().y))
 }
 
 /// What a load showed, and what the save held.
@@ -195,5 +195,5 @@ fn a_save_on_a_map_that_fits_the_screen_loads_with_the_camera_at_the_origin() {
     support::load_from(&mut host, 1);
     support::run(&mut host, SETTLE_TICKS);
     assert_eq!(host.events.map_id, MAP_A);
-    assert_eq!((host.camera.x, host.camera.y), (0.0, 0.0));
+    assert_eq!((host.camera().x, host.camera().y), (0.0, 0.0));
 }

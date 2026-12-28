@@ -222,7 +222,7 @@ fn view(host: &EngineHost) -> (Signature, ProbeCursor) {
 
 /// The screen's whole map as the probe finds it, by a probe of its own.
 fn explore(host: &EngineHost) -> Explorer {
-    let world = MapCollision::new(&host.map, &host.tileset);
+    let world = MapCollision::new(&host.map, host.tileset());
     let mut explorer = Explorer::start(
         &host.events,
         &host.player,
@@ -581,7 +581,7 @@ fn the_keys_the_probe_found_give_the_cursor_it_predicted_when_replayed() {
     let Some(host) = in_the_start_menu() else {
         return;
     };
-    let world = MapCollision::new(&host.map, &host.tileset);
+    let world = MapCollision::new(&host.map, host.tileset());
     let result = probe_tap_path(
         &host.events,
         &host.player,
@@ -608,7 +608,7 @@ fn a_second_tap_while_the_path_is_pressed_is_ignored_and_a_two_finger_tap_cancel
         return;
     };
     // The pace of a held pad: a batch would finish the path before the second tap.
-    host.replay_ticks_per_step = 1;
+    host.set_replay_ticks_per_step(1);
     assert!(host.assist_tap(Tap::One(row_centre(4))));
     assert!(host.is_probe_replaying());
     // The menu polls its keys between waits that hold the event for one extra tick, so the
@@ -1038,7 +1038,7 @@ fn a_screen_that_is_not_nothing_to_choose_still_does_nothing_for_a_tap() {
 /// The start menu, with `ticks` ticks of the game allowed to one call of `step`.
 fn start_menu(ticks: u32) -> Option<EngineHost> {
     let mut host = in_the_start_menu()?;
-    host.replay_ticks_per_step = ticks;
+    host.set_replay_ticks_per_step(ticks);
     Some(host)
 }
 

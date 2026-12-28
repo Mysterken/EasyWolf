@@ -114,7 +114,7 @@ fn loaded() -> EngineHost {
 /// The hero's screen position as the end of the tick leaves it: its drawn pixel position less the
 /// camera, the middle of its tile across and the tile's bottom edge down.
 fn hero_screen(host: &EngineHost) -> (i32, i32) {
-    let tile = i32::try_from(host.tile_size).expect("a tile of a few dozen pixels");
+    let tile = i32::try_from(host.tile_size()).expect("a tile of a few dozen pixels");
     let (px, py) = hero_world(host);
     let camera = host.events.world.variables.camera;
     #[allow(
@@ -131,7 +131,7 @@ fn hero_screen(host: &EngineHost) -> (i32, i32) {
 /// The hero's drawn position on the map, in pixels.
 fn hero_world(host: &EngineHost) -> (f32, f32) {
     host.player.render_position(f32::from(
-        u16::try_from(host.tile_size).expect("a tile of a few dozen pixels"),
+        u16::try_from(host.tile_size()).expect("a tile of a few dozen pixels"),
     ))
 }
 

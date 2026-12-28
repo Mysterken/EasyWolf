@@ -124,11 +124,11 @@ pub(crate) fn diagnostic_hides_and_probe(host: &mut EngineHost, name: &str) {
     }) else {
         return;
     };
-    let tile = i32::try_from(host.tile_size).unwrap_or(32);
+    let tile = i32::try_from(host.tile_size()).unwrap_or(32);
     #[allow(clippy::cast_possible_truncation)]
-    let (cam_x, cam_y) = (host.camera.x as i32, host.camera.y as i32);
+    let (cam_x, cam_y) = (host.camera().x as i32, host.camera().y as i32);
     // The frame may be drawn larger than the game's resolution (the UI scale).
-    let scale = i32::try_from(host.presentation().width / host.camera.viewport_width.max(1))
+    let scale = i32::try_from(host.presentation().width / host.camera().viewport_width.max(1))
         .unwrap_or(1)
         .max(1);
     let (world_x, world_y) = (pixel.0 / scale + cam_x, pixel.1 / scale + cam_y);

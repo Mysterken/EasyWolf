@@ -93,6 +93,7 @@ use gameplay::Placement;
 mod gpu_frame;
 mod hotkeys;
 mod input_ring;
+mod inspect;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
 mod prepared;
@@ -571,14 +572,14 @@ pub struct EngineHost {
     /// The map being played.
     pub map: WolfMap,
     /// The tile set of the map.
-    pub tileset: WolfTileSet,
+    tileset: WolfTileSet,
     /// The base tile set image.
     base_texture: Texture,
     /// Autotile images by autotile number - 1.
-    pub autotile_textures: Vec<Option<Texture>>,
+    autotile_textures: Vec<Option<Texture>>,
     /// Animation frame drawn for every autotile: advances once every
     /// [`TICKS_PER_AUTOTILE_FRAME`] ticks of [`EngineHost::tick_count`].
-    pub autotile_frame: u32,
+    autotile_frame: u32,
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
     /// A load on the first tick is fading in: frames are drawn blank until the fade ends and the
@@ -598,7 +599,7 @@ pub struct EngineHost {
     /// variable 28 counts.
     clock: Option<Rc<dyn MonotonicClock>>,
     /// The hero's sheet; `None` while the hero has no graphic.
-    pub player_texture: Option<Texture>,
+    player_texture: Option<Texture>,
     /// The party leader's sprite file the player texture was loaded from
     /// (command 270); empty until events set one.
     leader_sprite: String,
@@ -619,7 +620,7 @@ pub struct EngineHost {
     /// or a sprite that could not be loaded.
     follower_textures: [Option<Texture>; FOLLOWER_COUNT],
     /// Character sheets of the map's events, by page `graphic_name`.
-    pub event_textures: HashMap<String, Texture>,
+    event_textures: HashMap<String, Texture>,
     /// Character sheet names (page graphics, route command 44's sheets)
     /// whose files are in the game's archive and not fetched yet.
     waiting_sheets: Vec<String>,
@@ -627,9 +628,9 @@ pub struct EngineHost {
     missing_sprites: HashSet<String>,
     /// Shadow images by shadow number (`SysDataBase` type 9), empty when
     /// the game casts no shadows (Game.dat settings byte 5).
-    pub shadow_textures: Vec<Option<Texture>>,
+    shadow_textures: Vec<Option<Texture>>,
     /// The camera that follows the hero over the map.
-    pub camera: Camera2D,
+    camera: Camera2D,
     /// The map's panorama (遠景画像) and its image, drawn beneath the
     /// tilemap; a map may keep the previous one.
     panorama_spec: Option<MapPanoramaSpec>,
@@ -644,7 +645,7 @@ pub struct EngineHost {
     /// The fog layer (system variables 61 to 65): its scroll state and its
     /// image, drawn over the whole map scene. Not part of a save: the
     /// variables are, and the fog loads again from variable 61.
-    pub fog: FogLayer,
+    fog: FogLayer,
     /// The fog layer's image, `None` when no fog is set or it did not load.
     fog_texture: Option<Texture>,
     /// The frame at the game's logical resolution.
@@ -661,9 +662,9 @@ pub struct EngineHost {
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
     /// The edge of one map tile, in pixels.
-    pub tile_size: u32,
+    tile_size: u32,
     /// The color the frame is cleared to before the scene is drawn.
-    pub clear_color: Color,
+    clear_color: Color,
     /// Map events started by the player, and the one running.
     pub events: EventRunner,
     /// The `Data` folder maps and images are loaded from as the game runs;
@@ -680,11 +681,11 @@ pub struct EngineHost {
     pub audio: Box<dyn AudioEngine>,
     /// Times music fades, background sounds and delayed sound effects
     /// (command 140, map music) for [`Self::audio`].
-    pub mixer: AudioMixer,
+    mixer: AudioMixer,
     /// The voice installed with [`EngineHost::set_speech_engine`].
     speech: SpeechSlot,
     /// Images of the pictures shown so far, by file name.
-    pub picture_textures: HashMap<String, Texture>,
+    picture_textures: HashMap<String, Texture>,
     /// The images the screen mask's writes (command 290 target 3 types 5 / 6) read, by file
     /// name; `None` for one not found.
     pub(crate) mask_textures: HashMap<String, Option<Texture>>,
@@ -729,7 +730,7 @@ pub struct EngineHost {
     /// The Ogg Theora videos playing as pictures.
     videos: Videos,
     /// The message and choice windows' images (`SysDataBase` type 10).
-    pub window_skin: WindowSkin,
+    window_skin: WindowSkin,
     /// The choice cursor's pulse, stepped every tick.
     cursor_pulse: CursorPulse,
     /// The choice window's fade, stepped every tick.
@@ -750,17 +751,17 @@ pub struct EngineHost {
     picture_order: PictureOrder,
     /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
     /// so far.
-    pub inline_images: InlineImages,
+    inline_images: InlineImages,
     /// Icons and images that failed to load, so they are tried once.
     missing_images: HashSet<InlineImage>,
     /// Every command events skipped, in the order first met; each is also
     /// warned of once.
-    pub skipped: Vec<UnsupportedCommand>,
+    skipped: Vec<UnsupportedCommand>,
     /// The behavior anomalies counted since the last [`Self::take_anomalies`].
     anomalies: AnomalyCounters,
     /// Every defect met so far, in the order recorded
     /// ([`Self::record_fault`]).
-    pub faults: Vec<EngineFault>,
+    faults: Vec<EngineFault>,
     /// The developer trace ring and the handle it was attached with
     /// ([`Self::set_trace_ring_enabled`]); `None` while off.
     trace_ring: Option<(Rc<RefCell<TraceRingSink>>, wolf_core::TraceHandle)>,
@@ -907,7 +908,7 @@ pub struct EngineHost {
     last_tap_walk: Option<((i32, i32), u64)>,
     /// The pulse on the tile the last tap sent the hero to; it lasts
     /// [`wolf_render::tap_ring::RING_FRAMES`] ticks, and a new tap replaces it.
-    pub tap_ring: Option<TapRing>,
+    tap_ring: Option<TapRing>,
     /// The left button was down on the previous tick, to find a new press.
     mouse_was_down: bool,
     /// The main event was running on the previous tick, to find one that
@@ -980,7 +981,7 @@ pub struct EngineHost {
     probe_replay: Option<ProbeReplay>,
     /// Ticks one call of [`Self::step`] may run while those presses are made
     /// ([`REPLAY_TICKS_PER_STEP`]); 1 makes them one tick a call, at the pace of a held pad.
-    pub replay_ticks_per_step: u32,
+    replay_ticks_per_step: u32,
     /// The sound effects played since the replay began, so none plays twice.
     replay_sounds: Vec<wolf_core::audio::SoundEffect>,
     /// The map of the script screen last dragged on, being built or built.
@@ -1392,7 +1393,7 @@ impl EngineHost {
     /// then camera.
     ///
     /// While the presses of a tap-select or a drag path are being made on a script screen
-    /// ([`Self::is_probe_replaying`]) the call runs up to [`Self::replay_ticks_per_step`] ticks,
+    /// ([`Self::is_probe_replaying`]) the call runs up to `replay_ticks_per_step` ticks,
     /// so the cursor jumps to its item within a frame or two instead of walking there at the
     /// pace of the presses. The front end draws once, after the call. An `EasyWolf` host rule,
     /// not Game.exe behaviour; see `Self::tick_once` and [`REPLAY_TICKS_PER_STEP`].
@@ -1508,7 +1509,7 @@ impl EngineHost {
     /// textures), and only the drawing is left to the front end.
     ///
     /// While a replay is under way ([`Self::probe_replay`]) and batched
-    /// ([`Self::replay_ticks_per_step`] over 1), a sound effect already played since the replay
+    /// (`replay_ticks_per_step` over 1), a sound effect already played since the replay
     /// began is not played again: the cursor moving along the rows gives one sound, not one per
     /// press, though the replay goes on over several frames. Another effect plays once. The
     /// cursor sound is not named anywhere: it is the effect the presses repeat.
@@ -1782,12 +1783,6 @@ impl EngineHost {
     /// 4..=6. Japanese until a front end sets it.
     pub fn set_system_language(&mut self, language: wolf_core::SystemLanguage) {
         self.events.world.variables.system_language = language;
-    }
-
-    /// The Windows host the engine stands for ([`wolf_core::HostLocale`]); Japanese until a front
-    /// end sets it.
-    pub fn host_locale(&self) -> wolf_core::HostLocale {
-        self.events.compat.host_locale
     }
 
     /// Sets the Windows host the engine stands for ([`Self::host_locale`]). The fonts are looked

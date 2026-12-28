@@ -49,7 +49,7 @@ impl Bot {
             messages_read: self.messages,
             choices_answered: self.choices_answered,
             texts_checked: self.texts_checked,
-            skipped_opcodes: self.host.skipped.len(),
+            skipped_opcodes: self.host.skipped().len(),
             anomalies: self.anomalies.clone(),
             missing_assets: self.host.missing_pictures().len()
                 + self.host.missing_images().len()
@@ -142,7 +142,7 @@ impl Bot {
             println!("[FUZZ] seed {}", self.options.seed);
         }
         println!("[INVARIANTS]");
-        println!("  * Skipped opcodes: {}", self.host.skipped.len());
+        println!("  * Skipped opcodes: {}", self.host.skipped().len());
         if !self.anomalies.is_empty() {
             println!(
                 "  * Behavior anomalies: {}",

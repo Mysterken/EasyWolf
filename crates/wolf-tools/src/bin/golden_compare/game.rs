@@ -67,7 +67,7 @@ pub(crate) struct Character {
 pub(crate) fn characters_at(host: &EngineHost) -> Vec<Character> {
     use wolf_render::{EntityGraphic, RenderEntity};
     let scale = host.presentation().width as f32 / host.framebuffer.width.max(1) as f32;
-    let tile_size = host.tile_size;
+    let tile_size = host.tile_size();
     let tile = i32::try_from(tile_size).unwrap_or(i32::MAX);
     let diagonal = host.events.character_settings.diagonal_sprites;
     let describe = |label: String, entity: &RenderEntity, half: String| {
@@ -75,10 +75,10 @@ pub(crate) fn characters_at(host: &EngineHost) -> Vec<Character> {
         #[allow(clippy::cast_possible_truncation)]
         let frame = |world: f32, camera: f32| ((world - camera) * scale).round() as i32;
         let bounds = (
-            frame(left, host.camera.x),
-            frame(top, host.camera.y),
-            frame(right, host.camera.x),
-            frame(bottom, host.camera.y),
+            frame(left, host.camera().x),
+            frame(top, host.camera().y),
+            frame(right, host.camera().x),
+            frame(bottom, host.camera().y),
         );
         let graphic = match entity.graphic {
             EntityGraphic::Sheet { column, facing, .. } => {
@@ -88,7 +88,7 @@ pub(crate) fn characters_at(host: &EngineHost) -> Vec<Character> {
         };
         let text = format!(
             "{label}: {graphic}, half {half}, tile top y {}, drawn y {}..{} (frame px)",
-            frame(entity.world_y - entity.lift, host.camera.y),
+            frame(entity.world_y - entity.lift, host.camera().y),
             bounds.1,
             bounds.3
         );
@@ -108,8 +108,8 @@ pub(crate) fn characters_at(host: &EngineHost) -> Vec<Character> {
             event,
             page,
             actor,
-            &host.event_textures,
-            &host.shadow_textures,
+            host.event_textures(),
+            host.shadow_textures(),
             tile_size,
         ) else {
             continue;
@@ -130,7 +130,7 @@ pub(crate) fn characters_at(host: &EngineHost) -> Vec<Character> {
             half,
         ));
     }
-    if let Some(texture) = &host.player_texture {
+    if let Some(texture) = &host.player_texture() {
         let hero = &host.events.hero;
         let entity = RenderEntity::player(&host.player, texture, tile_size)
             .with_rest_pattern(hero.pattern)

@@ -2309,7 +2309,7 @@ mod tests {
     }
 
     fn base_tile_file(host: &crate::EngineHost) -> &str {
-        host.tileset.base_tileset_file.as_str()
+        host.tileset().base_tileset_file.as_str()
     }
 
     #[test]

@@ -293,7 +293,7 @@ pub(crate) fn replay(
                         host.player.tile_y,
                         host.player.position(),
                         host.player.facing,
-                        host.player_texture.is_some(),
+                        host.player_texture().is_some(),
                         host.events.world.party.leader(),
                         hero.opacity,
                         hero.effects.is_idle()

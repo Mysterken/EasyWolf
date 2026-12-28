@@ -157,10 +157,10 @@ fn check(data_dir: &Path) -> Row {
         host.step();
         ticks += 1;
     }
-    for skipped in &host.skipped {
+    for skipped in host.skipped() {
         problems.push(format!("skipped opcode: {skipped:?}"));
     }
-    for fault in &host.faults {
+    for fault in host.faults() {
         problems.push(format!("fault: {fault:?}"));
     }
     Row {

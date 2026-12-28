@@ -58,7 +58,7 @@ pub(crate) fn fnv1a_i32(values: &[i32]) -> String {
 
 pub(crate) fn capture_state(host: &EngineHost, name: &str, tick: u64) -> StateCheckpoint {
     let world = &host.events.world;
-    let half = i32::try_from(host.tile_size / 2).unwrap_or(0);
+    let half = i32::try_from(host.tile_size() / 2).unwrap_or(0);
     let at = host.player.position();
     #[allow(
         clippy::as_conversions,

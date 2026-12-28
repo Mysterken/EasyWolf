@@ -30,7 +30,7 @@ fn hero(host: &EngineHost) -> (i32, i32) {
 
 /// Presses the left button at the centre of tile `(x, y)` for one tick, then lets go.
 fn tap_tile(host: &mut EngineHost, (x, y): (i32, i32)) {
-    let tile = host.tile_size as i32;
+    let tile = host.tile_size() as i32;
     let camera = host.events.world.variables.camera;
     host.input = InputSnapshot {
         mouse: MouseState {
@@ -130,10 +130,10 @@ fn a_tap_pulses_a_ring_on_its_tile_for_sixteen_ticks() {
     let mut host = host();
     let start = hero(&host);
     let goal = (start.0 + 3, start.1);
-    assert_eq!(host.tap_ring, None);
+    assert_eq!(host.tap_ring(), None);
     tap_tile(&mut host, goal);
-    let tile = host.tile_size as i32;
-    let ring = host.tap_ring.expect("the tap started a ring");
+    let tile = host.tile_size() as i32;
+    let ring = host.tap_ring().expect("the tap started a ring");
     assert_eq!(
         ring.center(),
         (goal.0 * tile + tile / 2, goal.1 * tile + tile / 2)
@@ -141,10 +141,10 @@ fn a_tap_pulses_a_ring_on_its_tile_for_sixteen_ticks() {
     assert_eq!(ring.frame(), 0);
     for tick in 1..16 {
         host.step();
-        assert_eq!(host.tap_ring.map(|ring| ring.frame()), Some(tick));
+        assert_eq!(host.tap_ring().map(|ring| ring.frame()), Some(tick));
     }
     host.step();
-    assert_eq!(host.tap_ring, None, "the pulse is over after 16 ticks");
+    assert_eq!(host.tap_ring(), None, "the pulse is over after 16 ticks");
 }
 
 #[test]
@@ -157,8 +157,8 @@ fn a_new_tap_restarts_the_ring_on_its_own_tile() {
     }
     host.cancel_tap_to_walk();
     tap_tile(&mut host, (start.0 + 4, start.1));
-    let tile = host.tile_size as i32;
-    let ring = host.tap_ring.expect("a ring");
+    let tile = host.tile_size() as i32;
+    let ring = *host.tap_ring().expect("a ring");
     assert_eq!(ring.frame(), 0);
     assert_eq!(ring.center().0, (start.0 + 4) * tile + tile / 2);
 }
@@ -169,7 +169,7 @@ fn no_ring_without_a_walk() {
     let start = hero(&host);
     host.tap_to_walk = false;
     tap_tile(&mut host, (start.0 + 3, start.1));
-    assert_eq!(host.tap_ring, None, "tap-to-walk off");
+    assert_eq!(host.tap_ring(), None, "tap-to-walk off");
 
     let mut host = self::host();
     let scope = EventScope {
@@ -180,7 +180,8 @@ fn no_ring_without_a_walk() {
     host.step();
     tap_tile(&mut host, (start.0 + 3, start.1));
     assert_eq!(
-        host.tap_ring, None,
+        host.tap_ring(),
+        None,
         "a message is open: the tap did nothing"
     );
 }
@@ -190,14 +191,14 @@ fn the_ring_is_drawn_over_the_map() {
     let mut host = host();
     let start = hero(&host);
     tap_tile(&mut host, (start.0 + 3, start.1));
-    let ring = host.tap_ring.expect("a ring");
+    let ring = *host.tap_ring().expect("a ring");
     host.render();
     let with_ring = host.framebuffer.clone();
-    host.tap_ring = None;
+    *host.tap_ring_mut() = None;
     host.render();
     assert_ne!(with_ring, host.framebuffer, "the ring changed the frame");
     // Only pixels near the ring differ: within its reach of the tile's centre.
-    let camera = host.camera.clone();
+    let camera = host.camera().clone();
     let (cx, cy) = camera.world_to_screen(ring.center().0 as f32, ring.center().1 as f32);
     let reach = 8 + 3;
     for y in 0..with_ring.height {

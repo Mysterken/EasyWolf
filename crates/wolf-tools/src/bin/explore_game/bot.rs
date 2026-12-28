@@ -486,7 +486,7 @@ impl Bot {
             .into_iter()
             .collect();
         obstacles.extend(self.state().blocked.iter().copied());
-        let collision = MapCollision::new(&self.host.map, &self.host.tileset);
+        let collision = MapCollision::new(&self.host.map, self.host.tileset());
         let start = (self.host.player.tile_x, self.host.player.tile_y);
         let mut parent = HashMap::from([(start, start)]);
         let mut queue = VecDeque::from([start]);

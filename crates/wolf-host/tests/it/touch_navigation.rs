@@ -289,7 +289,7 @@ fn on_the_map_a_tap_still_walks_and_a_drag_presses_nothing() {
     assert!(!host.is_tap_walking());
 
     // A tap on a tile two to the left of the hero.
-    let tile = host.tile_size as i32;
+    let tile = host.tile_size() as i32;
     let camera = host.events.world.variables.camera;
     let target = (
         (15 - 2) * tile + tile / 2 - camera.0,

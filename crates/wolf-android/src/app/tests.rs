@@ -47,23 +47,23 @@ fn a_trim_memory_event_drops_the_pictures_the_game_is_not_showing() {
     let cache = |app: &mut MobileApp| {
         let texture = wolf_render::Texture::from_rgba(1, 1, vec![wolf_render::Color::WHITE]);
         app.host
-            .picture_textures
+            .picture_textures_mut()
             .insert("Picture/A.png".to_owned(), texture.unwrap());
     };
     cache(&mut app);
     // A level that asks for nothing leaves the cache alone.
     app.on_trim_memory(0);
     app.on_trim_memory(16);
-    assert_eq!(app.host.picture_textures.len(), 1);
+    assert_eq!(app.host.picture_textures().len(), 1);
     app.on_trim_memory(15);
-    assert!(app.host.picture_textures.is_empty(), "critical");
+    assert!(app.host.picture_textures().is_empty(), "critical");
     cache(&mut app);
     app.on_trim_memory(20);
-    assert!(app.host.picture_textures.is_empty(), "hidden");
+    assert!(app.host.picture_textures().is_empty(), "hidden");
     cache(&mut app);
     // Moderate drops what was never shown, too.
     app.on_trim_memory(5);
-    assert!(app.host.picture_textures.is_empty(), "moderate");
+    assert!(app.host.picture_textures().is_empty(), "moderate");
 }
 
 #[test]

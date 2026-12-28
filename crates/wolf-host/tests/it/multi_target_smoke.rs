@@ -23,7 +23,7 @@ fn smoke(sample: &str) {
     }
 
     let skipped: Vec<String> = host
-        .skipped
+        .skipped()
         .iter()
         .map(|command| host.describe(command))
         .collect();

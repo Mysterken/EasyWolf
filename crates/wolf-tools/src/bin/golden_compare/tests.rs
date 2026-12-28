@@ -2643,7 +2643,7 @@ fn a_checkpoint_snapshot_holds_the_engine_state_in_schema_v1() {
     assert_eq!(point["tick"], 77);
     assert!(point["counter"].is_null() && point["present"].is_null());
     assert_eq!(point["map_id"], host.events.map_id);
-    let half = i32::try_from(host.tile_size / 2).unwrap();
+    let half = i32::try_from(host.tile_size() / 2).unwrap();
     assert_eq!(
         point["player"],
         serde_json::json!({
