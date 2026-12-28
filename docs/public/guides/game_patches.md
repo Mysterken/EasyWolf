@@ -38,7 +38,7 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
 
 <div class="platform-tabs" data-sync="patch-management">
   <div class="tab-buttons">
-    <button class="tab-btn active" data-tab="gui">Android Launcher GUI</button>
+    <button class="tab-btn active" data-tab="gui">Launcher GUI</button>
     <button class="tab-btn" data-tab="manual">Patch Store Format (Android)</button>
     <button class="tab-btn" data-tab="loose">Loose File Overrides (Desktop &amp; Android)</button>
   </div>
@@ -56,14 +56,14 @@ EasyWolf supports patch management both interactively through the Launcher GUI a
       <li><strong>Toggle On/Off:</strong> Use the toggle switch beside any patch to enable or disable it instantly. Disabled patches remain stored on disk without loading into the game.</li>
       <li><strong>Reorder Layer Priority:</strong> Use the <strong>▲ Move Up</strong> and <strong>▼ Move Down</strong> buttons to adjust precedence. The patch at the top of the list takes priority when two patches contain the same file.</li>
       <li><strong>Remove &amp; Reset:</strong> Tap the delete icon to remove a patch cleanly, or tap <strong>Reset to original</strong> to turn all patches off.</li>
-      <li><strong>Sort Library:</strong> Sort your game library by <strong>Most Patches</strong> to quickly find your heavily customized games.</li>
+      <li><strong>Sort Library (Android):</strong> Sort your game library by <strong>Most Patches</strong> to quickly find your heavily customized games.</li>
     </ol>
   </div>
   <div class="tab-content" data-tab="manual">
     <p><strong>Manual File Organization in the Library Store:</strong></p>
     <p>Patches belong to the library store rather than inside the game's installation folder:</p>
     <ul>
-      <li><strong>Android:</strong> Managed through the game card's <strong>Patches</strong> sheet inside the Android launcher (stored in internal app storage under <code>Patches/&lt;game-slug&gt;/</code>). On desktop, use the <strong>Loose File Overrides</strong> tab instead (desktop's Console Shelf does not include the interactive Patches manager).</li>
+      <li><strong>Android:</strong> Managed through the game's <strong>Patch Manager</strong> in the launcher (stored in internal app storage under <code>Patches/&lt;game-slug&gt;/</code>). On Windows, Linux and macOS the library's <strong>Patch Manager</strong> works the same way; its patches apply when you play the game from the library.</li>
     </ul>
     <p><strong>Directory Structure inside <code>&lt;patches-root&gt;/&lt;game-slug&gt;/</code>:</strong></p>
     <pre><code class="language-text">&lt;patches-root&gt;/&lt;game-slug&gt;/

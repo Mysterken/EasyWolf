@@ -106,7 +106,7 @@ gh attestation verify easywolf-windows-x86_64.exe --repo Mysterken/EasyWolf
 ./wolf-desktop path/to/game_folder/
 ```
 
-In the library, **Add Game** opens your system's file picker, a right-click on a game opens its menu (details, favorite, game settings, remove), and `Ctrl+F` (`Cmd+F`) searches.
+In the library, **Add Game** adds a game where it is, without copying it. Double-click a game to play it, right-click it for its menu (folders, favorite, details, settings, saves, patches, remove), and press `Ctrl+F` (`Cmd+F`) to search. A sidebar lists all, recent and favorite games, and the covers can be switched to a sortable list.
 
 Default desktop controls:
 

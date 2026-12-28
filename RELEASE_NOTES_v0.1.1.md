@@ -12,7 +12,7 @@ changes on every system.
   it from the library.
 - **Favorites** are kept, and the Favorites filter shows them.
 - **Add Game** opens your system's file picker for a game folder or a game
-  archive, and the window stays usable while the game is copied.
+  archive.
 - The library window fits the screen it opens on. On a small or portrait
   screen it no longer opens partly off the edge.
 - Calculations with real numbers give the same result as the editor's own
@@ -47,6 +47,17 @@ changes on every system.
   off **Check for Updates Automatically** to stop it.
 
 ## New on computers
+
+- A new library layout: a sidebar (**All**, **Recent**, **Favorites**), a bar
+  with the selected game's last play, saves and **Play**, a cover size slider,
+  and a list view whose columns sort when clicked.
+- Click selects a game, double-click or `Enter` plays it.
+- **Add Game** uses a game where it is instead of copying it. Removing such a
+  game only takes it off the list; your folder is not touched.
+- **Open Game Folder** and **Open Saves Folder** in a game's menu.
+- **Saves Manager** and **Patch Manager**, as on Android.
+- When a game closes, you are back in the library.
+- The library remembers its window, view, cover size and sort order.
 
 - With software drawing, a screen that does not change is no longer copied to
   the window again. In a maximised window, a still scene can use about half as

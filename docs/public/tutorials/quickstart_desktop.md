@@ -18,7 +18,7 @@ Want to compile from source instead? Follow [Building EasyWolf from Source](buil
 
 ## Step 2: Launch Your Game
 
-Open EasyWolf with no game selected to launch the **Console Shelf** library, which lists the games in your `Games/` folder. You can also launch a game directly:
+Open EasyWolf with no game selected to launch the **Console Shelf** library, which lists your games. You can also launch a game directly:
 
 - **Windows:** Drag your game folder or `.zip` archive onto the downloaded `easywolf-windows-x86_64.exe`, or run `.\easywolf-windows-x86_64.exe "C:\Path\To\MyGame\"` in PowerShell. If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway**.
 
@@ -38,7 +38,7 @@ When launched from the command line or drag-and-drop, EasyWolf opens unencrypted
 
 - **`.zip` archives** read only their file list at startup and unpack loose files on demand (packed `.wolf` game archives inside a `.zip` are loaded into RAM at launch).
 
-- **`.7z` and `.rar` archives** must be decoded into RAM as a whole on launch. In the Console Shelf library (the `Games/` folder described in Step 4), `.zip` games launch directly. The library does not unpack `.7z` and `.rar` archives for you: unpack them into the `Games/` folder yourself, or drop them onto `wolf-desktop` outside the library.
+- **`.7z` and `.rar` archives** must be decoded into RAM as a whole on launch. The library plays `.zip` games directly. It does not unpack `.7z` and `.rar` archives: unpack them yourself and add the folder, or drop them onto `wolf-desktop` outside the library.
 
 > [!TIP]
 > For fastest startup and lowest memory use, extract `.7z`, `.rar`, or large `.wolf`-packed `.zip` downloads into a normal folder. See [Storage Layout & Loading Speed](../guides/packaging_assets.md#storage-layout--loading-speed).
@@ -55,14 +55,23 @@ The default `--renderer auto` mode also switches to CPU rendering automatically 
 
 ### Using the Game Library Launcher
 
-Launching `wolf-desktop` without a game path opens the **Console Shelf** launcher:
+Launching `wolf-desktop` without a game path opens the **Console Shelf** launcher.
 
-- **Find a game:** Search by title (`Ctrl+F`, `Cmd+F` on macOS), or change the sort order (for example by title or most recently played).
-- **Add a game:** Press **Add Game** and pick the game's folder, or a `.zip`, `.7z`, `.rar` or `Data.wolf` file, in your system's file picker. You can also drop it onto the window, or copy it into the `Games/` folder.
-- **Game menu:** Right-click a card or a list row (or hold the left button, or use the menu icon of a list row) for **Play**, **Favorite**, **Edit Details...**, **Game Settings...**, **Export / Package...** (builds versions of that game for other platforms) and **Remove...**. A click outside the menu, or `Escape`, closes it.
-- **Favorites:** Mark a game from its menu. The **FAVORITES** chip above the games shows only those.
-- **Edit details:** Change the title, the version label and the icon that the library shows; the game itself is not changed.
-- **Game settings:** Settings for one game, kept apart from the others and used when you play it from the library.
+![The game library on a computer: a sidebar, game covers, and a bar for the selected game](../images/library.png)
+
+Click a game to select it, and double-click it (or press `Enter`) to play. The bar at the bottom shows the selected game's last play, its saves and its folder, with a **Play** button. When the game closes, you are back in the library.
+
+- **Add a game:** Press **Add Game** and pick the game's folder, or a `.zip`, `.7z`, `.rar` or `Data.wolf` file. You can also drop it onto the window. The game is used where it is; nothing is copied.
+
+- **Sidebar:** **All** shows every game, **Recent** the games you have played, and **Favorites** the ones you marked.
+
+- **Grid or list:** The button next to the size slider switches between covers and a list. In the list, click a column heading (**Name**, **Last played**, **Saves**, **Engine**, **Location**) to sort by it, and click again to reverse. The **Size** slider changes how large the covers are.
+
+- **Search:** Press `Ctrl+F` (`Cmd+F` on macOS) and type part of a title.
+
+- **Game menu:** Right-click a game for **Play**, **Open Game Folder**, **Open Saves Folder**, **Add to Favorites**, **Edit Details...**, **Game Settings...**, **Export / Package...**, **Saves Manager...**, **Patch Manager...** and **Remove...**.
+
+The library remembers its window size and position, the view, the cover size and the sort order.
 
 Keyboard shortcuts of the library:
 
@@ -75,6 +84,18 @@ Keyboard shortcuts of the library:
 | `Delete` | Remove the picked game, after asking |
 | `Escape` | Close the menu or sheet |
 
+### Removing a Game, and Games That Moved
+
+Removing a game you added with **Add Game** or by dropping it only takes it off the list. Its folder, its files and its saves are not touched. A game that lies in the `Games/` folder is different: removing it deletes it from there, with any saves inside it. The library says which of the two applies before it removes anything.
+
+If a game's folder was moved, renamed or is on a drive that is not plugged in, its card says **Not found**. Plug the drive in, or remove the entry and add the game again. If the folder cannot be written to, the library warns you that the game could not save before it starts it.
+
+### Saves Manager and Patch Manager
+
+**Saves Manager** shows how many saves a game has. **Export ZIP** writes them to one file, which the Android app can read too. **Import Saves** restores a `.zip` or a folder of saves, after asking. The saves it replaces are kept in a `Save.backup` folder beside `Save` (for an archive, `<ArchiveName>.saves.backup`), and **Undo Last Import** brings them back.
+
+**Patch Manager** adds a patch from a folder or a file and turns patches on and off, without changing the game's own files. Patches apply when you play the game from the library. See [Patching Games](../guides/game_patches.md).
+
 ### New Versions
 
 When the library opens, EasyWolf asks GitHub for its latest release, at most once a day. When there is a newer one, a line below the games says **EasyWolf X is available**, with **View** (opens the release page in your browser) and **Dismiss** (that version is not named again; a later one is). With the keyboard, press `Down` from the last row of games to reach the line, then `Enter`. Pre-releases are not announced.
@@ -82,8 +103,6 @@ When the library opens, EasyWolf asks GitHub for its latest release, at most onc
 - **What is sent:** a plain request to `api.github.com` with the client name `EasyWolf-App`. No identifier, no game, nothing about you. As with any web request, GitHub sees your IP address.
 - **Turn it off:** switch off **Check for Updates Automatically** in **Settings → System**. The **Check for Updates** button there still checks when you press it.
 - **Never checked:** when a game is started directly, and in a packaged game.
-
-The **Saves Manager** and **Patch Manager** are in the [Android app](quickstart_android.md) only.
 
 ## Step 3: Controls, Settings, and Hotkeys
 
@@ -136,7 +155,7 @@ Press `F2`, press `Start` on a controller, or swipe three fingers down on a touc
 
 ### Console Shelf Library (`Games/`)
 
-If you create a `Games/` folder right next to the EasyWolf binary, the shelf stores games there (portable mode). Otherwise, it uses the `Games/` folder inside your user data directory (`%LOCALAPPDATA%\easywolf\Games\`, `~/.local/share/easywolf/Games/`, or `~/Library/Application Support/easywolf/Games/`).
+Games you add in the library stay where they are. The library also lists every game in its own `Games/` folder: create one right next to the EasyWolf binary (portable mode), or use the one in your user data directory (`%LOCALAPPDATA%\easywolf\Games\`, `~/.local/share/easywolf/Games/`, or `~/Library/Application Support/easywolf/Games/`). The list of added games, the window settings and the patches are kept beside that folder.
 
 ### Engine Preferences (`settings.ini`)
 
