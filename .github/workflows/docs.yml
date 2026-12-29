@@ -119,6 +119,10 @@ jobs:
           version=$(cat pkg/wolf_web_bg.wasm pkg/wolf_web.js index.html | sha256sum | cut -c1-16)
           printf '{"version":"%s"}\n' "$version" > pkg/version.json
 
+      # The runner's own Node and Chrome; the flag gives Node 20 its WebSocket.
+      - name: Check Web Player in a headless browser
+        run: node --experimental-websocket tools/web_check.mjs docs/public/book/play
+
       - name: Upload Web Player Portal
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
