@@ -4,7 +4,7 @@
 
 > **The text of EasyWolf's menus and messages, one table per language.**
 
-EasyWolf's menus and messages hold no words of their own. They come from [`lang/en.toml`](lang/en.toml): the `.slint` menus read them from the global `Tr`, which [`wolf-ui`](../wolf-ui/)'s build script writes, and the Rust code calls the functions of `wolf_text::tr`, which this crate's build script writes. Only English exists so far.
+EasyWolf's menus and messages hold no words of their own. They come from [`lang/en.toml`](lang/en.toml): the `.slint` menus read them from the global `Tr`, which [`wolf-ui`](../wolf-ui/)'s build script writes, and the Rust code calls the functions of `wolf_text::tr`, which this crate's build script writes. English and Japanese ([`lang/ja.toml`](lang/ja.toml), whose head holds the glossary) exist. Which one is read is the program-wide language set with `set_system_language` and `set_chosen_language`. [Correcting a translation](../../docs/public/guides/translating.md) is written up for people who do not program.
 
 Log lines, crash reports, the command line's help and output, the developer HUD and the technical cause inside an error stay English and are not in the table.
 

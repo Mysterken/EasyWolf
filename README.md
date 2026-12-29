@@ -88,6 +88,8 @@ gh attestation verify easywolf-windows-x86_64.exe --repo Mysterken/EasyWolf
 
 - **The original save files:** Reads and writes standard WOLF RPG `.sav` files. Moving saves between Windows `Game.exe` and EasyWolf has not been proven over long play, so keep a copy first. For some games, mostly v3, a save from a game you started in EasyWolf opens only in EasyWolf.
 
+- **Menus in English and Japanese:** EasyWolf's own menus follow your device's language. The Japanese text is not checked by a native speaker yet, and [corrections are welcome](docs/public/guides/translating.md).
+
 - **Non-destructive patches:** Place a `Patch/` folder beside your game to apply translations, custom fonts, or asset mods without modifying original archives.
 
 - **Controllers and customizable touch controls:** Plug-and-play Xbox, PlayStation, Switch Pro, and handheld gamepad support, plus per-game gamepad remapping and a live in-game touch layout editor on Android.

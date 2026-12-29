@@ -229,6 +229,7 @@ When running on touchscreens, EasyWolf renders an adaptive virtual gamepad with 
   bgm_volume=85
   se_volume=100
   theme_mode=system
+  menu_language=auto
   ```
 
 ## App Store & Web Deployment Compliance

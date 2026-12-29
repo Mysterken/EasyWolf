@@ -89,7 +89,22 @@ At runtime, settings resolve in four layers:
 | **Touch** | `tap_assist`, `tap_to_walk`, `tap_to_interact`, `long_press_ms` (`200..=2000`), `two_finger_cancel`, `tap_dash_mode` (`off`, `double_tap`, `auto_far`), `quick_bar`, `probe_taps`, `swipe_step_mm` (`4.0..=16.0`), `margin_taps` |
 | **Display & HUD** | `scale_mode` (`aspect_fit`, `integer_scale`, `stretch`), `filter_mode` (`nearest`, `sharp_bilinear`, `linear`, `crt`, `lcd`), `frame_interpolation` (`true`/`false`), `subpixel_scrolling` (`true`/`false`), `camera_smoothing` (`off`, `subtle`, `smooth`), `hud_mode` (`off`, `minimal`, `standard`, `detailed`), `hud_corner` (`top_left`, `top_right`, `bottom_left`, `bottom_right`), `extend_map`, `ui_scale` (`small`, `medium`, `large`), `theme_mode` (`dark`, `light`, `system`), `portrait_position` (`top`, `center`), `vsync_mode` (`auto`, `mailbox`, `adaptive`, `off`) |
 | **Audio** | `master_volume` (`0..=100`), `bgm_volume` (`0..=100`), `se_volume` (`0..=100`), `ui_sounds`, `soundfont` (`builtin`, `file:<name>.sf2`) |
-| **Developer & System** | `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
+| **Developer & System** | `menu_language` (`auto`, `en`, `ja`), `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
+
+### Menu Language
+
+EasyWolf's own menus are in English or Japanese. `menu_language` picks which; your game's text is never changed.
+
+- **`auto` (the default):** Japanese on a system (or browser) set to Japanese, English on every other.
+
+- **A fixed language:** lock it and the **Language** row disappears from Settings.
+
+```toml
+[locked]
+menu_language = "ja"
+```
+
+The Japanese text has not been checked by a native speaker yet, and the menus say so under Japanese. A packaged game has no **Send a correction** button.
 
 Notes on Display motion and pacing keys (defaults in parentheses):
 

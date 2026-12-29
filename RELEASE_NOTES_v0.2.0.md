@@ -4,6 +4,16 @@ The game library now behaves like a computer program on Windows, Linux and
 macOS, and games made with WOLF RPG Editor 3.740 play with its changes on every
 system.
 
+## Menus in Japanese
+
+- EasyWolf's menus and messages are now in Japanese as well as English. By
+  default they follow your device's or browser's language; change it under
+  **Settings → System → Language**, and it applies at once.
+- The Japanese text has not been checked by a native speaker yet. The
+  **訂正を送る** button under it opens a form on GitHub for corrections.
+- Makers of packaged games can fix the language with `menu_language` under
+  `[locked]` in `easywolf.toml`.
+
 ## New touch controls
 
 - The direction pad is now one round disc that lights up in amber where you hold

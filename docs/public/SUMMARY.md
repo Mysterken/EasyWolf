@@ -18,6 +18,7 @@
   - [Standalone Binaries](guides/packaging_desktop.md)
   - [Asset Packaging & Archive Formats](guides/packaging_assets.md)
   - [Web PWA & Android Packages](guides/packaging_mobile_web.md)
+- [Correct or Add a Translation](guides/translating.md)
 - [Game Patches, Mod Overlays & SoundFonts](guides/game_patches.md)
   - [Authoring & Packaging Overlay Mods](guides/patches_overlays.md)
   - [Typography & Font Overrides](guides/patches_fonts.md)
