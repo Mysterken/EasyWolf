@@ -7,6 +7,9 @@ publish = false
 
 [dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+# Lines of Japanese break between characters, not only at spaces: a feature `slint` does not
+# pass on. The version is the one `slint` asks for.
+i-slint-core = { version = "1.19", default-features = false, features = ["unicode"] }
 
 # The Material 3 style is chosen in `build.rs`, not by a `slint` feature.
 [build-dependencies]

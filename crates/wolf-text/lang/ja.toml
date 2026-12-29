@@ -35,8 +35,8 @@ skip = "スキップ"
 
 [library]
 search-games-with-key = "ゲームを検索（{key}）"
-games-one = "ゲーム 1本"
-games-many = "ゲーム {count}本"
+games-one = "1本"
+games-many = "{count}本"
 titles-one = "{count}本"
 titles-many = "{count}本"
 size = "サイズ"
