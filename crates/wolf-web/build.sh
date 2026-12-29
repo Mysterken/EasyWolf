@@ -2,8 +2,8 @@
 #
 # Builds the browser client into crates/wolf-web/pkg/ and, given a WOLF Data
 # folder, links it as crates/wolf-web/game/Data with the manifest the page
-# fetches it by (game/manifest.json). Audio the client cannot play (WAV, MP3),
-# SoundFonts and the editor's AutoBackup folders are left out of the manifest.
+# fetches it by (game/manifest.json). SoundFonts (one is linked on its own,
+# below) and the editor's AutoBackup folders are left out of the manifest.
 #
 # MIDI music needs a SoundFont, linked as game/soundfont.sf2: the first of
 # EASYWOLF_SOUNDFONT, a *.sf2 in the game folder (DATA_DIR/..), one in
@@ -80,7 +80,7 @@ ln -s "$served" "$here/game/Data"
 # The Data-relative paths as JSON strings, sorted, with \ and " escaped.
 paths=$(
     cd "$served" && find -L . -type f \
-        ! -iname '*.wav' ! -iname '*.mp3' ! -iname '*.sf2' \
+        ! -iname '*.sf2' \
         ! -path '*/AutoBackup*' \
         | sed 's|^\./||' | LC_ALL=C sort \
         | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/.*/"&"/'

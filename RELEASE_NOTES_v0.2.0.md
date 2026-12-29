@@ -182,6 +182,8 @@ system.
   nothing in it changed. Games run faster, most of all on slower devices.
 - A large game played straight from its `.zip` could fail to start in Chrome with
   "Failed to fetch". It now starts.
+- A web build made from a game folder left out the game's MP3 and WAV sounds, so it played
+  without them. They are in now; such a build is larger to download.
 
 ## Download
 
