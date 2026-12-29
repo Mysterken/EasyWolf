@@ -334,6 +334,10 @@ impl Shelf {
         if self.session.take_save(held) {
             match &self.game_scope {
                 Some(scope) => {
+                    let edited = self.session.settings();
+                    if let Some(system) = self.store.load().taking_menu_language(edited) {
+                        self.store.save(&system);
+                    }
                     if let Err(error) = self
                         .session
                         .settings()

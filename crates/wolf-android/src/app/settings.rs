@@ -162,9 +162,15 @@ impl MobileApp {
         // A game's settings write only what differs from the system's, to the game's own file;
         // the system's go to theirs.
         let result = match (self.session.context(), &self.game_scope) {
-            (SettingsContext::Game { .. }, Some(scope)) => edited
-                .save_override(store.settings(), &scope.file)
-                .map_err(|error| tr::messages_the_game_s_settings_could(&error)),
+            (SettingsContext::Game { .. }, Some(scope)) => store
+                .settings()
+                .taking_menu_language(&edited)
+                .map_or(Ok(()), |system| store.save_settings(system))
+                .and_then(|()| {
+                    edited
+                        .save_override(store.settings(), &scope.file)
+                        .map_err(|error| tr::messages_the_game_s_settings_could(&error))
+                }),
             _ => store.save_settings(edited),
         };
         if let Err(message) = result {

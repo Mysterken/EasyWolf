@@ -32,7 +32,10 @@ impl AndroidPlatform {
     /// says one.
     #[must_use]
     pub fn with_locale(mut self, language: Option<&str>) -> Self {
-        self.language = wolf_core::SystemLanguage::from_locale_name(language.unwrap_or_default());
+        let language = language.unwrap_or_default();
+        self.language = wolf_core::SystemLanguage::from_locale_name(language);
+        // The app's own menus follow the system too, unless the settings say otherwise.
+        wolf_text::set_system_language(language);
         self
     }
 }

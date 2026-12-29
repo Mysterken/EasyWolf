@@ -1182,6 +1182,15 @@ impl PlayerSettings {
         }
     }
 
+    /// The menus are in one language whichever game's settings were edited: these system
+    /// settings with the language of `edited`, `None` when it is theirs already.
+    pub fn taking_menu_language(&self, edited: &Self) -> Option<Self> {
+        (self.menu_language != edited.menu_language).then(|| Self {
+            menu_language: edited.menu_language,
+            ..self.clone()
+        })
+    }
+
     /// Writes what differs from the system settings `base` to the per-game file at `path`, in one
     /// step like [`Self::save`]. Nothing differing deletes the file, as the game then follows the
     /// system's settings.

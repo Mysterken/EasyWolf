@@ -296,6 +296,8 @@ pub fn run(
     registry: ContainerRegistry,
 ) -> Result<(), Box<dyn std::error::Error>> {
     logger::init_from_env();
+    // The language the menus follow while the settings leave it to the system.
+    wolf_text::set_system_language(&sys_locale::get_locale().unwrap_or_default());
     // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
     // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
     wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);

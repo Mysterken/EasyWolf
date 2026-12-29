@@ -995,6 +995,13 @@ impl DesktopApp {
             self.store.save(self.session.settings());
             return;
         };
+        if let Some(system) = self
+            .store
+            .load()
+            .taking_menu_language(self.session.settings())
+        {
+            self.store.save(&system);
+        }
         if let Err(error) = self
             .session
             .settings()

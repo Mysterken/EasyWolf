@@ -78,6 +78,8 @@ tempfile = "3"
 # be had the text is saved to a file instead, so no other platform needs it.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# The language of the system's interface, which the menus follow.
+sys-locale = "0.3"
 # The system's file dialogs for "Add Game" and "Change Icon": the portal on Linux, so no GTK is
 # linked. `pollster` waits for their answer on a thread of its own.
 pollster = "1"

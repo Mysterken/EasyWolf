@@ -138,6 +138,8 @@ use self::frame_loop::*;
 #[wasm_bindgen(start)]
 pub fn on_module_load() {
     install_panic_hook_once();
+    let language = web_sys::window().and_then(|window| window.navigator().language());
+    wolf_text::set_system_language(&language.unwrap_or_default());
 }
 
 /// Installs the panic hook ([`diagnostics::install_panic_hook`]) once: a second one would report
