@@ -35,12 +35,14 @@ pub(super) struct System {
 
 const CJK_JP: &[&str] = &["Noto Sans CJK JP"];
 
+// The full faces come before the interface ones ("Yu Gothic UI"), whose kana are narrower than
+// the menus' own.
 pub(super) const WINDOWS: System = System {
     folders: &["C:\\Windows\\Fonts"],
     candidates: &[
-        candidate("YuGothM.ttc", &["Yu Gothic UI", "Yu Gothic"]),
-        candidate("meiryo.ttc", &["Meiryo UI", "Meiryo"]),
-        candidate("msgothic.ttc", &["MS UI Gothic", "MS Gothic"]),
+        candidate("YuGothM.ttc", &["Yu Gothic Medium", "Yu Gothic"]),
+        candidate("meiryo.ttc", &["Meiryo"]),
+        candidate("msgothic.ttc", &["MS Gothic", "MS UI Gothic"]),
     ],
 };
 
@@ -82,9 +84,9 @@ pub(super) const LINUX: System = System {
         candidate("opentype/ipafont-gothic/ipagp.ttf", &[]),
         candidate("truetype/vlgothic/VL-PGothic-Regular.ttf", &[]),
         candidate("truetype/fonts-japanese-gothic.ttf", &[]),
-        candidate("YuGothM.ttc", &["Yu Gothic UI", "Yu Gothic"]),
-        candidate("meiryo.ttc", &["Meiryo UI", "Meiryo"]),
-        candidate("msgothic.ttc", &["MS UI Gothic", "MS Gothic"]),
+        candidate("YuGothM.ttc", &["Yu Gothic Medium", "Yu Gothic"]),
+        candidate("meiryo.ttc", &["Meiryo"]),
+        candidate("msgothic.ttc", &["MS Gothic", "MS UI Gothic"]),
     ],
 };
 

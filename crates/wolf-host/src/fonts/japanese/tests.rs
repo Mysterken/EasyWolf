@@ -88,18 +88,17 @@ fn the_japanese_face_of_a_cjk_collection_is_taken() {
 }
 
 #[test]
-fn windows_takes_the_interface_face_of_yu_gothic_then_meiryo() {
+fn windows_takes_the_full_width_faces_yu_gothic_first() {
     let folder = Folder::new("windows");
+    folder.put("msgothic.ttc", &collection(&["MS UI Gothic", "MS Gothic"]));
+    assert_eq!(folder.chosen(&WINDOWS).as_deref(), Some("MS Gothic"));
     folder.put("meiryo.ttc", &collection(&["Meiryo", "Meiryo UI"]));
-    assert_eq!(folder.chosen(&WINDOWS).as_deref(), Some("Meiryo UI"));
+    assert_eq!(folder.chosen(&WINDOWS).as_deref(), Some("Meiryo"));
     folder.put(
         "YuGothM.ttc",
-        &collection(&["Yu Gothic Medium", "Yu Gothic UI Regular"]),
+        &collection(&["Yu Gothic UI Regular", "Yu Gothic Medium"]),
     );
-    assert_eq!(
-        folder.chosen(&WINDOWS).as_deref(),
-        Some("Yu Gothic UI Regular")
-    );
+    assert_eq!(folder.chosen(&WINDOWS).as_deref(), Some("Yu Gothic Medium"));
 }
 
 #[test]
