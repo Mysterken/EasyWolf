@@ -7088,6 +7088,7 @@ dependencies = [
  "wolf-parsers",
  "wolf-plugin",
  "wolf-render",
+ "wolf-text",
 ]
 
 [[package]]
@@ -7138,6 +7139,7 @@ dependencies = [
  "wolf-parsers",
  "wolf-plugin",
  "wolf-render",
+ "wolf-text",
 ]
 
 [[package]]
@@ -7163,6 +7165,7 @@ dependencies = [
  "wolf-core",
  "wolf-parsers",
  "wolf-render",
+ "wolf-text",
  "wolf-video",
 ]
 
@@ -7312,6 +7315,7 @@ dependencies = [
  "wolf-parsers",
  "wolf-plugin",
  "wolf-render",
+ "wolf-text",
 ]
 
 [[package]]
