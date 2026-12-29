@@ -22,7 +22,7 @@
 
 * **Console Shelf Launcher:** Organizes imported games into cards with imported icons, play time tracking, background system-font pre-warming (`wolf_host::warm_system_fonts`), non-blocking background game startup (`StartJob`), and patch management. The shelf opens from the list kept from the last time and checks it in the background, so it appears as fast with many games as with few.
 
-* **Customizable Virtual Touch Controls & Live Layout Editor:** Supports a 4-way D-pad, 8-way octagonal pad, floating analog joystick, or drag-to-walk navigation with haptic vibration. Includes an in-game paused-frame **Touch Layout Editor** with separate Portrait/Landscape layouts, Hold/Toggle buttons, built-in and named user presets, and per-game `controls.toml` persistence.
+* **Customizable Virtual Touch Controls & Live Layout Editor:** Supports a round direction pad with 4 or 8 directions, a 4-way cross, floating analog joystick, or drag-to-walk navigation with haptic vibration. Includes an in-game paused-frame **Touch Layout Editor** with separate Portrait/Landscape layouts, Hold/Toggle buttons, built-in and named user presets, and per-game `controls.toml` persistence.
 
 * **Hardware Gamepad Support & Remapping:** Plug-and-play support for USB-C and Bluetooth controllers (Xbox, DualSense, Switch Pro, GameSir, and handheld built-ins with `ABS_HAT0X/Y` D-pad support) plus interactive per-game button remapping with Hold/Toggle latching.
 

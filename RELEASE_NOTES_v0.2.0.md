@@ -4,6 +4,23 @@ The game library now behaves like a computer program on Windows, Linux and
 macOS, and games made with WOLF RPG Editor 3.740 play with its changes on every
 system.
 
+## New touch controls
+
+- The direction pad is now one round disc that lights up in amber where you hold
+  it. It shows the diagonals only in games that use them. It replaces the pad of
+  nine boxes; if you picked the cross or a joystick in the settings, you keep it.
+- The four action buttons are round, equal and placed as on a controller: **Z**
+  below, **X** right, **C** left, Shift above. **X** and **C** have changed
+  places compared with 0.1.0. Buttons you moved in the layout editor stay where
+  you put them; **Reset** there gives the new places.
+- The quick bar now hangs from the middle of the top edge instead of the right
+  side, where it could cover **X** on a phone held sideways. Tap its handle or
+  pull it down to open it. It names each button, lights what is on, and no longer
+  covers the game controls.
+- With a mouse on Windows, Linux and macOS, move the pointer to the top of the
+  window to bring up the handle, and click it. The handle goes away again after
+  about two seconds, and playing with keys or a controller never shows it.
+
 ## Save anywhere
 
 - Keep the exact moment you are in, without a save point, and come back to it.
@@ -12,10 +29,10 @@ system.
 - **Message history** shows what was said and which choices you took.
 - Open them with **Page Down** and **Page Up**, the right stick and **Select**
   on a controller, the mouse's side buttons, the **Save** and **Messages**
-  buttons of the Quick Actions strip, or **Settings → System**.
+  buttons of the quick bar, or **Settings → System**.
 - Makers of packaged games can turn each off with `save_anywhere` and
   `message_history` under `[ui]`.
-- In the browser, the Quick Actions strip has clear letters instead of pixel ones, and
+- In the browser, the quick bar has clear letters instead of pixel ones, and
   an open menu follows the page when its size changes.
 
 ## Lighter
@@ -177,7 +194,7 @@ system.
 - Cards keep their size: a wider window shows more of them.
 - `Ctrl+F` (`Cmd+F` on macOS) searches. After picking a game with the arrow
   keys, `F2` edits its details and `Delete` removes it, after asking.
-- The export sheet calls the side button **Quick Actions**, as Settings does.
+- The export sheet calls the quick bar **Quick Actions**, as Settings does.
 
 ## Bug bundles
 

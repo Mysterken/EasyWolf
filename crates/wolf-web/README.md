@@ -20,7 +20,7 @@
 
 * **Auto-Boot Hook:** A repacked page can add `<meta name="easywolf-autoboot" content="game.zip">` to its `<head>` to stream that archive on any static host (itch.io, GitHub Pages, Netlify) with no `?stream=` query string. `?stream=` takes precedence; an absent or empty tag keeps the normal drag-and-drop player.
 
-* **Touch & Virtual Controls:** Built-in mobile browser support featuring responsive touch D-pad, dynamic joystick, and action buttons.
+* **Touch & Virtual Controls:** Built-in mobile browser support featuring a responsive round direction pad, dynamic joystick, controller-placed action buttons, and the quick bar at the top edge.
 
 * **Browser Save Persistence:** Game saves automatically persist to `localStorage` across play sessions.
 

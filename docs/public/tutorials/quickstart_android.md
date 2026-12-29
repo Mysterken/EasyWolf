@@ -84,9 +84,11 @@ Fine-tune touch gestures in **Settings → Touch**:
 
 - **Swipe Sensitivity** (`4 mm` to `16 mm`, default `8 mm`): Distance required for one menu step.
 
-- **Quick Actions** (on by default): A compact edge strip with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys detected from the game. It shows with or without the on-screen gamepad. To hide it, turn off **Settings → Touch → Quick Actions**, or do the same in one game's **Game Settings**.
+- **Quick Actions** (on by default): A small handle at the middle of the top edge. Tap it or pull it down to open it; tap the handle again or push up to close it. It holds **Settings**, **Save**, **Messages**, **Fast** (fast-forward), **Skip** (text skip), **SUB**, and up to four extra keys the game uses. It stays open after **Fast** or **Skip** and closes when you open Settings, Save or Messages. It shows with or without the on-screen gamepad. To hide it, turn off **Settings → Touch → Quick Actions**, or do the same in one game's **Game Settings**.
 
 ### On-Screen Gamepad and Live Touch Layout Editor
+
+The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, **C** to the left and Shift above. A held direction lights up in amber. In games that move in eight directions the pad also shows the diagonals.
 
 By default, EasyWolf shows a D-pad (bottom-left) and `Z` (Confirm), `X` (Cancel), `C` (Sub), and `Shift` (Dash) buttons (bottom-right), which auto-hide when a physical controller or keyboard is active.
 
@@ -125,7 +127,7 @@ A button you rebound keeps the job you gave it.
 
 ### Save Anywhere and Message History
 
-Tap **Save** or **Messages** on the Quick Actions strip, or open **Settings → System**. Back closes the panel.
+Tap **Save** or **Messages** on the quick bar, or open **Settings → System**. Back closes the panel.
 
 **Save anywhere** keeps the exact moment you are in, in the middle of a message, a fight or a cutscene, without a save point. **Message history** shows what was said and which choices you took. The game stands still while either is open.
 

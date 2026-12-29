@@ -131,6 +131,12 @@ When the library opens, EasyWolf asks GitHub for its latest release, at most onc
 
 Controllers (Xbox, PlayStation, Switch Pro, and Steam Deck built-in controls) work automatically. Controllers with vibration rumble briefly on menu and touch-assist cues while **Haptics** is enabled.
 
+### The Quick Bar
+
+With a mouse, move the pointer to the top of the game window and a small handle appears in the middle. Click it to open the quick bar: **Settings**, **Save**, **Messages**, **Fast** (fast-forward), **Skip** (text skip), **SUB**, and up to four extra keys the game uses. Click the handle again to close it. A closed handle goes away about two seconds after the pointer leaves the top or stops moving, and it never appears while you play with the keyboard or a controller. After a touch on a touchscreen, the handle stays on screen.
+
+To turn the quick bar off, switch off **Quick Actions** under **Settings → Touch**.
+
 ### In-Game Hotkeys
 
 | Key | Action |

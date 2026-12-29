@@ -50,7 +50,7 @@ For details on the developer HUD panels, see the [Diagnostics HUD & Telemetry Re
 
 ### Touch Controls on Mobile Browsers
 
-On phones and tablets, touch controls appear automatically and hide if you connect a keyboard or controller.
+On phones and tablets, touch controls appear automatically and hide if you connect a keyboard or controller. The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, **C** to the left and Shift above.
 
 - **Open Settings:** Swipe three fingers down on the screen (or the black bars around the game).
 
@@ -58,7 +58,7 @@ On phones and tablets, touch controls appear automatically and hide if you conne
 
 - **Touch tuning (`Settings → Touch`):** Configure **Tap-to-Walk Dash** (`Off`, `Double-Tap`, or `Auto Far`), **Menu Tap Probing** (tap items directly in custom menus), **Margin Tap to Advance** (tap black bars to advance dialog), and **Swipe Sensitivity** (`4 mm` to `16 mm`, default `8 mm`).
 
-- **Quick Actions strip** (on by default): An edge handle with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys the game uses. It shows with or without the on-screen gamepad; to hide it, turn off **Settings → Touch → Quick Actions**.
+- **Quick Actions** (on by default): A small handle at the middle of the top edge. Tap it or pull it down to open it; tap the handle again or push up to close it. It holds **Settings**, **Save**, **Messages**, **Fast** (fast-forward), **Skip** (text skip), **SUB**, and up to four extra keys the game uses. It stays open after **Fast** or **Skip** and closes when you open Settings, Save or Messages. It shows with or without the on-screen gamepad; to hide it, turn off **Settings → Touch → Quick Actions**.
 
 ### Save Anywhere and Message History
 

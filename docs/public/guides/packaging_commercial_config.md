@@ -47,7 +47,7 @@ Under `[ui]`, you can control which host overlays and rows players see:
 ```toml
 [ui]
 settings_menu = true           # false disables Settings everywhere (and Android Back opening it)
-quick_bar = true               # false hides the edge pill completely
+quick_bar = true               # false hides the quick bar completely
 save_anywhere = false          # true offers "Save anywhere"; on by default in the full preset only
 message_history = true         # false hides the message history; off by default in kiosk
 dev_hud = false                # false locks hud_mode = "off" and disables F3 / Diagnostic Panel
@@ -85,7 +85,7 @@ At runtime, settings resolve in four layers:
 
 | Category | Keys |
 | :--- | :--- |
-| **Controls** | `pad_layout` (`classic`, `off`), `dpad_style` (`automatic`, the default: the cross or the 8-way pad as the game moves its hero; `cross_4way`, `octagon_8way`, `joystick`, `dynamic_joystick`), `pad_opacity` (`0.10..=1.00`), `pad_scale` (`0.60..=1.50`), `left_handed`, `haptics`, `pad_confirm_cancel_swap`, `key_confirm`, `key_cancel`, `key_sub` |
+| **Controls** | `pad_layout` (`classic`, `off`), `dpad_style` (`automatic`, the default: the round pad, with diagonals when the game moves its hero in eight directions; `cross_4way`, `octagon_8way`, `joystick`, `dynamic_joystick`), `pad_opacity` (`0.10..=1.00`), `pad_scale` (`0.60..=1.50`), `left_handed`, `haptics`, `pad_confirm_cancel_swap`, `key_confirm`, `key_cancel`, `key_sub` |
 | **Touch** | `tap_assist`, `tap_to_walk`, `tap_to_interact`, `long_press_ms` (`200..=2000`), `two_finger_cancel`, `tap_dash_mode` (`off`, `double_tap`, `auto_far`), `quick_bar`, `probe_taps`, `swipe_step_mm` (`4.0..=16.0`), `margin_taps` |
 | **Display & HUD** | `scale_mode` (`aspect_fit`, `integer_scale`, `stretch`), `filter_mode` (`nearest`, `sharp_bilinear`, `linear`, `crt`, `lcd`), `frame_interpolation` (`true`/`false`), `subpixel_scrolling` (`true`/`false`), `camera_smoothing` (`off`, `subtle`, `smooth`), `hud_mode` (`off`, `minimal`, `standard`, `detailed`), `hud_corner` (`top_left`, `top_right`, `bottom_left`, `bottom_right`), `extend_map`, `ui_scale` (`small`, `medium`, `large`), `theme_mode` (`dark`, `light`, `system`), `portrait_position` (`top`, `center`), `vsync_mode` (`auto`, `mailbox`, `adaptive`, `off`) |
 | **Audio** | `master_volume` (`0..=100`), `bgm_volume` (`0..=100`), `se_volume` (`0..=100`), `ui_sounds`, `soundfont` (`builtin`, `file:<name>.sf2`) |
