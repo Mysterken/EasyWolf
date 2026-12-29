@@ -10,9 +10,10 @@ system.
   it. It shows the diagonals only in games that use them. It replaces the pad of
   nine boxes; if you picked the cross or a joystick in the settings, you keep it.
 - The four action buttons are round, equal and placed as on a controller: **Z**
-  below, **X** right, **C** left, Shift above. **X** and **C** have changed
-  places compared with 0.1.0. Buttons you moved in the layout editor stay where
-  you put them; **Reset** there gives the new places.
+  below, **X** right, **C** left, Shift above. Compared with 0.1.0, **X** has moved
+  from the left to the right, **C** from the top to the left and Shift from the
+  right to the top. Buttons you moved in the layout editor stay where you put
+  them; **Reset** there gives the new places.
 - The quick bar now hangs from the middle of the top edge instead of the right
   side, where it could cover **X** on a phone held sideways. Tap its handle or
   pull it down to open it. It names each button, lights what is on, and no longer
