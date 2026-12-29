@@ -129,7 +129,7 @@ mod entry {
     };
     use crate::jni_picker::JniPicker;
     use crate::jni_speech::JniSpeech;
-    use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, scan_dirs, start_session};
+    use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, holds_a_game, start_session};
     use crate::location::{AppFolders, LibraryLocation};
     use crate::midi::{AppAsset, SoundFontPlan};
     use crate::picker::Picker;
@@ -225,11 +225,9 @@ mod entry {
         let legacy = find_sideloaded_data(external.as_deref());
         let bundled = ApkFiles::open(app.asset_manager());
         // The legacy folder only boots directly when no game is installed.
-        let installed = if bundled.is_none() && legacy.is_some() {
-            scan_dirs(&location.game_dirs(), &[]).len()
-        } else {
-            0
-        };
+        // Asked without listing the library, which the start must not wait for.
+        let installed =
+            bundled.is_none() && legacy.is_some() && holds_a_game(&location.game_dirs());
         let platform = android_platform(
             &app,
             picker.as_deref(),
@@ -258,7 +256,7 @@ mod entry {
                     .map(wolf_host::PatchStore::new),
             }))
         };
-        let boot = decide_boot(bundled.is_some(), legacy.clone(), installed);
+        let boot = decide_boot(bundled.is_some(), legacy.clone(), usize::from(installed));
         let single = match boot {
             Boot::Bundled => {
                 log::info!("Game data: APK assets");

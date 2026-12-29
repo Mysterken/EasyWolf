@@ -172,6 +172,17 @@ fn a_missing_or_empty_library_lists_nothing() {
 }
 
 #[test]
+fn a_folder_holds_a_game_when_the_scan_would_list_one() {
+    let temp = TempDir::new();
+    let games = temp.0.join("Games");
+    assert!(!holds_a_game(std::slice::from_ref(&games)));
+    std::fs::create_dir_all(games.join("Not a game")).unwrap();
+    assert!(!holds_a_game(std::slice::from_ref(&games)));
+    let listed = library();
+    assert!(holds_a_game(&[games, listed.0.join("Games")]));
+}
+
+#[test]
 fn a_game_reached_twice_is_listed_once() {
     let temp = library();
     let games_dir = temp.0.join("Games");

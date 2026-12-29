@@ -471,6 +471,23 @@ pub fn scan_dirs_reading(
     games
 }
 
+/// Whether `dirs` hold at least one game [`scan_dirs`] would list; stops at the first.
+pub fn holds_a_game(dirs: &[PathBuf]) -> bool {
+    dirs.iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                GameDescriptor::from_dir(&path).is_some()
+            } else if is_zip_name(&path) {
+                GameDescriptor::from_zip(&path).is_some()
+            } else {
+                GameDescriptor::from_unextracted_archive(&path).is_some()
+            }
+        })
+}
+
 /// Takes out of `games` each `.zip` game whose folder is next to it: after "Keep Archive" the
 /// unpacked game and the archive it came from are one game, not two cards. The folder is the
 /// one named like the archive, or the one with its slug (which a name with no Latin letters
