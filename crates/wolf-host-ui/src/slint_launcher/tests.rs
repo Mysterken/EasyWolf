@@ -1767,6 +1767,62 @@ fn a_jump_to_the_end_of_a_long_list_draws_the_cards_there_at_once() {
 }
 
 #[test]
+fn the_card_that_lands_under_a_resting_mouse_lights_up_at_once() {
+    // The wheel jumps over several rows: the cards it lands on were not built before it.
+    let mut lit = 0;
+    for layout in [LayoutMode::Grid, LayoutMode::List] {
+        for turns in [-370.0, -1500.0, -20000.0] {
+            let mut shelf = launcher(200, SIZES[2]);
+            shelf.set_desktop("Ctrl+F");
+            shelf.set_layout_mode(layout);
+            let (width, height) = shelf.size();
+            let mut frame = vec![0u32; width as usize * height as usize];
+            shelf.render(&mut frame, width, height);
+            let (x, y) = shelf.spot(LauncherSpot::Card(0));
+            assert!(shelf.scroll(x, y, 0.0, turns));
+            settle(&mut shelf, &mut frame);
+            let resting = frame.clone();
+            #[allow(clippy::cast_precision_loss)]
+            shelf.dispatch_pointer(x as f32, y as f32, PointerPhase::Move);
+            settle(&mut shelf, &mut frame);
+            let differ = resting.iter().zip(&frame).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "{layout:?}, a turn of {turns}");
+            shelf.dispatch_pointer(1.0, 1.0, PointerPhase::Move);
+            settle(&mut shelf, &mut frame);
+            lit += usize::from(resting != frame);
+        }
+    }
+    assert!(lit >= 5, "the mouse rested on a card in {lit} of the turns");
+}
+
+fn settle(shelf: &mut SlintLauncher, frame: &mut [u32]) {
+    let (width, height) = shelf.size();
+    for _ in 0..40 {
+        shelf.advance(Duration::from_millis(50));
+        shelf.refresh();
+    }
+    shelf.render(frame, width, height);
+}
+
+#[test]
+fn a_click_after_the_wheel_without_moving_the_mouse_takes_the_card_under_it() {
+    let mut shelf = launcher(200, SIZES[2]);
+    shelf.set_desktop("Ctrl+F");
+    let (width, height) = shelf.size();
+    let mut frame = vec![0u32; width as usize * height as usize];
+    shelf.render(&mut frame, width, height);
+    let (x, y) = shelf.spot(LauncherSpot::Card(0));
+    assert!(shelf.scroll(x, y, 0.0, -1500.0));
+    settle(&mut shelf, &mut frame);
+    #[allow(clippy::cast_precision_loss)]
+    for phase in [PointerPhase::Press, PointerPhase::Release] {
+        shelf.dispatch_pointer(x as f32, y as f32, phase);
+    }
+    let taken = shelf.focused_index();
+    assert!(taken > 0, "card {taken}");
+}
+
+#[test]
 fn the_wheel_scrolls_the_shelf() {
     let mut launcher = launcher(24, SIZES[2]);
     let (width, height) = launcher.size();

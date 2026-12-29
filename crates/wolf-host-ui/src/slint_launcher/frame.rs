@@ -160,6 +160,10 @@ impl SlintLauncher {
             delta_x: delta_x / self.scale,
             delta_y: delta_y / self.scale,
         });
+        // A long turn lands on tiles that were not built: once more, so that the one now under
+        // the resting pointer lights up.
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
         true
     }
 
