@@ -18,5 +18,10 @@ slint-build = { version = "1.19", features = ["sdf-fonts"] }
 skrifa = "0.50"
 wolf-text = { path = "../wolf-text", features = ["table"] }
 
+[dev-dependencies]
+# Measures the menu font (`tests/japanese_fit.rs`).
+wolf-text = { path = "../wolf-text", features = ["table"] }
+skrifa = "0.50"
+
 [lints]
 workspace = true
