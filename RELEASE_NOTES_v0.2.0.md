@@ -49,6 +49,8 @@ system.
 - On Android the library appears at once, however many games it holds: it shows
   the list as you left it and checks it for added, removed or changed games
   meanwhile. Listing the games is also much quicker on every system.
+- On Android, long sound effects no longer pause the game while they load, and
+  take far less memory.
 
 ## Fixed
 
