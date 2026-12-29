@@ -9,6 +9,9 @@ const MAX_ART_WIDTH: u32 = 4096;
 /// The cell is 8 x `cells`; a row of 12 also holds a descender, and lines follow 10 apart.
 const ROW: u32 = 12;
 const PITCH: u32 = 10;
+/// Japanese letters drawn by a face fill the 12 rows it is rasterized at, so their lines follow
+/// further apart.
+const JAPANESE_PITCH: u32 = 13;
 
 /// Draws the images the component's labels ask for, in the face `font` holds.
 pub(super) fn connect(
@@ -34,6 +37,15 @@ pub(super) fn connect(
 /// the text was given.
 fn cells_of(height: u32) -> u32 {
     (height / ROW).max(1)
+}
+
+/// An empty image of the size [`text_art`] would give `text`. A label shows its text fitted to its
+/// room (the `art-for` it asks for) and reads only the size of this one, so a list of titles that
+/// are never on the screen is not drawn.
+pub(crate) fn blank_art(text: &str, font: Option<&wolf_render::FontFace>, cells: u32) -> Image {
+    let probe = OverlayCanvas::from_slice(0, 0, &mut []).with_font(font);
+    let width = probe.text_width(text, cells).clamp(1, MAX_ART_WIDTH);
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::new(width, ROW * cells))
 }
 
 /// `text` rasterized on one line in `color`, as a Slint image.
@@ -103,15 +115,14 @@ fn fitted_lines(
 /// The end of the longest start of `text` that fits `width` with `tail` after it: one character
 /// at least, so that a line always moves on.
 fn longest(text: &str, width: u32, tail: &str, measure: &impl Fn(&str) -> u32) -> usize {
-    let mut ends = text.char_indices().map(|(at, c)| at + c.len_utf8());
-    let mut end = ends.next().unwrap_or(0);
-    for next in ends {
-        if measure(&format!("{}{tail}", &text[..next])) > width {
-            break;
-        }
-        end = next;
-    }
-    end
+    let ends: Vec<usize> = text
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .collect();
+    // A longer start is never narrower, so the ones that fit come first. They are halved rather
+    // than walked, as this runs for every title of a library.
+    let fitting = ends.partition_point(|&end| measure(&format!("{}{tail}", &text[..end])) <= width);
+    ends.get(fitting.saturating_sub(1)).copied().unwrap_or(0)
 }
 
 /// `lines` one under the other, as one image as wide as the longest.
@@ -134,7 +145,10 @@ fn paint(
         .unwrap_or(0)
         .clamp(1, MAX_ART_WIDTH);
     let under = u32::try_from(lines.len().saturating_sub(1)).unwrap_or(0);
-    let height = (ROW + PITCH * under) * cells;
+    let japanese =
+        font.is_some_and(|face| lines.iter().any(|l| l.chars().any(|c| face.borrows(c))));
+    let pitch = if japanese { JAPANESE_PITCH } else { PITCH };
+    let height = (ROW + pitch * under) * cells;
     let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
     {
         let mut canvas = OverlayCanvas::from_slice(width, height, &mut pixels).with_font(font);
@@ -148,7 +162,7 @@ fn paint(
             };
             let left = i32::try_from(spare / 2).unwrap_or(0);
             canvas.draw_text(line, left, top, cells, color);
-            top += i32::try_from(PITCH * cells).unwrap_or(0);
+            top += i32::try_from(pitch * cells).unwrap_or(0);
         }
     }
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
@@ -165,8 +179,10 @@ fn paint(
 
 #[cfg(test)]
 mod tests {
-    use super::fitted_lines;
+    use super::{fitted_lines, paint};
     use pretty_assertions::assert_eq;
+    use wolf_render::test_font::{TestGlyph, synthetic_font_with};
+    use wolf_render::{Color, FontFace};
 
     /// Ten pixels a character.
     fn measure(line: &str) -> u32 {
@@ -182,5 +198,27 @@ mod tests {
         assert_eq!(cut("abcdefghij", 1), ["abcde\u{2026}"]);
         assert_eq!(cut("the lantern", 2), ["the", "lante\u{2026}"]);
         assert_eq!(fitted_lines("ab", 5, 1, "\u{2026}", measure), ["a\u{2026}"]);
+    }
+
+    #[test]
+    fn lines_of_a_japanese_face_follow_further_apart() {
+        let face = |c| {
+            let glyph = TestGlyph {
+                c,
+                advance: 600,
+                bottom: 0,
+            };
+            let bytes = synthetic_font_with("Test", &[glyph], 800);
+            FontFace::from_vec(bytes, 0).unwrap()
+        };
+        let font = face('a').with_japanese_fallback(move || Some(face('\u{3042}')));
+        let height = |line: &str| {
+            let lines = [line.to_owned(), line.to_owned()];
+            paint(&lines, Some(&font), 2, Color::WHITE, false)
+                .size()
+                .height
+        };
+        assert_eq!(height("aa"), (12 + 10) * 2);
+        assert_eq!(height("\u{3042}"), (12 + 13) * 2);
     }
 }

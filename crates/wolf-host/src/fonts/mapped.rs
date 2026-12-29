@@ -1,5 +1,5 @@
-//! Android's system fonts mapped into memory instead of read: a CJK collection is some 30 MiB,
-//! of which a game draws a small part.
+//! System fonts mapped into memory instead of read: a CJK collection is some 30 MiB, of which a
+//! game or a title draws a small part.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,12 +20,13 @@ fn on_read_only_partition(path: &Path) -> bool {
 }
 
 /// The bytes of the file at `path`, mapped read-only; `None` when it cannot be mapped. Only for
-/// a file that [`is_unchanging`].
+/// a file that [`is_unchanging`] or one of a system font folder (see `japanese`).
 #[allow(unsafe_code)]
 pub(super) fn map(path: &Path) -> Option<FontData> {
     let file = std::fs::File::open(path).ok()?;
-    // SAFETY: the callers map only files of a partition mounted read-only, so no process changes
-    // or truncates the file while it is mapped.
+    // SAFETY: the callers map only system fonts. Android mounts its partitions read-only,
+    // Windows refuses to truncate or overwrite a mapped file, and the package managers of Linux
+    // and macOS replace a font by renaming a new file over it, which leaves the mapped one.
     let mapping = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     Some(FontData::mapped(Arc::new(mapping)))
 }

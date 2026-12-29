@@ -121,6 +121,10 @@ system.
   is now drawn at its intended size.
 - A long title in Japanese is no longer cut off at the sides. It takes a second
   line where there is one and ends with "…".
+- Japanese in game titles, save names and the quick bar is drawn with the
+  system's Japanese font on Windows, Linux, macOS and Android. It was drawn in
+  a blocky 8×8 font. Where the system has no Japanese font, nothing changes, and
+  the browser player is as before.
 
 ## Bold headings
 

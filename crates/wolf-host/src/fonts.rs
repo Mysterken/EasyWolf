@@ -225,7 +225,7 @@ const UI_FONT_MAX_BYTES: u64 = 8 << 20;
 
 /// The first of `candidates` that is a font of at most [`UI_FONT_MAX_BYTES`] and parses.
 #[cfg(not(target_arch = "wasm32"))]
-fn load_ui_font(candidates: &[&Path]) -> Option<Arc<wolf_render::FontFace>> {
+fn load_ui_font(candidates: &[&Path]) -> Option<wolf_render::FontFace> {
     candidates.iter().find_map(|path| {
         let size = std::fs::metadata(path).ok()?.len();
         if size > UI_FONT_MAX_BYTES {
@@ -240,7 +240,7 @@ fn load_ui_font(candidates: &[&Path]) -> Option<Arc<wolf_render::FontFace>> {
             log::info!("{}: a wrapped font is not read", path.display());
             return None;
         }
-        wolf_render::FontFace::from_vec(bytes, 0).ok().map(Arc::new)
+        wolf_render::FontFace::from_vec(bytes, 0).ok()
     })
 }
 
@@ -296,6 +296,8 @@ const FAMILY_ALIASES: [(&str, &str); 8] = [
     ("ヒラギノ角ゴ", "hiragino sans"),
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
+mod japanese;
 #[cfg(not(target_arch = "wasm32"))]
 mod mapped;
 mod reader;
@@ -535,6 +537,9 @@ impl FontLibrary {
     /// Linux) and is small enough to build (`UI_FONT_MAX_BYTES`); `None` when the host has
     /// none, and the UI then draws with the built-in 8 x 8 font alone. Read once per process and
     /// shared afterwards.
+    ///
+    /// The Japanese letters the face lacks come from the system's Japanese font, which is opened
+    /// only when one of them is first drawn; without one they are the built-in font's.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn system_ui_font() -> Option<Arc<wolf_render::FontFace>> {
         static UI_FONT: OnceLock<Option<Arc<wolf_render::FontFace>>> = OnceLock::new();
@@ -542,6 +547,7 @@ impl FontLibrary {
             .get_or_init(|| {
                 let candidates: Vec<&Path> = UI_FONT_FILES.iter().map(Path::new).collect();
                 load_ui_font(&candidates)
+                    .map(|face| Arc::new(face.with_japanese_fallback(japanese::system_face)))
             })
             .clone()
     }

@@ -50,7 +50,6 @@ mod library;
 #[cfg(not(target_arch = "wasm32"))]
 mod progress;
 mod sheet;
-use self::library::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use copies::{restore_text, saves_shown, when_text};
@@ -614,6 +613,7 @@ pub(crate) fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
     cells.min(16)
 }
 
+use art::blank_art;
 pub(crate) use art::text_art;
 
 /// Whether [`text_art`] has a glyph for every letter of `text`: the face's, else the built-in
@@ -1079,8 +1079,7 @@ impl SlintLauncher {
             Some(shown) => {
                 if self.texts.import_title != shown.title {
                     self.texts.import_title.clone_from(&shown.title);
-                    self.ui
-                        .set_import_title(self.label(&shown.title, 15.0, self.text_color()));
+                    self.ui.set_import_title(self.label(&shown.title, 15.0));
                 }
                 self.ui.set_import_progress(shown.fraction.clamp(0.0, 1.0));
                 self.ui.set_import_indeterminate(shown.indeterminate);

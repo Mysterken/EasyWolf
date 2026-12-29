@@ -230,7 +230,7 @@ impl SlintLauncher {
         match message {
             Some(text) => {
                 self.texts.message = text.to_owned();
-                self.ui.set_message(self.label(text, 13.0, WHITE));
+                self.ui.set_message(self.label(text, 13.0));
                 self.ui.set_has_message(true);
             }
             None => {
@@ -372,8 +372,7 @@ impl SlintLauncher {
         self.ui.set_confirm_saves_detail(detail.into());
         self.ui.set_confirm_saves_keep(buttons.0.into());
         self.ui.set_confirm_saves_accept(buttons.1.into());
-        self.ui
-            .set_confirm_saves_title(self.label(&title, 17.0, self.text_color()));
+        self.ui.set_confirm_saves_title(self.label(&title, 17.0));
         self.texts.confirm_saves_title = title;
         self.ui.set_confirm_saves_open(true);
     }
@@ -400,8 +399,7 @@ impl SlintLauncher {
     /// [`LauncherUiEvent::DuplicateReplace`].
     pub fn ask_duplicate(&mut self, message: &str, exact: bool, can_replace: bool) {
         self.texts.duplicate_message = message.to_owned();
-        self.ui
-            .set_duplicate_message(self.label(message, 13.0, self.text_color()));
+        self.ui.set_duplicate_message(self.label(message, 13.0));
         self.ui.set_duplicate_exact(exact);
         self.ui.set_duplicate_can_replace(can_replace);
         self.ui.set_duplicate_open(true);
@@ -410,8 +408,7 @@ impl SlintLauncher {
 
     pub(super) fn ask_delete_archive_sheet(&mut self, title: &str, archive: &str) {
         let quoted = format!("'{title}'");
-        self.ui
-            .set_post_extract_title(self.label(&quoted, 14.0, self.text_color()));
+        self.ui.set_post_extract_title(self.label(&quoted, 14.0));
         self.texts.post_extract_game = title.to_owned();
         self.ui
             .set_post_extract_archive_path(SharedString::from(archive));

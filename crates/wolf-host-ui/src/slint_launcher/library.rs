@@ -25,7 +25,7 @@ impl SlintLauncher {
     }
 
     /// `text` as the component shows it: itself when Slint's glyphs draw it, else an image of it.
-    pub(super) fn label(&self, text: &str, logical_size: f32, color: Color) -> Label {
+    pub(super) fn label(&self, text: &str, logical_size: f32) -> Label {
         if is_embedded_text(text) || !art_draws(text, self.font.as_deref()) {
             return Label {
                 text: SharedString::from(text),
@@ -36,7 +36,7 @@ impl SlintLauncher {
         let cells = cell_scale_for(logical_size, self.scale, self.font.is_some());
         Label {
             text: SharedString::from(text),
-            art: text_art(text, self.font.as_deref(), cells, color),
+            art: blank_art(text, self.font.as_deref(), cells),
             has_art: true,
         }
     }
@@ -63,7 +63,7 @@ impl SlintLauncher {
             played: SharedString::from(played),
             details: SharedString::from(details),
             id: index(at),
-            title: self.label(&game.title, title_size, self.text_color()),
+            title: self.label(&game.title, title_size),
             source_label: SharedString::from(game.source_label),
             path: SharedString::from(game.path.as_str()),
             engine_label: SharedString::from(if game.engine.is_empty() {
@@ -193,7 +193,7 @@ impl SlintLauncher {
             .enumerate()
             .map(|(at, patch)| PatchItem {
                 id: index(at),
-                name: self.label(&patch.name, 14.0, self.text_color()),
+                name: self.label(&patch.name, 14.0),
                 enabled: patch.enabled,
                 order: index(at),
             })
@@ -207,42 +207,30 @@ impl SlintLauncher {
         self.rebuild_games();
         self.rebuild_patches();
         let import = self.texts.import_title.clone();
-        self.ui
-            .set_import_title(self.label(&import, 15.0, self.text_color()));
+        self.ui.set_import_title(self.label(&import, 15.0));
         let message = self.texts.message.clone();
-        self.ui.set_message(self.label(&message, 13.0, WHITE));
+        self.ui.set_message(self.label(&message, 13.0));
         let ask = self.texts.confirm_saves_title.clone();
-        self.ui
-            .set_confirm_saves_title(self.label(&ask, 17.0, self.text_color()));
+        self.ui.set_confirm_saves_title(self.label(&ask, 17.0));
         let duplicate = self.texts.duplicate_message.clone();
-        self.ui
-            .set_duplicate_message(self.label(&duplicate, 13.0, self.text_color()));
+        self.ui.set_duplicate_message(self.label(&duplicate, 13.0));
         // The cards a sheet was opened for keep the title they had; they are shown again.
         let mut action = self.ui.get_action_item();
         if let Some(game) = place(action.id).and_then(|at| self.games.get(at)) {
-            action.title = self.label(&game.title, 19.0, self.text_color());
+            action.title = self.label(&game.title, 19.0);
             self.ui.set_action_item(action);
         }
         let mut confirm = self.ui.get_confirm_item();
         if let Some(game) = place(confirm.id).and_then(|at| self.games.get(at)) {
-            confirm.title = self.label(&game.title, 19.0, self.text_color());
+            confirm.title = self.label(&game.title, 19.0);
             self.ui.set_confirm_item(confirm);
         }
     }
 
     // ----- theme -----
 
-    /// The color of the main text in the theme shown.
-    pub(super) fn text_color(&self) -> Color {
-        if self.theme.is_light(self.system_light) {
-            LIGHT_TEXT_COLOR
-        } else {
-            TEXT_COLOR
-        }
-    }
-
     /// Takes `mode` as the player's theme and, if the palette it gives differs from the one shown,
-    /// applies it and rasterizes the text again in its color.
+    /// applies it.
     pub fn set_theme(&mut self, mode: ThemeMode) {
         self.theme = mode;
         self.apply_theme();
@@ -260,7 +248,6 @@ impl SlintLauncher {
         let pal = self.ui.global::<Pal>();
         if pal.get_light() != light {
             pal.set_light(light);
-            self.rebuild_texts();
             self.fresh = true;
         }
     }
@@ -294,15 +281,6 @@ impl SlintLauncher {
         self.fresh = true;
     }
 }
-
-/// The color of the main text, baked into the images of text rasterized here, in the dark theme
-/// and in the light one.
-pub(super) const TEXT_COLOR: Color = Color::rgba(0xf8, 0xfa, 0xfc, 255);
-
-pub(super) const LIGHT_TEXT_COLOR: Color = Color::rgba(0x11, 0x13, 0x18, 255);
-
-/// White, for the text on the message strip.
-pub(super) const WHITE: Color = Color::rgba(255, 255, 255, 255);
 
 /// `path` with its folders left out from the front until it is short enough for one line: the end
 /// is what tells one game from another.

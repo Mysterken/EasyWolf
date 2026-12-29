@@ -726,10 +726,10 @@ fn a_small_library_has_no_search() {
 #[test]
 fn japanese_titles_are_rasterized_and_ascii_ones_are_left_to_slint() {
     let launcher = launcher(1, SIZES[0]);
-    let ascii = launcher.label("Wolf Game 2", 15.0, TEXT_COLOR);
+    let ascii = launcher.label("Wolf Game 2", 15.0);
     assert!(!ascii.has_art);
     assert_eq!(ascii.text, "Wolf Game 2");
-    let japanese = launcher.label("狼の冒険", 15.0, TEXT_COLOR);
+    let japanese = launcher.label("狼の冒険", 15.0);
     assert!(japanese.has_art, "Slint's glyphs do not cover it");
     assert!(japanese.art.size().width > 0 && japanese.art.size().height > 0);
 }
@@ -1772,7 +1772,6 @@ fn the_theme_switches_the_palette_and_the_baked_text() {
     launcher.render(&mut dark, width, height);
     launcher.set_theme(ThemeMode::Light);
     assert!(launcher.ui.global::<Pal>().get_light());
-    assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
     let mut light = vec![0u32; width as usize * height as usize];
     assert!(launcher.render(&mut light, width, height));
     assert!(light != dark);
@@ -1780,9 +1779,8 @@ fn the_theme_switches_the_palette_and_the_baked_text() {
     assert!(!launcher.ui.global::<Pal>().get_light(), "unknown is dark");
     launcher.set_system_light(Some(true));
     assert!(launcher.ui.global::<Pal>().get_light());
-    assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
     launcher.set_theme(ThemeMode::Dark);
-    assert_eq!(launcher.text_color(), TEXT_COLOR);
+    assert!(!launcher.ui.global::<Pal>().get_light());
 }
 
 #[test]
@@ -1959,7 +1957,7 @@ fn a_japanese_folder_path_is_drawn_with_no_blank_letter() {
 #[test]
 fn a_title_the_image_fonts_lack_letters_for_is_left_to_the_system_fonts() {
     let launcher = SlintLauncher::new();
-    let label = |text: &str| launcher.label(text, 14.0, WHITE);
+    let label = |text: &str| launcher.label(text, 14.0);
     // The built-in font has Japanese, so it is drawn as an image; it has no Hangul.
     assert!(label("星降る庭").has_art);
     assert!(!label("별의 정원").has_art);

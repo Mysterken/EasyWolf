@@ -24,8 +24,9 @@
 //! unhinted outlines against Game.exe's captures, so hinting the outlines needs that table fitted
 //! again.
 
+use std::collections::HashMap;
 use std::num::NonZeroU16;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::font_data::FontData;
 use skrifa::instance::{LocationRef, Size};
@@ -109,6 +110,52 @@ pub struct FontFace {
     glyphs: Vec<(char, NonZeroU16)>,
     /// The hinting state of the last sizes drawn hinted, by pixels per em.
     hinters: Mutex<Vec<(u32, HintingInstance)>>,
+    /// Where the Japanese letters the face lacks come from.
+    japanese: Option<Arc<Japanese>>,
+}
+
+/// The face behind another for Japanese letters, loaded by the first letter that needs it.
+struct Japanese {
+    load: Box<dyn Fn() -> Option<FontFace> + Send + Sync>,
+    face: OnceLock<Option<FontFace>>,
+    /// The unhinted glyphs drawn, by letter and pixels per em (its bits): a library of
+    /// Japanese titles repeats its letters many times over.
+    drawn: Mutex<HashMap<(char, u32), GlyphBitmap>>,
+    /// The advances asked for, in font units.
+    advances: Mutex<HashMap<char, f32>>,
+}
+
+/// More distinct glyphs than the titles on a screen hold; the cache starts over when it is full.
+const DRAWN_GLYPHS: usize = 2048;
+
+impl Japanese {
+    /// `c` of `face` at `px` pixels per em, drawn once and copied afterwards.
+    fn glyph(&self, face: &FontFace, c: char, px: f32) -> GlyphBitmap {
+        let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(glyph) = drawn.get(&(c, px.to_bits())) {
+            return glyph.clone();
+        }
+        let glyph = face.rasterize(c, px);
+        if drawn.len() >= DRAWN_GLYPHS {
+            drawn.clear();
+        }
+        drawn.insert((c, px.to_bits()), glyph.clone());
+        glyph
+    }
+}
+
+/// Whether Japanese text writes `c`: kana, ideographs, their punctuation and full-width forms,
+/// and the stars, shapes and notes a Japanese font draws.
+const fn is_japanese(c: char) -> bool {
+    matches!(c,
+        '\u{25a0}'..='\u{266f}'
+        | '\u{3000}'..='\u{30ff}'
+        | '\u{31f0}'..='\u{33ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ffef}'
+        | '\u{20000}'..='\u{2ffff}')
 }
 
 impl std::fmt::Debug for FontFace {
@@ -185,8 +232,39 @@ impl FontFace {
             has_vdmx: font.table_data(Tag::new(b"VDMX")).is_some(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
+            japanese: None,
             bytes,
         })
+    }
+
+    /// This face with the Japanese letters it lacks drawn by the face `load` gives, asked for
+    /// once, when the first such letter is measured or drawn. The lines keep this face's
+    /// metrics. `load` giving none leaves the face as it is.
+    #[must_use]
+    pub fn with_japanese_fallback(
+        mut self,
+        load: impl Fn() -> Option<Self> + Send + Sync + 'static,
+    ) -> Self {
+        self.japanese = Some(Arc::new(Japanese {
+            load: Box::new(load),
+            face: OnceLock::new(),
+            drawn: Mutex::new(HashMap::new()),
+            advances: Mutex::new(HashMap::new()),
+        }));
+        self
+    }
+
+    /// The Japanese face, when it is what draws `c`.
+    fn japanese_for(&self, c: char) -> Option<&Self> {
+        let japanese = self.japanese.as_ref()?;
+        if !is_japanese(c) || self.glyph_index(c) != 0 {
+            return None;
+        }
+        japanese
+            .face
+            .get_or_init(|| (japanese.load)())
+            .as_ref()
+            .filter(|face| face.glyph_index(c) != 0)
     }
 
     /// The file the face is parsed from.
@@ -212,6 +290,7 @@ impl FontFace {
             name: self.name.clone(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
+            japanese: self.japanese.clone(),
             ..*self
         }
     }
@@ -392,9 +471,15 @@ impl FontFace {
             .map_or(0, |at| self.glyphs[at].1.get())
     }
 
-    /// Whether the face has a glyph of its own for `c`.
+    /// Whether `c` is drawn by the Japanese fallback face, whose letters are as tall as the pixel
+    /// size asked, where a Latin capital is about seven tenths of it.
+    pub fn borrows(&self, c: char) -> bool {
+        self.japanese_for(c).is_some()
+    }
+
+    /// Whether the face has a glyph for `c`: its own, or its Japanese fallback's.
     pub fn has_glyph(&self, c: char) -> bool {
-        self.glyph_index(c) != 0
+        self.glyph_index(c) != 0 || self.japanese_for(c).is_some()
     }
 
     /// How far `c` moves the pen at `px` pixels per em, unhinted: the glyph's `hmtx` advance
@@ -402,14 +487,25 @@ impl FontFace {
     /// product, up to 1/80 pixel away at the 128 pixels per em text is measured at). The advance
     /// of glyph 0 for a character the face lacks.
     pub fn advance_width(&self, c: char, px: f32) -> f32 {
+        if let (Some(face), Some(japanese)) = (self.japanese_for(c), &self.japanese) {
+            let mut advances = japanese
+                .advances
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let units = *advances.entry(c).or_insert_with(|| face.advance_units(c));
+            return units * (px / face.units_per_em);
+        }
+        self.advance_units(c) * (px / self.units_per_em)
+    }
+
+    /// The `hmtx` advance of the face's own glyph for `c`, in font units.
+    fn advance_units(&self, c: char) -> f32 {
         let Some(font) = self.font() else {
             return 0.0;
         };
-        let units = font
-            .glyph_metrics(Size::unscaled(), LocationRef::default())
+        font.glyph_metrics(Size::unscaled(), LocationRef::default())
             .advance_width(GlyphId::new(u32::from(self.glyph_index(c))))
-            .unwrap_or(0.0);
-        units * (px / self.units_per_em)
+            .unwrap_or(0.0)
     }
 
     /// The bytes the face holds: the file and the character map (the hinting state of the sizes
@@ -446,6 +542,14 @@ impl FontFace {
         drop: f32,
         supersample: i32,
     ) -> GlyphBitmap {
+        if let Some(face) = self.japanese_for(c) {
+            return match (hinting, &self.japanese) {
+                (Hinting::None, Some(japanese)) if drop == 0.0 && supersample == 1 => {
+                    japanese.glyph(face, c, px)
+                }
+                _ => face.rasterize_placed(c, px, hinting, drop, supersample),
+            };
+        }
         let advance_width = self.advance_width(c, px);
         let mut bitmap = GlyphBitmap {
             advance_width,
