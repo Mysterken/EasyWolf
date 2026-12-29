@@ -641,6 +641,20 @@
       height: var(--btn);
     }
 
+    /* The Shift arrow, the same path as the native apps draw. */
+    .buttons button svg {
+      display: block;
+      width: 35.5%;
+      height: 35.5%;
+      margin: auto;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 0.169;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      pointer-events: none;
+    }
+
     .buttons button[data-button="confirm"] { left: var(--arm); bottom: 0; }
     .buttons button[data-button="cancel"] { right: 0; bottom: var(--arm); }
     .buttons button[data-button="sub"] { left: 0; bottom: var(--arm); }
@@ -997,7 +1011,9 @@
     <div class="pad-cluster buttons">
       <button type="button" tabindex="-1" data-button="sub">C</button>
       <button type="button" tabindex="-1" data-button="cancel">X</button>
-      <button type="button" tabindex="-1" data-button="dash">⇧</button>
+      <button type="button" tabindex="-1" data-button="dash" aria-label="Shift">
+        <svg viewBox="-1 -1 2 2" aria-hidden="true"><path d="M0-.95.85-.05H.42V.9H-.42V-.05H-.85Z"/></svg>
+      </button>
       <button type="button" tabindex="-1" data-button="confirm">Z</button>
     </div>
   </div>
