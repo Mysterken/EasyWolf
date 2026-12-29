@@ -25,7 +25,7 @@ exclude = ["fuzz", "crates/wolf-plugin"]
 # The version of the app, written here and nowhere else: every crate of the workspace reads it,
 # and a release tag must name it (tools/check_release.py). Android's versionName and versionCode
 # come from it too (cargo-apk).
-version = "0.1.0"
+version = "0.2.0"
 rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 
