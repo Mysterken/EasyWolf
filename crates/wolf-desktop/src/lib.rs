@@ -296,11 +296,7 @@ pub fn run(
     registry: ContainerRegistry,
 ) -> Result<(), Box<dyn std::error::Error>> {
     logger::init_from_env();
-    // The language the menus follow while the settings leave it to the system.
-    wolf_text::set_system_language(&sys_locale::get_locale().unwrap_or_default());
-    // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
-    // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
-    wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
+    prepare_interface();
     let args: Vec<OsString> = args.into_iter().collect();
     let for_games = options::game_arguments(&args);
     let command = options::parse_command_line(args, &|name| std::env::var(name).ok())?;
@@ -402,6 +398,15 @@ pub fn run(
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
     app.apply_debug_launch(&command.debug)?;
     run_window(app)
+}
+
+/// What holds for every window of this program, before one opens.
+fn prepare_interface() {
+    // The language the menus follow while the settings leave it to the system.
+    wolf_text::set_system_language(&sys_locale::get_locale().unwrap_or_default());
+    // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
+    // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
+    wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
 }
 
 /// Runs the game's window until it closes. A game the engine stopped on its own closes with the

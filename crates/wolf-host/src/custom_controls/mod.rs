@@ -34,6 +34,7 @@ pub use presets::{
 };
 
 use wolf_core::{QuickKey, dik_name};
+use wolf_text::tr;
 
 use crate::pack_config::{KeyTarget, parse_dik_name};
 
@@ -145,21 +146,21 @@ impl ControlTarget {
     /// The name the remapping list shows: `Confirm`, `Dash (Shift)`, `Pad Button 5`, `Key Q`.
     pub fn display_name(&self) -> String {
         match *self {
-            Self::Confirm => "Confirm".to_owned(),
-            Self::Cancel => "Cancel".to_owned(),
-            Self::Sub => "Sub".to_owned(),
-            Self::Dash => "Dash (Shift)".to_owned(),
-            Self::Up => "Up".to_owned(),
-            Self::Down => "Down".to_owned(),
-            Self::Left => "Left".to_owned(),
-            Self::Right => "Right".to_owned(),
-            Self::Pad(n) => format!("Pad Button {n}"),
+            Self::Confirm => tr::editor_target_confirm().to_owned(),
+            Self::Cancel => tr::editor_target_cancel().to_owned(),
+            Self::Sub => tr::editor_target_sub().to_owned(),
+            Self::Dash => tr::editor_target_dash().to_owned(),
+            Self::Up => tr::editor_target_up().to_owned(),
+            Self::Down => tr::editor_target_down().to_owned(),
+            Self::Left => tr::editor_target_left().to_owned(),
+            Self::Right => tr::editor_target_right().to_owned(),
+            Self::Pad(n) => tr::editor_target_pad(n),
             Self::Dik(dik) => match dik_name(dik) {
-                "" => format!("Key 0x{dik:02X}"),
-                name => format!("Key {name}"),
+                "" => tr::editor_target_key(format!("0x{dik:02X}")),
+                name => tr::editor_target_key(name),
             },
-            Self::FastForward => "Fast-Forward".to_owned(),
-            Self::Settings => "Settings".to_owned(),
+            Self::FastForward => tr::editor_target_fast_forward().to_owned(),
+            Self::Settings => tr::editor_target_settings().to_owned(),
         }
     }
 

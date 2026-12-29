@@ -44,15 +44,15 @@ impl TargetCategory {
     ];
 
     /// The text of the group's tab: `Game`, `Core`, `Common`, `A–Z`, `0–9`, `F1–F12`, `Pad`.
-    pub const fn short_label(self) -> &'static str {
+    pub fn short_label(self) -> &'static str {
         match self {
-            Self::Game => "Game",
-            Self::Core => "Core",
-            Self::Common => "Common",
+            Self::Game => tr::editor_tab_game(),
+            Self::Core => tr::editor_tab_core(),
+            Self::Common => tr::editor_tab_common(),
             Self::Letters => "A–Z",
             Self::Numbers => "0–9",
             Self::Function => "F1–F12",
-            Self::Pad => "Pad",
+            Self::Pad => tr::editor_tab_pad(),
         }
     }
 
