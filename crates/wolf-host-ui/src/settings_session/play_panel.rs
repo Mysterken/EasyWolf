@@ -14,7 +14,7 @@ use wolf_host::settings::SettingsNav;
 
 use super::SettingsSession;
 use crate::slint_overlay::PointerPhase;
-use crate::slint_panel::{MomentLine, PanelContent, PanelEvent, SlintPanel};
+use crate::slint_panel::{HistoryLine, MomentLine, PanelContent, PanelEvent, SlintPanel};
 
 /// Which panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,14 +273,19 @@ fn rows(
         .unzip()
 }
 
-/// An entry of the history as its row shows it: speaker, text, whether it is a note.
-fn history_row(entry: &HistoryEntry) -> (String, String, bool) {
+/// An entry of the history as its row shows it.
+fn history_row(entry: &HistoryEntry) -> HistoryLine {
     let speaker = match entry {
         HistoryEntry::Message { speaker, .. } => speaker.clone().unwrap_or_default(),
         _ => String::new(),
     };
     let note = matches!(entry, HistoryEntry::WentBack | HistoryEntry::Title);
-    (speaker, entry.line(), note)
+    HistoryLine {
+        speaker,
+        text: entry.line(),
+        note,
+        choice: matches!(entry, HistoryEntry::Choice(_)),
+    }
 }
 
 impl SettingsSession {
@@ -436,6 +441,7 @@ impl SettingsSession {
         let Some(open) = self.panels.open else {
             return;
         };
+        let touch = self.is_touch_editor_available();
         let view = self.panels.view.get_or_insert_with(SlintPanel::new);
         if std::mem::take(&mut self.panels.stale) {
             match (open, &self.panels.store) {
@@ -468,6 +474,7 @@ impl SettingsSession {
             question: question.to_owned(),
             yes: yes.to_owned(),
             focused: self.panels.focused,
+            touch,
         });
     }
 

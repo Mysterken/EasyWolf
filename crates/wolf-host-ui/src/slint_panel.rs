@@ -56,6 +56,19 @@ pub(crate) struct PanelContent {
     pub(crate) question: String,
     pub(crate) yes: String,
     pub(crate) focused: Option<usize>,
+    /// Played with fingers.
+    pub(crate) touch: bool,
+}
+
+/// One entry of the history as its row shows it.
+#[derive(Debug, Default)]
+pub(crate) struct HistoryLine {
+    pub(crate) speaker: String,
+    pub(crate) text: String,
+    /// Something that happened to the game, not something said.
+    pub(crate) note: bool,
+    /// The option the player picked.
+    pub(crate) choice: bool,
 }
 
 pub(crate) struct SlintPanel {
@@ -130,6 +143,7 @@ impl SlintPanel {
     pub(crate) fn set_content(&mut self, content: &PanelContent) {
         let ui = &self.ui;
         ui.set_panel(i32::from(content.messages));
+        ui.set_touch(content.touch);
         ui.set_blocker(content.blocker.as_str().into());
         ui.set_notice(content.notice.as_str().into());
         ui.set_question(content.question.as_str().into());
@@ -183,13 +197,14 @@ impl SlintPanel {
         self.moments.set_vec(rows);
     }
 
-    /// Puts `entries` (speaker, text, whether it is a note) in the history, newest shown.
-    pub(crate) fn set_history(&mut self, entries: impl Iterator<Item = (String, String, bool)>) {
+    /// Puts `entries` in the history, newest shown.
+    pub(crate) fn set_history(&mut self, entries: impl Iterator<Item = HistoryLine>) {
         let rows: Vec<HistoryRow> = entries
-            .map(|(speaker, text, note)| HistoryRow {
-                speaker: speaker.into(),
-                text: text.into(),
-                note,
+            .map(|line| HistoryRow {
+                speaker: line.speaker.into(),
+                text: line.text.into(),
+                note: line.note,
+                choice: line.choice,
             })
             .collect();
         if rows.len() != self.history.row_count() {

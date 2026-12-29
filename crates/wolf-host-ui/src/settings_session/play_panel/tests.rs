@@ -115,6 +115,75 @@ fn play_time_and_day_are_told_in_words() {
 }
 
 /// Writes the layer over a flat scene to `path`.
+/// Screens of a sample game, 640 x 480 RGB, from the folder `EASYWOLF_PANEL_SCENES` names
+/// (`scene0.png` to `scene3.png`); flat bands without one.
+fn scene(number: usize) -> Vec<u8> {
+    let Ok(folder) = std::env::var("EASYWOLF_PANEL_SCENES") else {
+        return (0..SCENE.0 * SCENE.1)
+            .flat_map(|at| {
+                if at / SCENE.0 < SCENE.1 / 2 {
+                    [110, 150, 190]
+                } else {
+                    [96, 128, 72]
+                }
+            })
+            .collect();
+    };
+    let file = std::fs::File::open(format!("{folder}/scene{number}.png")).unwrap();
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), SCENE);
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    rgb
+}
+
+const SCENE: (u32, u32) = (640, 480);
+
+/// The pixel of the game's screen behind window pixel `(x, y)`: the screen fitted into the
+/// window, at the top of an upright one.
+fn behind(scene: &[u8], size: (u32, u32), x: u32, y: u32) -> [u8; 3] {
+    let scale =
+        (f64::from(size.0) / f64::from(SCENE.0)).min(f64::from(size.1) / f64::from(SCENE.1));
+    let left = (f64::from(size.0) - f64::from(SCENE.0) * scale) / 2.0;
+    let top = if size.1 > size.0 {
+        0.0
+    } else {
+        (f64::from(size.1) - f64::from(SCENE.1) * scale) / 2.0
+    };
+    let (u, v) = ((f64::from(x) - left) / scale, (f64::from(y) - top) / scale);
+    if u < 0.0 || v < 0.0 || u >= f64::from(SCENE.0) || v >= f64::from(SCENE.1) {
+        return [0, 0, 0];
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let at = (v as usize * SCENE.0 as usize + u as usize) * 3;
+    [scene[at], scene[at + 1], scene[at + 2]]
+}
+
+/// A moment's picture of scene `number`.
+fn thumbnail(number: usize) -> Vec<u8> {
+    let full = scene(number);
+    let pixels: Vec<u8> = (0..192 * 144)
+        .flat_map(|at| {
+            let (x, y) = ((at % 192) * 640 / 192, (at / 192) * 480 / 144);
+            let from = (y * 640 + x) as usize * 3;
+            [full[from], full[from + 1], full[from + 2]]
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 192, 144);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+    bytes
+}
+
 fn picture(session: &mut SettingsSession, host: &mut EngineHost, size: (u32, u32), path: &str) {
     session.sync_host(host, false);
     session.compose(size.0, size.1, &HudStats::default());
@@ -122,17 +191,13 @@ fn picture(session: &mut SettingsSession, host: &mut EngineHost, size: (u32, u32
     // The list lays out on one frame and scrolls to its newest entry on the next.
     session.compose(size.0, size.1, &HudStats::default());
     let layer = session.compose(size.0, size.1, &HudStats::default());
+    let game = scene(0);
     let mut rgb = Vec::new();
     for (at, pixel) in layer.pixels().iter().enumerate() {
-        // The sample scene behind: two bands, so that the scrim shows.
-        let y = u32::try_from(at).unwrap_or(0) / size.0;
-        let behind: [u8; 3] = if y < size.1 / 2 {
-            [110, 150, 190]
-        } else {
-            [96, 128, 72]
-        };
+        let at = u32::try_from(at).unwrap_or(0);
+        let under = behind(&game, size, at % size.0, at / size.0);
         let alpha = u16::from(pixel.a);
-        for (channel, back) in [pixel.r, pixel.g, pixel.b].into_iter().zip(behind) {
+        for (channel, back) in [pixel.r, pixel.g, pixel.b].into_iter().zip(under) {
             let over = u16::from(channel) + u16::from(back) * (255 - alpha) / 255;
             rgb.push(u8::try_from(over).unwrap_or(u8::MAX));
         }
@@ -162,6 +227,8 @@ fn pictures_of_every_panel_state() {
     for (shape, size) in shapes {
         let path = |state: &str| format!("{folder}/{state}-{shape}.png");
         let (mut session, mut host, files) = setup();
+        session.set_font(wolf_host::FontLibrary::system_ui_font());
+        session.set_touch_editor_available(shape != "pc");
         session.open_panel(PlayPanelKind::Messages);
         picture(&mut session, &mut host, size, &path("history-empty"));
         session.close_panel();
@@ -182,6 +249,8 @@ fn pictures_of_every_panel_state() {
         session.panels.events.push(PanelEvent::Save);
         session.sync_host(&mut host, false);
         session.panels.finish_saving(true);
+        retake(&files, 0);
+        session.panels.stale = true;
         picture(&mut session, &mut host, size, &path("save-saved"));
         session.panels.events.push(PanelEvent::Remove(0));
         picture(&mut session, &mut host, size, &path("save-remove-question"));
@@ -240,28 +309,7 @@ fn sample_moments(host: &mut EngineHost, files: &Files) {
     let now = 1_700_000_000_000;
     let good = host.capture_moment(now).unwrap().encode();
     let moment = moments::parse(&good).unwrap();
-    let pixels: Vec<u8> = (0..192 * 144)
-        .flat_map(|at| {
-            let (x, y) = (at % 192, at / 192);
-            if y < 80 {
-                [110, 150, 200]
-            } else if (60..90).contains(&x) && y < 110 {
-                [160, 90, 60]
-            } else {
-                [90, 130, 70]
-            }
-        })
-        .collect();
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, 192, 144);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .unwrap()
-        .write_image_data(&pixels)
-        .unwrap();
-    let make = |at: u64, played: u64, kind: MomentKind, changed: bool| {
+    let make = |number: usize, at: u64, played: u64, kind: MomentKind, changed: bool| {
         let mut header = moment.header.clone();
         header.created_ms = at;
         header.play_ms = played;
@@ -272,24 +320,70 @@ fn sample_moments(host: &mut EngineHost, files: &Files) {
             files,
             at,
             kind,
-            &moments::encode(&header, &png, moment.state),
+            &moments::encode(&header, &thumbnail(number), moment.state),
         )
         .unwrap();
     };
-    make(now - 2 * 86_400_000, 41 * 60_000, MomentKind::Player, true);
-    make(now - 86_400_000, 2 * 3_600_000, MomentKind::Player, false);
     make(
+        3,
+        now - 2 * 86_400_000,
+        41 * 60_000,
+        MomentKind::Player,
+        true,
+    );
+    make(
+        2,
+        now - 86_400_000,
+        2 * 3_600_000,
+        MomentKind::Player,
+        false,
+    );
+    make(
+        1,
         now - 3_600_000,
         3 * 3_600_000 + 12 * 60_000,
         MomentKind::Automatic,
         false,
     );
     make(
+        0,
         now - 60_000,
         3 * 3_600_000 + 40 * 60_000,
         MomentKind::Player,
         false,
     );
+}
+
+/// Puts scene `number` on the newest moment: the test's engine draws nothing of its own.
+fn retake(files: &Files, number: usize) {
+    let (name, ..) = moments::list(files).remove(0);
+    let bytes = files.read(&name).unwrap();
+    let moment = moments::parse(&bytes).unwrap();
+    let again = moments::encode(&moment.header, &thumbnail(number), moment.state);
+    files.0.borrow_mut().insert(name, again);
+}
+
+#[test]
+fn a_swipe_down_closes_the_sheet_and_a_short_pull_does_not() {
+    const TALL: (u32, u32) = (1080, 2400);
+    for (pull, stays) in [(30, true), (700, false)] {
+        let (mut session, mut host, _files) = setup();
+        assert!(session.open_panel(PlayPanelKind::Messages));
+        for _ in 0..2 {
+            session.sync_host(&mut host, false);
+            session.compose(TALL.0, TALL.1, &HudStats::default());
+        }
+        // Just under the sheet's top edge: the handle.
+        let (x, y) = (500, 710);
+        assert!(session.press(x, y, TALL.0, TALL.1));
+        for step in 1..=4 {
+            session.drag(x, y + pull * step / 4, TALL.0, TALL.1);
+            session.compose(TALL.0, TALL.1, &HudStats::default());
+        }
+        session.release(x, y + pull, TALL.0, TALL.1);
+        session.sync_host(&mut host, false);
+        assert_eq!(session.panel().is_some(), stays, "pulled {pull}");
+    }
 }
 
 #[test]
