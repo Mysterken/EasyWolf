@@ -1897,7 +1897,10 @@ fn the_language_list_opens_and_a_choice_is_stored() {
     wolf_text::set_language_on_this_thread(Some(wolf_text::Language::English));
     let mut settings = PlayerSettings::default();
     // The rows of the list, from its top: Automatic (52 px), English (44 px), Japanese (44 px).
-    for (below, chosen) in [(75.0, MenuLanguage::English), (120.0, MenuLanguage::Japanese)] {
+    for (below, chosen) in [
+        (75.0, MenuLanguage::English),
+        (120.0, MenuLanguage::Japanese),
+    ] {
         let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
         overlay.resize(SIZE.0, SIZE.1);
         overlay.refresh();
