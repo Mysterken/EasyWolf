@@ -98,6 +98,7 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
         SettingsTab::Controls => vec![
             (PadLayout, "Layout"),
             (DpadStyle, "Control Type"),
+            (ButtonLayout, "Button layout"),
             (LeftHanded, "Left-Handed"),
             (PadOpacity, "Pad Opacity"),
             (PadScale, "Pad Size"),

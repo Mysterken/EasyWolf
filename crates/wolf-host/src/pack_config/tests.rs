@@ -111,12 +111,13 @@ fn writing_and_reading_back_keeps_the_manifest() {
 }
 
 /// A value of every setting that is not its default.
-const OTHER_VALUES: [(&str, &str); 43] = [
+const OTHER_VALUES: [(&str, &str); 44] = [
     ("pad_layout", "off"),
     ("dpad_style", "joystick"),
     ("pad_opacity", "0.75"),
     ("pad_scale", "1.25"),
     ("left_handed", "1"),
+    ("button_layout", "confirm_right"),
     ("haptics", "0"),
     ("pad_confirm_cancel_swap", "1"),
     ("key_confirm", "157"),
@@ -402,6 +403,7 @@ fn each_preset_shows_its_own_settings() {
         "pad_opacity",
         "pad_scale",
         "left_handed",
+        "button_layout",
         "haptics",
         "tap_to_walk",
         "tap_to_interact",

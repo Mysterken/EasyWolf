@@ -21,6 +21,7 @@ pub(super) enum Kind {
 pub(crate) enum Setting {
     DpadStyle,
     PadLayout,
+    ButtonLayout,
     PadOpacity,
     PadScale,
     LeftHanded,
@@ -184,6 +185,15 @@ pub(super) fn fit_choice(text: &str) -> String {
     format!("{kept}..")
 }
 
+/// The control types in the order the Control Type row steps through them.
+const DPAD_STYLES: [DpadStyle; 5] = [
+    DpadStyle::Automatic,
+    DpadStyle::Cross4Way,
+    DpadStyle::Octagon8Way,
+    DpadStyle::Joystick,
+    DpadStyle::DynamicJoystick,
+];
+
 impl Setting {
     /// The setting's name in the settings file and the manifest
     /// ([`wolf_host::pack_config::setting_keys`]); `None` for the diagnostic panel's button,
@@ -196,6 +206,7 @@ impl Setting {
             Self::PadOpacity => "pad_opacity",
             Self::PadScale => "pad_scale",
             Self::LeftHanded => "left_handed",
+            Self::ButtonLayout => "button_layout",
             Self::Haptics => "haptics",
             Self::KeyConfirm => "key_confirm",
             Self::KeyCancel => "key_cancel",
@@ -253,6 +264,7 @@ impl Setting {
             | Self::FastForwardLatch => Kind::Toggle,
             Self::DpadStyle
             | Self::PadLayout
+            | Self::ButtonLayout
             | Self::ScaleMode
             | Self::TextureFilter
             | Self::DiagnosticHud
@@ -284,6 +296,7 @@ impl Setting {
             Self::PadOpacity => tr::settings_pad_opacity(),
             Self::PadScale => tr::settings_pad_size(),
             Self::LeftHanded => tr::settings_left_handed(),
+            Self::ButtonLayout => tr::settings_button_layout(),
             Self::Haptics => tr::settings_haptics(),
             Self::KeyConfirm => tr::settings_confirm_key(),
             Self::KeyCancel => tr::settings_cancel_key(),
@@ -487,22 +500,19 @@ impl Setting {
     ) {
         match self {
             Self::DpadStyle => {
-                settings.dpad_style = cycle(
-                    settings.dpad_style,
-                    &[
-                        DpadStyle::Automatic,
-                        DpadStyle::Cross4Way,
-                        DpadStyle::Octagon8Way,
-                        DpadStyle::Joystick,
-                        DpadStyle::DynamicJoystick,
-                    ],
-                    forward,
-                );
+                settings.dpad_style = cycle(settings.dpad_style, &DPAD_STYLES, forward)
             }
             Self::PadLayout => {
                 settings.pad_layout = cycle(
                     settings.pad_layout,
                     &[PadLayout::Classic, PadLayout::Off],
+                    forward,
+                );
+            }
+            Self::ButtonLayout => {
+                settings.button_layout = cycle(
+                    settings.button_layout,
+                    &[ButtonLayout::Standard, ButtonLayout::ConfirmRight],
                     forward,
                 );
             }
@@ -659,6 +669,7 @@ impl Setting {
             Self::PadOpacity => settings.pad_opacity = defaults.pad_opacity,
             Self::PadScale => settings.pad_scale = defaults.pad_scale,
             Self::LeftHanded => settings.left_handed = defaults.left_handed,
+            Self::ButtonLayout => settings.button_layout = defaults.button_layout,
             Self::Haptics => settings.haptics = defaults.haptics,
             Self::KeyConfirm => settings.key_confirm = defaults.key_confirm,
             Self::KeyCancel => settings.key_cancel = defaults.key_cancel,
@@ -713,6 +724,10 @@ impl Setting {
             Self::PadLayout => match settings.pad_layout {
                 PadLayout::Classic => tr::settings_classic(),
                 PadLayout::Off => tr::settings_off(),
+            },
+            Self::ButtonLayout => match settings.button_layout {
+                ButtonLayout::Standard => tr::settings_standard(),
+                ButtonLayout::ConfirmRight => tr::settings_confirm_on_the_right(),
             },
             Self::ScaleMode => match settings.scale_mode {
                 ScaleMode::AspectFit => tr::settings_aspect_fit(),

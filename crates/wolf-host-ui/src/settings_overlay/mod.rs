@@ -13,7 +13,7 @@ use wolf_text::tr;
 
 pub use wolf_host::SettingsNav;
 use wolf_host::settings::{
-    DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode,
+    ButtonLayout, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode,
     SoundFontChoice, TapDashMode, is_plain_file_name,
 };
 
@@ -237,6 +237,7 @@ impl SettingsTab {
             Self::Controls => &[
                 Setting::PadLayout,
                 Setting::DpadStyle,
+                Setting::ButtonLayout,
                 Setting::LeftHanded,
                 Setting::PadOpacity,
                 Setting::PadScale,

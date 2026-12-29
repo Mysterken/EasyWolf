@@ -67,6 +67,10 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        // A preset without a pad needs walking by tapping, unless the pack keeps it off.
+        self.host.tap_to_walk = self.session.settings().tap_to_walk
+            || (self.tracker.walks_by_tapping()
+                && self.session.policy().locked_value("tap_to_walk") != Some("0"));
         // How frames are drawn between ticks.
         let settings = self.session.settings();
         self.host.frame_interpolation = settings.frame_interpolation;

@@ -74,7 +74,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(10, 10), (10, 10), (6, 6), (5, 5), (1, 6)]);
+    assert_eq!(counts, [(11, 11), (10, 10), (6, 6), (5, 5), (1, 6)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -935,14 +935,14 @@ fn a_drag_that_began_on_a_slider_stays_on_it_and_holds_at_the_ends() {
 
     // Over a toggle row a slider drag still edits the slider alone.
     let mut settings = PlayerSettings::default();
-    let slider = layout.row_rect(1);
+    let slider = layout.row_rect(controls_row(Setting::PadOpacity));
     let track = layout.track(layout.control(slider));
     let mut overlay = press_on(
         SettingsTab::Controls,
         &mut settings,
         (track.x + 1, slider.y + 3),
     );
-    let toggle = layout.row_rect(3);
+    let toggle = layout.row_rect(controls_row(Setting::LeftHanded));
     drag(&mut overlay, &mut settings, center(toggle));
     assert!(!settings.left_handed);
     assert_ne!(settings.pad_opacity, PlayerSettings::default().pad_opacity);
@@ -2036,7 +2036,7 @@ fn the_controls_tab_has_the_gamepad_confirm_button_between_the_touch_and_keyboar
         SettingsTab::Controls.rows(false).last(),
         Some(&Setting::KeySub)
     );
-    assert_eq!(controls_row(Setting::GamepadConfirm), 6);
+    assert_eq!(controls_row(Setting::GamepadConfirm), 7);
     assert_eq!(Setting::GamepadConfirm.kind(), Kind::Choice);
     assert_eq!(Setting::GamepadConfirm.label(), "Confirm Button");
 
@@ -2046,7 +2046,7 @@ fn the_controls_tab_has_the_gamepad_confirm_button_between_the_touch_and_keyboar
     for _ in 0..controls_row(Setting::GamepadConfirm) {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
-    assert_eq!(overlay.selected_row(), Some(6));
+    assert_eq!(overlay.selected_row(), Some(7));
     assert_eq!(Setting::GamepadConfirm.choice_text(&settings), "Bottom (A)");
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert!(settings.pad_confirm_cancel_swap);

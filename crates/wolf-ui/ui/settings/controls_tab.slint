@@ -33,11 +33,189 @@ component PickChip inherits Rectangle {
     }
 }
 
+// One on-screen button of a layout's picture, `cx` and `cy` its middle in the picture.
+component PadDot inherits Rectangle {
+    in property <length> cx;
+    in property <length> cy;
+    in property <string> text;
+    // Confirm, filled in.
+    in property <bool> confirm;
+    x: root.cx - self.width / 2;
+    y: root.cy - self.height / 2;
+    in property <length> size: 24px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    border-width: root.confirm ? 0px : 1px;
+    border-color: Pal.muted;
+    background: root.confirm ? Pal.primary : transparent;
+    if root.text != "": UserText {
+        text: root.text;
+        color: root.confirm ? Pal.on-primary : Pal.text;
+        font-size: root.size * 0.46;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // The Shift arrow, the path the on-screen button draws.
+    if root.text == "": Path {
+        width: root.size / 2;
+        height: root.size / 2;
+        x: root.size / 4;
+        y: root.size / 4;
+        viewbox-x: -1;
+        viewbox-y: -1;
+        viewbox-width: 2;
+        viewbox-height: 2;
+        commands: "M 0 -0.95 L 0.85 -0.05 L 0.42 -0.05 L 0.42 0.9 L -0.42 0.9 L -0.42 -0.05 L -0.85 -0.05 Z";
+        stroke: Pal.text;
+        stroke-width: 1px;
+    }
+}
+
+// One of the two places of Confirm and Cancel, as a picture of the buttons with its name.
+// A row's name over one line that says what it means.
+component RowTitle inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 6px;
+    UserText {
+        text: root.label;
+        color: Pal.text;
+        font-size: 14px;
+    }
+    UserText {
+        text: root.hint;
+        color: Pal.muted;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+// The four buttons of one layout in a square of `side`.
+component PadPicture inherits Rectangle {
+    in property <bool> confirm-right;
+    in property <length> side: 96px;
+    width: root.side;
+    height: root.side;
+    PadDot {
+        size: root.side / 4;
+        cx: root.side / 2;
+        cy: root.side * 0.18;
+        text: "C";
+    }
+    PadDot {
+        size: root.side / 4;
+        cx: root.side * 0.18;
+        cy: root.side / 2;
+    }
+    PadDot {
+        size: root.side / 4;
+        cx: root.side * (root.confirm-right ? 0.82 : 0.5);
+        cy: root.side * (root.confirm-right ? 0.5 : 0.82);
+        text: "Z";
+        confirm: true;
+    }
+    PadDot {
+        size: root.side / 4;
+        cx: root.side * (root.confirm-right ? 0.5 : 0.82);
+        cy: root.side * (root.confirm-right ? 0.82 : 0.5);
+        text: "X";
+    }
+}
+
+component TileName inherits VerticalLayout {
+    in property <string> name;
+    in property <string> note;
+    spacing: 4px;
+    alignment: center;
+    UserText {
+        text: root.name;
+        color: Pal.text;
+        font-size: 13px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    UserText {
+        text: root.note;
+        color: Pal.muted;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+component LayoutTile inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <bool> chosen;
+    in property <bool> confirm-right;
+    // Keyboard or controller focus is on this row: the chosen tile says so.
+    in property <bool> focused;
+    // A wide sheet (a phone held sideways) is short: the picture goes beside the name.
+    in property <bool> compact;
+    callback clicked();
+    border-radius: 10px;
+    border-width: root.chosen ? root.focused ? 3px : 2px : 1px;
+    border-color: root.chosen ? Pal.primary : Pal.outline;
+    background: touch.pressed ? Pal.surface-hi : Pal.surface-well;
+    // The layouts sit inside one that is always there, so the tile is as tall as its contents.
+    VerticalLayout {
+        if !root.compact: VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: center;
+                PadPicture {
+                    confirm-right: root.confirm-right;
+                }
+            }
+            TileName {
+                name: root.name;
+                note: root.note;
+            }
+        }
+        if root.compact: HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+            PadPicture {
+                side: 64px;
+                confirm-right: root.confirm-right;
+            }
+            TileName {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                name: root.name;
+                note: root.note;
+            }
+        }
+    }
+    if root.chosen: Rectangle {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Pal.primary;
+        Path {
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: "M 4 8.5 L 7 11.5 L 12 5";
+            stroke: Pal.on-primary;
+            stroke-width: 2px;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component ControlsTab inherits Page {
     in-out property <int> dpad-style;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page, top to
-    // bottom (Layout 0, Control Type 1, Left-Handed 2, Pad Opacity 3, Pad Size 4, Haptics 5, Confirm
-    // Button 6, Confirm Key 7, Cancel Key 8, Sub Key 9); -1 for none.
+    // bottom (Layout 0, Control Type 1, Button layout 2, Left-Handed 3, Pad Opacity 4, Pad Size 5,
+    // Haptics 6, Confirm Button 7, Confirm Key 8, Cancel Key 9, Sub Key 10); -1 for none.
     in property <int> focused-row: -1;
     // Which face button confirms: 0 the right one (B), 1 the bottom one (A).
     in-out property <int> gamepad-layout;
@@ -48,10 +226,14 @@ export component ControlsTab inherits Page {
     in-out property <int> key-cancel-index;
     in-out property <int> key-sub-index;
     in-out property <bool> left-handed;
+    // Where Confirm sits among the on-screen buttons: 0 at the bottom, 1 on the right.
+    in-out property <int> button-layout;
     in-out property <int> pad-layout;
     in-out property <float> pad-opacity;
     in-out property <float> pad-scale;
     in property <length> row-width;
+    // A window wider than tall is short: the layout tiles put their picture beside the name.
+    in property <bool> sideways;
 
     // The gamepad remapping list (the host sets it up where a controller is read as keys): one line per
     // game action or key, the scanner's first. Touch drives it: a pad has no row for it.
@@ -94,7 +276,7 @@ export component ControlsTab inherits Page {
     property <bool> customize-shown: root.show-touch-editor && Shown.pad-layout;
 
     // TOUCH CONTROLS: the customize button first, then the rows in the order the overlay numbers them.
-    if root.customize-shown || Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
+    if root.customize-shown || Shown.dpad-style || Shown.pad-layout || Shown.button-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
         title: Tr.settings-touch-controls-caps;
         if root.customize-shown: Row {
             label: Tr.settings-customize-touch-layout;
@@ -141,29 +323,73 @@ export component ControlsTab inherits Page {
                 current-index <=> root.dpad-style;
             }
         }
-        if Shown.left-handed && (root.customize-shown || Shown.pad-layout || Shown.dpad-style): Divider { }
-        if Shown.left-handed: FocusFrame {
+        if Shown.button-layout && (root.customize-shown || Shown.pad-layout || Shown.dpad-style): Divider { }
+        if Shown.button-layout: FocusFrame {
             focused: root.focused-row == 2;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 6px;
+                RowTitle {
+                    label: Tr.settings-button-layout;
+                    hint: Tr.settings-button-layout-hint;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LayoutTile {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        name: Tr.settings-standard;
+                        note: Tr.settings-confirm-at-the-bottom;
+                        chosen: root.button-layout == 0;
+                        compact: root.sideways;
+                        focused: root.focused-row == 2;
+                        clicked => {
+                            root.button-layout = 0;
+                        }
+                    }
+                    LayoutTile {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        name: Tr.settings-confirm-on-the-right;
+                        note: Tr.settings-cancel-at-the-bottom;
+                        confirm-right: true;
+                        chosen: root.button-layout == 1;
+                        compact: root.sideways;
+                        focused: root.focused-row == 2;
+                        clicked => {
+                            root.button-layout = 1;
+                        }
+                    }
+                }
+            }
+        }
+        if Shown.left-handed && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.button-layout): Divider { }
+        if Shown.left-handed: FocusFrame {
+            focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: Tr.settings-left-handed;
                 MonoSwitch {
-                    focused: root.focused-row == 2;
+                    focused: root.focused-row == 3;
                     reported <=> root.left-handed-spot;
                     checked <=> root.left-handed;
                 }
             }
         }
-        if Shown.pad-opacity && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.left-handed): Divider { }
+        if Shown.pad-opacity && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.button-layout || Shown.left-handed): Divider { }
         if Shown.pad-opacity: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             SliderTile {
-                focused: root.focused-row == 3;
+                focused: root.focused-row == 4;
                 reported <=> root.pad-opacity-track;
                 label: Tr.settings-pad-opacity;
                 min-label: "10%";
@@ -174,14 +400,14 @@ export component ControlsTab inherits Page {
                 value <=> root.pad-opacity;
             }
         }
-        if Shown.pad-scale && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.left-handed || Shown.pad-opacity): Divider { }
+        if Shown.pad-scale && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.button-layout || Shown.left-handed || Shown.pad-opacity): Divider { }
         if Shown.pad-scale: FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             SliderTile {
-                focused: root.focused-row == 4;
+                focused: root.focused-row == 5;
                 reported <=> root.pad-scale-track;
                 label: Tr.settings-pad-size;
                 min-label: "0.6x";
@@ -192,16 +418,16 @@ export component ControlsTab inherits Page {
                 value <=> root.pad-scale;
             }
         }
-        if Shown.haptics && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale): Divider { }
+        if Shown.haptics && (root.customize-shown || Shown.pad-layout || Shown.dpad-style || Shown.button-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale): Divider { }
         if Shown.haptics: FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: Tr.settings-haptics;
                 MonoSwitch {
-                    focused: root.focused-row == 5;
+                    focused: root.focused-row == 6;
                     checked <=> root.haptics;
                 }
             }
@@ -211,12 +437,12 @@ export component ControlsTab inherits Page {
     if Shown.gamepad-confirm: Section {
         title: Tr.settings-controller-caps;
         if Shown.gamepad-confirm: FocusFrame {
-            focused: root.focused-row == 6;
+            focused: root.focused-row == 7;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
-                focused: root.focused-row == 6;
+                focused: root.focused-row == 7;
                 avail: root.row-width;
                 label: Tr.settings-confirm-button;
                 caption: Tr.settings-choose-which-face-button-confirms;
@@ -385,14 +611,14 @@ export component ControlsTab inherits Page {
     if Shown.key-confirm || Shown.key-cancel || Shown.key-sub: Section {
         title: Tr.settings-keyboard-caps;
         if Shown.key-confirm: FocusFrame {
-            focused: root.focused-row == 7;
+            focused: root.focused-row == 8;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: Shown.key-confirm-label;
                 Stepper {
-                    focused: root.focused-row == 7;
+                    focused: root.focused-row == 8;
                     model: root.key-names;
                     current-index <=> root.key-confirm-index;
                     preferred-width: 150px;
@@ -403,14 +629,14 @@ export component ControlsTab inherits Page {
         }
         if Shown.key-cancel && Shown.key-confirm: Divider { }
         if Shown.key-cancel: FocusFrame {
-            focused: root.focused-row == 8;
+            focused: root.focused-row == 9;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: Shown.key-cancel-label;
                 Stepper {
-                    focused: root.focused-row == 8;
+                    focused: root.focused-row == 9;
                     model: root.key-names;
                     current-index <=> root.key-cancel-index;
                     preferred-width: 150px;
@@ -421,14 +647,14 @@ export component ControlsTab inherits Page {
         }
         if Shown.key-sub && (Shown.key-confirm || Shown.key-cancel): Divider { }
         if Shown.key-sub: FocusFrame {
-            focused: root.focused-row == 9;
+            focused: root.focused-row == 10;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
                 label: Shown.key-sub-label;
                 Stepper {
-                    focused: root.focused-row == 9;
+                    focused: root.focused-row == 10;
                     model: root.key-names;
                     current-index <=> root.key-sub-index;
                     preferred-width: 150px;

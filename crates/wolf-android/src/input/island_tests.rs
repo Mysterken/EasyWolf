@@ -3,6 +3,7 @@
 
 use super::*;
 use wolf_core::QuickKey;
+use wolf_host::custom_controls::TouchPreset;
 use wolf_host_ui::QuickBar;
 use wolf_host_ui::slint_overlay::island_scale;
 use wolf_render::overlay::HudBounds;
@@ -79,6 +80,69 @@ fn the_pad_and_the_buttons_stay_beside_a_four_by_three_game() {
                 button.x - button.radius >= left + game_width,
                 "{screen:?}: {button:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn no_preset_layout_or_hand_makes_two_controls_share_a_pixel() {
+    for screen in SCREENS {
+        for (left_handed, confirm_right) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            for mode in [
+                PadMode::Classic,
+                PadMode::Two,
+                PadMode::Three,
+                PadMode::Four,
+            ] {
+                for (preset, size) in TouchPreset::ALL
+                    .into_iter()
+                    .flat_map(|p| [(p, 1.0), (p, 1.5)])
+                {
+                    let mut t = TouchTracker::new(screen.0, screen.1);
+                    t.set_options(PadOptions {
+                        left_handed,
+                        confirm_right,
+                        scale: size,
+                        ..PadOptions::default()
+                    });
+                    t.set_mode(mode);
+                    t.set_preset(preset);
+                    let layout = t.layout();
+                    let mut controls: Vec<Circle> = [
+                        TouchControl::Confirm,
+                        TouchControl::Cancel,
+                        TouchControl::Sub,
+                        TouchControl::Dash,
+                    ]
+                    .into_iter()
+                    .filter_map(|control| layout.button(control))
+                    .collect();
+                    if t.shows_dpad() {
+                        controls.push(layout.dpad);
+                    }
+                    let case = format!(
+                        "{screen:?} left {left_handed} right {confirm_right} {mode:?} {preset:?}"
+                    );
+                    let mut bar = QuickBar::new();
+                    bar.set_expanded(true);
+                    let scale = island_scale(screen.0, screen.1, LARGE);
+                    let touch = island_scale(screen.0, screen.1, 1.0);
+                    let island = bar.layout(screen.0, screen.1, scale, touch);
+                    for (index, a) in controls.iter().enumerate() {
+                        for b in &controls[index + 1..] {
+                            assert!(
+                                a.distance_to(b.x, b.y) >= a.radius + b.radius - 1e-6,
+                                "{case}: {a:?} {b:?}"
+                            );
+                        }
+                        for rect in [island.bounds, island.handle] {
+                            assert!(!meets(*a, rect), "{case}: {a:?} {rect:?}");
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -52,6 +52,9 @@ impl MobileApp {
         if let Some(read) = &self.safe_top {
             let top = read();
             self.session.set_safe_top(top);
+            if let Some(editor) = &mut self.editor {
+                editor.safe_top = top;
+            }
         }
     }
 

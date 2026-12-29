@@ -15,7 +15,7 @@ pub(super) type ButtonCentres = [(f64, f64); 4];
 const ARC_RADIUS: f64 = 2.6;
 /// The arc's buttons, as angles from the bottom edge (0) to the right edge (90) around the
 /// pivot, for Confirm, Cancel, Sub and Dash.
-const ARC_DEGREES: [f64; 4] = [30.0, 0.0, 60.0, 90.0];
+const ARC_DEGREES: [f64; 4] = [30.0, 0.0, 90.0, 60.0];
 /// The distance between neighbours of a row, in button spacings (a little over touching).
 const ROW_PITCH: f64 = 1.1;
 
@@ -92,6 +92,8 @@ pub(super) struct Frame {
     /// From the diamond's middle to each of its buttons.
     pub arm: f64,
     pub left_handed: bool,
+    /// Confirm and Cancel stand in each other's place.
+    pub confirm_right: bool,
 }
 
 impl Frame {
@@ -135,7 +137,10 @@ pub(super) fn place_buttons(
     unit: f64,
     diamond_centre: (f64, f64),
 ) -> ButtonCentres {
-    let (anchor, offsets) = cluster(frame, config.button_arrangement, diamond_centre);
+    let (anchor, mut offsets) = cluster(frame, config.button_arrangement, diamond_centre);
+    if frame.confirm_right {
+        offsets.swap(0, 1);
+    }
     let [ox, oy] = config.buttons_offset.map(f64::from);
     // The buttons sit on the right (right-handed): toward the centre is toward the left.
     let moved = (anchor.0 - ox * unit * frame.side(), anchor.1 - oy * unit);
@@ -167,10 +172,11 @@ fn cluster(
     // Inward is toward the other side of the screen: left for the right-handed.
     let inward = -frame.side();
     match arrangement {
-        // As on a controller: Confirm below, Cancel to the right, Sub to the left, Dash above.
+        // Confirm below, Cancel to the right, Sub above, and Dash to the left: it is held while
+        // walking, so it stands beside Confirm.
         ButtonArrangement::Diamond => {
             let a = frame.arm;
-            (diamond_centre, [(0.0, a), (a, 0.0), (-a, 0.0), (0.0, -a)])
+            (diamond_centre, [(0.0, a), (a, 0.0), (0.0, -a), (-a, 0.0)])
         }
         ButtonArrangement::Arc => {
             let arm = ARC_RADIUS * s;

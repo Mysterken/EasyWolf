@@ -61,8 +61,8 @@ pub use settings_session::{
     StorageRequest,
 };
 pub use slint_editor::{
-    EditorChrome, EditorEvent, EditorInspector, EditorPopup, EditorSelection, PopupKind,
-    SlintTouchEditor,
+    EditorChrome, EditorEvent, EditorInspector, EditorPicture, EditorPopup, EditorSelection,
+    PRESET_ARROW, PopupKind, PresetCard, PresetDot, SlintTouchEditor,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use slint_launcher::{DetailsForm, IconEdit};

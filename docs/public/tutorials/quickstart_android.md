@@ -88,7 +88,7 @@ Fine-tune touch gestures in **Settings → Touch**:
 
 ### On-Screen Gamepad and Live Touch Layout Editor
 
-The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, **C** to the left and Shift above. A held direction lights up in amber. In games that move in eight directions the pad also shows the diagonals.
+The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, Shift to the left and **C** above. **Settings → Controls → Button layout** swaps **Z** and **X** (**Confirm on the right**); this moves the on-screen buttons only, not a controller's. **Left-handed** mirrors the whole layout. A held direction lights up in amber. In games that move in eight directions the pad also shows the diagonals.
 
 By default, EasyWolf shows a D-pad (bottom-left) and `Z` (Confirm), `X` (Cancel), `C` (Sub), and `Shift` (Dash) buttons (bottom-right), which auto-hide when a physical controller or keyboard is active.
 
@@ -98,7 +98,7 @@ Open **Settings → Controls** while playing to customize your setup:
 
 - **Portrait and Landscape layouts:** Rotate your phone inside the editor to arrange separate **Portrait** and **Landscape** layouts before saving.
 
-- **Presets:** Switch between built-in presets (**Auto**, **Classic RPG**, **Action / Horror**, **Touch-First**) or save your own reusable named presets. Custom layouts save per game in `<game>.controls.toml`.
+- **Presets:** Choose **Automatic** (the buttons this game uses), **Simple** (the pad, **Z** and **X**), **Dash stays on** (tap Shift once to keep running, tap again to stop) or **Tap to walk** (no pad: tap where you want to go), or save your own named presets. Custom layouts save per game in `<game>.controls.toml`.
 
 - **Control Type:** Pick between **4-Way**, **8-Way**, **Joystick**, or **Dynamic Joystick** (anchors wherever your thumb lands).
 

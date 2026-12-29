@@ -657,10 +657,13 @@
 
     .buttons button[data-button="confirm"] { left: var(--arm); bottom: 0; }
     .buttons button[data-button="cancel"] { right: 0; bottom: var(--arm); }
-    .buttons button[data-button="sub"] { left: 0; bottom: var(--arm); }
-    .buttons button[data-button="dash"] { left: var(--arm); top: 0; }
+    .buttons button[data-button="sub"] { left: var(--arm); top: 0; }
+    .buttons button[data-button="dash"] { left: 0; bottom: var(--arm); }
+    /* "Confirm on the right": Confirm and Cancel trade places, in every arrangement. */
+    :root[data-confirm-right] .buttons button[data-button="confirm"] { left: auto; right: 0; bottom: var(--arm); }
+    :root[data-confirm-right] .buttons button[data-button="cancel"] { left: var(--arm); right: auto; bottom: 0; }
 
-    /* A row along the bottom edge: Confirm nearest the corner, then Cancel, Sub and Dash going
+    /* A row along the bottom edge: Confirm nearest the corner, then Cancel, Dash and Sub going
        inward (the order flips with the hand, as the corner does). */
     :root[data-pad-arrangement="row"] .buttons {
       --cluster-w: calc(var(--btn) * 4.3);
@@ -690,10 +693,14 @@
     :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="cancel"] { order: 1; }
     :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="sub"] { order: 2; }
     :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="dash"] { order: 3; }
+    :root[data-pad-arrangement="row"][data-confirm-right] .buttons button[data-button="confirm"] { order: 2; }
+    :root[data-pad-arrangement="row"][data-confirm-right] .buttons button[data-button="cancel"] { order: 3; }
+    :root[data-pad-arrangement="row"][data-left-handed][data-confirm-right] .buttons button[data-button="confirm"] { order: 1; }
+    :root[data-pad-arrangement="row"][data-left-handed][data-confirm-right] .buttons button[data-button="cancel"] { order: 0; }
 
     /* An arc around the thumb, up and inward from the bottom corner: the buttons sit 2.6 button
        widths from the corner button's centre, Cancel along the bottom edge, Confirm at 30
-       degrees, Sub at 60 and Dash straight up the side. */
+       degrees, Dash at 60 and Sub straight up the side. */
     :root[data-pad-arrangement="arc"] .buttons {
       --arm: calc(var(--btn) * 2.6);
       --cluster-w: calc(var(--arm) + var(--btn));
@@ -714,22 +721,32 @@
       right: calc(var(--arm) * 0.866);
       bottom: calc(var(--arm) * 0.5);
     }
-    :root[data-pad-arrangement="arc"] .buttons button[data-button="sub"] {
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="dash"] {
       right: calc(var(--arm) * 0.5);
       bottom: calc(var(--arm) * 0.866);
     }
-    :root[data-pad-arrangement="arc"] .buttons button[data-button="dash"] { right: 0; bottom: var(--arm); }
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="sub"] { right: 0; bottom: var(--arm); }
 
     :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="cancel"] { left: var(--arm); right: auto; }
     :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="confirm"] {
       left: calc(var(--arm) * 0.866);
       right: auto;
     }
-    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="sub"] {
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="dash"] {
       left: calc(var(--arm) * 0.5);
       right: auto;
     }
-    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="dash"] { left: 0; right: auto; }
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="sub"] { left: 0; right: auto; }
+    :root[data-pad-arrangement="arc"][data-confirm-right] .buttons button[data-button="confirm"] { right: var(--arm); bottom: 0; }
+    :root[data-pad-arrangement="arc"][data-confirm-right] .buttons button[data-button="cancel"] {
+      right: calc(var(--arm) * 0.866);
+      bottom: calc(var(--arm) * 0.5);
+    }
+    :root[data-pad-arrangement="arc"][data-left-handed][data-confirm-right] .buttons button[data-button="confirm"] { left: var(--arm); right: auto; }
+    :root[data-pad-arrangement="arc"][data-left-handed][data-confirm-right] .buttons button[data-button="cancel"] {
+      left: calc(var(--arm) * 0.866);
+      right: auto;
+    }
 
     /* The pack's pad_buttons (easywolf.toml) narrows the cluster; the grid keeps its places, so
        Confirm and Cancel stay where they are. The same rule as Rust's

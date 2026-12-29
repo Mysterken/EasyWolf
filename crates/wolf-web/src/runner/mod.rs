@@ -350,6 +350,11 @@ impl Runner {
             } else {
                 let _ = root.remove_attribute("data-left-handed");
             }
+            if look.confirm_right {
+                let _ = root.set_attribute("data-confirm-right", "");
+            } else {
+                let _ = root.remove_attribute("data-confirm-right");
+            }
         }
         // A gamepad that goes away takes the fingers it held with it.
         let hid = self.pad_look.as_ref().is_some_and(|before| {

@@ -50,6 +50,7 @@ fn default_text() -> String {
          pad_opacity=0.50\n\
          pad_scale=1.00\n\
          left_handed=0\n\
+         button_layout=standard\n\
          haptics=1\n\
          pad_confirm_cancel_swap=0\n\
          key_confirm=144\n\
@@ -98,6 +99,7 @@ fn everything_changed() -> PlayerSettings {
         pad_opacity: 0.80,
         pad_scale: 1.25,
         left_handed: true,
+        button_layout: ButtonLayout::ConfirmRight,
         haptics: false,
         pad_confirm_cancel_swap: true,
         key_confirm: 130,

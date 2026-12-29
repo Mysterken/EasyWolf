@@ -29,9 +29,9 @@
 //! pixel positions.
 
 use wolf_core::{Direction, InputSnapshot};
-use wolf_host::custom_controls::{ButtonLatch, ControlTarget, OrientationLayout};
+use wolf_host::custom_controls::{ButtonLatch, ControlTarget, OrientationLayout, TouchPreset};
 use wolf_host::pack_config::{PadButtonLayout, TouchLayoutConfig};
-use wolf_host::{DpadStyle, PadLayout, PlayerSettings};
+use wolf_host::{ButtonLayout, DpadStyle, PadLayout, PlayerSettings};
 
 use crate::hardware_keys::hold_target;
 use crate::hud::DpadView;
@@ -301,6 +301,8 @@ pub struct PadOptions {
     pub scale: f32,
     /// The D-pad on the right and the buttons on the left.
     pub left_handed: bool,
+    /// Confirm and Cancel stand in each other's place ([`ButtonLayout::ConfirmRight`]).
+    pub confirm_right: bool,
     /// A pack's offsets for the controls and the shape of the buttons; none for a game that is
     /// not packaged.
     pub touch_layout: TouchLayoutConfig,
@@ -326,6 +328,7 @@ impl PadOptions {
             opacity: settings.pad_opacity,
             scale: settings.pad_scale,
             left_handed: settings.left_handed,
+            confirm_right: settings.button_layout == ButtonLayout::ConfirmRight,
             touch_layout: TouchLayoutConfig::default(),
         }
     }
@@ -448,6 +451,7 @@ impl HudLayout {
             spacing: radius * BUTTON_SPACING,
             arm: radius * DIAMOND_ARM,
             left_handed: options.left_handed,
+            confirm_right: options.confirm_right,
         };
         let (dpad_x, dpad_y) = touch_layout::place_dpad(
             &frame,
@@ -649,6 +653,9 @@ pub struct TouchTracker {
     slop: f64,
     /// The player's own layout, when there is one.
     custom: Option<CustomRuntime>,
+    preset: TouchPreset,
+    /// A tap has Dash held under [`TouchPreset::DashStaysOn`].
+    dash_latched: bool,
 }
 
 /// The player's own touch layout in force: what it asks for, where it sits on this window, and
@@ -710,6 +717,8 @@ impl TouchTracker {
             hud_tap: false,
             slop: tap_slop(width, height),
             custom: None,
+            preset: TouchPreset::Automatic,
+            dash_latched: false,
         }
     }
 
@@ -756,8 +765,13 @@ impl TouchTracker {
     /// Lays the controls out for the window, the options and the buttons the game wants; the
     /// player's own layout, when there is one, places the D-pad and the buttons in their stead.
     fn relayout(&mut self) {
-        let mut layout = HudLayout::with_options(self.screen.0, self.screen.1, &self.options)
-            .with_mode(self.mode);
+        let mode = match self.preset {
+            TouchPreset::Simple | TouchPreset::TapToWalk if self.custom.is_none() => PadMode::Two,
+            _ => self.mode,
+        };
+        let mut layout =
+            HudLayout::with_options(self.screen.0, self.screen.1, &self.options).with_mode(mode);
+        layout.dpad_visible &= self.has_dpad_control();
         if let Some(custom) = &mut self.custom {
             let portrait = self.screen.1 > self.screen.0;
             if custom.portrait != portrait {
@@ -772,7 +786,46 @@ impl TouchTracker {
                 layout.dpad = dpad.circle;
             }
         }
+        if !layout.visible || !layout.mode.shows(TouchControl::Dash) {
+            self.dash_latched = false;
+        }
         self.layout = layout;
+    }
+
+    /// Takes the preset of the standard pad (`Automatic` for none): which of its controls there
+    /// are, and whether Dash is held by a tap. A layout of the player's own is placed as it says.
+    pub fn set_preset(&mut self, preset: TouchPreset) {
+        if self.preset == preset {
+            return;
+        }
+        self.preset = preset;
+        self.dash_latched = false;
+        self.relayout();
+        let layout = self.layout;
+        self.touches.retain(|touch| match touch.control {
+            TouchControl::Dpad => layout.dpad_visible,
+            TouchControl::Confirm
+            | TouchControl::Cancel
+            | TouchControl::Sub
+            | TouchControl::Dash => layout.mode.shows(touch.control),
+            TouchControl::Custom(_) | TouchControl::GameArea => true,
+        });
+        self.sync_dynamic_joystick();
+    }
+
+    /// The preset in force.
+    pub fn preset(&self) -> TouchPreset {
+        self.preset
+    }
+
+    /// Whether the preset takes the pad away so that the player walks by tapping the game.
+    pub fn walks_by_tapping(&self) -> bool {
+        self.preset == TouchPreset::TapToWalk
+            && self.options.shows_controls()
+            && self
+                .custom
+                .as_ref()
+                .is_none_or(|custom| custom.pad.dpad().is_none())
     }
 
     /// Lets go of the fingers whose control the layout no longer has, and of the latches whose
@@ -832,11 +885,14 @@ impl TouchTracker {
     fn has_dpad_control(&self) -> bool {
         self.custom
             .as_ref()
-            .is_none_or(|custom| custom.pad.dpad().is_some())
+            .map_or(self.preset != TouchPreset::TapToWalk, |custom| {
+                custom.pad.dpad().is_some()
+            })
     }
 
     /// Clears what the player's buttons hold: fingers down and toggles latched.
     pub fn clear_latches(&mut self) {
+        self.dash_latched = false;
         if let Some(custom) = &mut self.custom {
             custom.latches.clear();
             custom.settings_requested = false;
@@ -1036,6 +1092,9 @@ impl TouchTracker {
                 start: (x, y),
                 control,
             });
+            if control == TouchControl::Dash && self.preset == TouchPreset::DashStaysOn {
+                self.dash_latched = !self.dash_latched;
+            }
             if let TouchControl::Custom(button) = control {
                 self.press_custom(button);
             }
@@ -1196,6 +1255,8 @@ impl TouchTracker {
         match control {
             TouchControl::Dpad => self.dpad_directions().any(),
             TouchControl::Custom(id) => self.custom.as_ref().is_some_and(|c| c.active(id)),
+            // A latched Dash follows its latch alone, finger down or not.
+            TouchControl::Dash if self.preset == TouchPreset::DashStaysOn => self.dash_latched,
             _ => self.touches.iter().any(|touch| touch.control == control),
         }
     }

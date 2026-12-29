@@ -40,6 +40,7 @@ const COMMERCIAL_TOUCH: &[&str] = &[
     "pad_opacity",
     "pad_scale",
     "left_handed",
+    "button_layout",
     "haptics",
     "tap_to_walk",
     "tap_to_interact",

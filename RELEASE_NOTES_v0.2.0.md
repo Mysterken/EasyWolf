@@ -10,10 +10,21 @@ system.
   it. It shows the diagonals only in games that use them. It replaces the pad of
   nine boxes; if you picked the cross or a joystick in the settings, you keep it.
 - The four action buttons are round, equal and placed as on a controller: **Z**
-  below, **X** right, **C** left, Shift above. Compared with 0.1.0, **X** has moved
-  from the left to the right, **C** from the top to the left and Shift from the
-  right to the top. Buttons you moved in the layout editor stay where you put
-  them; **Reset** there gives the new places.
+  below, **X** right, Shift (dash) left, **C** above. Shift sits next to **Z**
+  because you hold it while walking. Buttons you moved in the layout editor stay
+  where you put them; **Reset** there gives the new places. A game without a dash
+  or a **C** leaves that place empty, so the other buttons stay where your thumb
+  knows them.
+- **Settings → Controls → Button layout** chooses between **Standard** and
+  **Confirm on the right** (**Z** right, **X** below).
+  It moves the on-screen buttons only; **Confirm Button** is still the setting for
+  a real controller. **Left-handed** mirrors either one.
+- The layout editor has four presets, each with a small picture of your game:
+  **Automatic**, **Simple** (pad, **Z**, **X**), **Dash stays on** (tap Shift once
+  to keep running) and **Tap to walk** (no pad: tap where you want to go).
+  Layouts and presets you saved before are unchanged.
+- On a phone, each Settings tab shows its icon above its name, so all of them
+  fit. In the layout editor, the top buttons stay clear of the camera hole.
 - The quick bar now hangs from the middle of the top edge instead of the right
   side, where it could cover **X** on a phone held sideways. Tap its handle or
   pull it down to open it. It names each button, lights what is on, and no longer

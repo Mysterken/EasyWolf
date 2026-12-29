@@ -3,7 +3,7 @@
 //! Everything here is plain data in and out, so it runs under `cargo test` like the rest.
 
 use wolf_host::pack_config::{PadButtonLayout, SettingsPolicy, TouchLayoutConfig};
-use wolf_host::{DpadStyle, PadLayout, PlayerSettings, SettingsNav};
+use wolf_host::{ButtonLayout, DpadStyle, PadLayout, PlayerSettings, SettingsNav};
 
 use crate::folder::SaveStore;
 
@@ -75,6 +75,8 @@ pub struct PadLook {
     pub scale: f32,
     /// Whether the pad is mirrored for left-handed play.
     pub left_handed: bool,
+    /// Whether Confirm and Cancel stand in each other's place ("Confirm on the right").
+    pub confirm_right: bool,
     /// Where the pad's controls sit on screen.
     pub layout: PadLayout,
     /// The directional control the D-pad takes the shape of, or none.
@@ -101,6 +103,7 @@ impl PadLook {
             alpha: finite(settings.pad_opacity, DEFAULT_OPACITY).clamp(0.0, 1.0) / DEFAULT_OPACITY,
             scale: finite(settings.pad_scale, 1.0).clamp(0.1, 3.0),
             left_handed: settings.left_handed,
+            confirm_right: settings.button_layout == ButtonLayout::ConfirmRight,
             layout: settings.pad_layout,
             style: settings.dpad_style.for_hero_directions(hero_directions),
             buttons: PadButtonLayout::Auto,
@@ -386,6 +389,7 @@ mod tests {
             pad_opacity: 1.0,
             pad_scale: 1.5,
             left_handed: true,
+            button_layout: ButtonLayout::ConfirmRight,
             pad_layout: PadLayout::Off,
             ..PlayerSettings::default()
         };
@@ -393,6 +397,7 @@ mod tests {
         assert_eq!(look.alpha, 2.0);
         assert_eq!(look.scale, 1.5);
         assert!(look.left_handed);
+        assert!(look.confirm_right);
         assert!(!look.shows_controls());
         assert_eq!(look.layout_name(), "off");
         assert_eq!(

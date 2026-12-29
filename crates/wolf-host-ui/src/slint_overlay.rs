@@ -49,9 +49,9 @@ use crate::slint_ui::{Glide, Pal, SettingsModal, Spot};
 use wolf_host::overlay_layer::LayerSlide;
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
-    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings,
-    PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode,
-    is_plain_file_name,
+    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout,
+    PlayerSettings, PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize,
+    VsyncMode, is_plain_file_name,
 };
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
@@ -304,6 +304,7 @@ struct Values {
     pad_opacity: f32,
     pad_scale: f32,
     left_handed: bool,
+    button_layout: i32,
     haptics: bool,
     tap_assist: bool,
     tap_to_walk: bool,
@@ -380,6 +381,8 @@ fn gamepad_layout(swap_confirm_cancel: bool) -> i32 {
     }
 }
 
+/// In the order of the component's two `button-layout` tiles.
+const BUTTON_LAYOUTS: [ButtonLayout; 2] = [ButtonLayout::Standard, ButtonLayout::ConfirmRight];
 const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
 /// In the order of the component's `dpad-style` chips: Automatic, 4-Way, 8-Way, Joystick, Dynamic
 /// Joystick.
@@ -484,6 +487,7 @@ impl Values {
             pad_opacity: slider(Setting::PadOpacity),
             pad_scale: slider(Setting::PadScale),
             left_handed: settings.left_handed,
+            button_layout: place(&settings.button_layout, &BUTTON_LAYOUTS),
             haptics: settings.haptics,
             tap_assist: settings.tap_assist,
             tap_to_walk: settings.tap_to_walk,
@@ -536,6 +540,7 @@ impl Values {
             pad_opacity: ui.get_pad_opacity(),
             pad_scale: ui.get_pad_scale(),
             left_handed: ui.get_left_handed(),
+            button_layout: ui.get_button_layout(),
             haptics: ui.get_haptics(),
             tap_assist: ui.get_tap_assist(),
             tap_to_walk: ui.get_tap_to_walk(),
@@ -600,6 +605,7 @@ impl Values {
         put!(pad_opacity, set_pad_opacity);
         put!(pad_scale, set_pad_scale);
         put!(left_handed, set_left_handed);
+        put!(button_layout, set_button_layout);
         put!(haptics, set_haptics);
         put!(tap_assist, set_tap_assist);
         put!(tap_to_walk, set_tap_to_walk);
@@ -690,6 +696,7 @@ impl Values {
         slider!(pad_opacity, Setting::PadOpacity);
         slider!(pad_scale, Setting::PadScale);
         flag!(left_handed, Setting::LeftHanded);
+        choice!(button_layout, BUTTON_LAYOUTS, settings.button_layout);
         flag!(haptics, Setting::Haptics);
         flag!(tap_assist, Setting::TapAssist);
         flag!(tap_to_walk, Setting::TapToWalk);

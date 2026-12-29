@@ -22,8 +22,8 @@ fn sideways_the_pad_and_the_buttons_stand_where_the_design_draws_them() {
     at(l.dpad, 81.0, 308.0, 70.0);
     at(l.confirm, 763.0, 354.0, 26.0);
     at(l.cancel, 809.0, 308.0, 26.0);
-    at(l.sub, 717.0, 308.0, 26.0);
-    at(l.dash, 763.0, 262.0, 26.0);
+    at(l.sub, 763.0, 262.0, 26.0);
+    at(l.dash, 717.0, 308.0, 26.0);
 }
 
 #[test]
@@ -32,8 +32,8 @@ fn upright_the_pad_and_the_buttons_are_a_size_up_and_sit_higher() {
     at(l.dpad, 92.0, 724.0, 75.0);
     at(l.confirm, 295.0, 777.0, 30.0);
     at(l.cancel, 348.0, 724.0, 30.0);
-    at(l.sub, 242.0, 724.0, 30.0);
-    at(l.dash, 295.0, 671.0, 30.0);
+    at(l.sub, 295.0, 671.0, 30.0);
+    at(l.dash, 242.0, 724.0, 30.0);
 }
 
 #[test]

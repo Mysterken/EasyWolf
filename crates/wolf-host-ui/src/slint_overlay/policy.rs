@@ -14,10 +14,11 @@ use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name};
 use crate::slint_ui::{Pal, SettingsModal, Shown, TabEntry};
 
 /// The rows of the modal that have a switch of their own in the component's `Shown` global.
-const SHOWN_ROWS: [Setting; 39] = [
+const SHOWN_ROWS: [Setting; 40] = [
     Setting::DpadStyle,
     Setting::PadLayout,
     Setting::LeftHanded,
+    Setting::ButtonLayout,
     Setting::PadOpacity,
     Setting::PadScale,
     Setting::Haptics,
@@ -63,6 +64,7 @@ fn show_row(shown: &Shown<'_>, setting: Setting, on: bool) {
         Setting::DpadStyle => shown.set_dpad_style(on),
         Setting::PadLayout => shown.set_pad_layout(on),
         Setting::LeftHanded => shown.set_left_handed(on),
+        Setting::ButtonLayout => shown.set_button_layout(on),
         Setting::PadOpacity => shown.set_pad_opacity(on),
         Setting::PadScale => shown.set_pad_scale(on),
         Setting::Haptics => shown.set_haptics(on),

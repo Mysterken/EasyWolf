@@ -1,0 +1,328 @@
+//
+// The presets chooser of the touch layout editor: four cards, each a small sideways phone showing
+// where that preset puts the controls over the paused game, the player's own presets under them,
+// and the button that keeps the layout as one more.
+
+import { UserText } from "../user_text.slint";
+import { Pal } from "../palette.slint";
+import { Tr } from "tr.slint";
+
+// One control of a card's picture: its middle as fractions of the picture, its radius of the width.
+export struct PresetDot {
+    x: float,
+    y: float,
+    r: float,
+    text: string,
+    // The directional pad.
+    pad: bool,
+    // The Shift arrow, drawn.
+    arrow: bool,
+    filled: bool,
+    // The mark of a tap on the game.
+    tap: bool,
+}
+
+export struct PresetCardData {
+    name: string,
+    note: string,
+    chosen: bool,
+    enabled: bool,
+    dots: [PresetDot],
+}
+
+component Dot inherits Rectangle {
+    in property <PresetDot> dot;
+    in property <length> frame-width;
+    in property <length> frame-height;
+    width: 2 * root.dot.r * root.frame-width;
+    height: self.width;
+    x: root.dot.x * root.frame-width - self.width / 2;
+    y: root.dot.y * root.frame-height - self.height / 2;
+    border-radius: self.width / 2;
+    border-width: root.dot.filled ? 0px : 1px;
+    border-color: Pal.text.with-alpha(root.dot.tap ? 90% : 55%);
+    background: root.dot.filled ? Pal.primary : root.dot.tap ? Pal.text.with-alpha(35%) : #000000.with-alpha(55%);
+    if root.dot.text != "": UserText {
+        text: root.dot.text;
+        color: root.dot.filled ? Pal.on-primary : Pal.text;
+        font-size: parent.width * 0.55;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.dot.arrow: Path {
+        x: parent.width * 0.22;
+        y: parent.height * 0.22;
+        width: parent.width * 0.56;
+        height: parent.height * 0.56;
+        viewbox-x: -1;
+        viewbox-y: -1;
+        viewbox-width: 2;
+        viewbox-height: 2;
+        commands: "M 0 -0.95 L 0.85 -0.05 L 0.42 -0.05 L 0.42 0.9 L -0.42 0.9 L -0.42 -0.05 L -0.85 -0.05 Z";
+        stroke: root.dot.filled ? Pal.on-primary : Pal.text;
+        stroke-width: 1px;
+    }
+    // The pad's four directions.
+    if root.dot.pad: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        commands: "M 8 4.5 L 10 2.5 L 12 4.5 M 8 15.5 L 10 17.5 L 12 15.5 M 4.5 8 L 2.5 10 L 4.5 12 M 15.5 8 L 17.5 10 L 15.5 12";
+        stroke: Pal.text;
+        stroke-width: 1px;
+    }
+}
+
+component Card inherits Rectangle {
+    in property <PresetCardData> card;
+    in property <image> picture;
+    in property <bool> has-picture;
+    // Where the game stands in a sideways window, as fractions of it.
+    in property <float> picture-x;
+    in property <float> picture-y;
+    in property <float> picture-w;
+    in property <float> picture-h;
+    in property <length> frame-width;
+    in property <length> frame-height;
+    callback chosen();
+    border-radius: 12px;
+    border-width: root.card.chosen ? 2px : 1px;
+    border-color: root.card.chosen ? Pal.primary : Pal.outline;
+    background: touch.pressed && root.card.enabled ? Pal.surface-hi : Pal.surface-well;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 8px;
+        width: root.frame-width;
+        height: root.frame-height;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Pal.outline-hover;
+        background: #050608;
+        clip: true;
+        opacity: root.card.enabled ? 1.0 : 0.4;
+        if root.has-picture: Image {
+            x: root.picture-x * parent.width;
+            y: root.picture-y * parent.height;
+            width: root.picture-w * parent.width;
+            height: root.picture-h * parent.height;
+            source: root.picture;
+            image-fit: fill;
+        }
+        for dot in root.card.dots: Dot {
+            dot: dot;
+            frame-width: root.frame-width;
+            frame-height: root.frame-height;
+        }
+    }
+    UserText {
+        x: 8px;
+        y: root.frame-height + 14px;
+        width: parent.width - 16px;
+        text: root.card.name;
+        color: root.card.enabled ? Pal.text : Pal.muted;
+        font-size: 13px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    UserText {
+        x: 8px;
+        y: root.frame-height + 32px;
+        width: parent.width - 16px;
+        height: 30px;
+        text: root.card.note;
+        color: Pal.muted;
+        font-size: 11px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    if root.card.chosen: Rectangle {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: Pal.primary;
+        Path {
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: "M 4 8.5 L 7 11.5 L 12 5";
+            stroke: Pal.on-primary;
+            stroke-width: 2px;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            if root.card.enabled {
+                root.chosen();
+            }
+        }
+    }
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    border-radius: 10px;
+    background: touch.pressed ? Pal.outline-hover : Pal.surface-hi;
+    UserText {
+        x: 6px;
+        width: parent.width - 12px;
+        text: root.text;
+        color: Pal.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component PresetChooser inherits Rectangle {
+    in property <string> title;
+    // The names of the pick list: the cards', the player's presets, then the button that saves.
+    in property <[string]> items;
+    in property <[PresetCardData]> cards;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <float> picture-x;
+    in property <float> picture-y;
+    in property <float> picture-w;
+    in property <float> picture-h;
+    // The pictures' height over their width: the window held sideways.
+    in property <float> phone-ratio: 0.46;
+    // The window's height under its camera cutout and system bars.
+    in property <length> safe-top;
+    in-out property <int> page;
+    callback picked(int);
+    callback dismissed();
+
+    property <bool> upright: root.width < root.height;
+    property <int> columns: root.upright ? 2 : 4;
+    property <int> rows: root.upright ? 2 : 1;
+    property <int> user-count: max(root.items.length - 5, 0);
+    property <int> per-page: root.upright ? 2 : 4;
+    property <int> pages: max(Math.ceil(root.user-count / root.per-page), 1);
+    property <length> header: root.upright ? 56px : 42px;
+    property <length> users-height: root.user-count > 0 ? 42px : 0px;
+    property <length> under: 56px;
+    property <length> sheet-width: min(root.width - 16px, root.upright ? 380px : 780px);
+    property <length> card-width: (root.sheet-width - 24px - (root.columns - 1) * 8px) / root.columns;
+    // The pictures give way first where the window is short.
+    property <length> room: (root.height - root.safe-top - 16px - root.header - root.users-height - root.under - (root.rows - 1) * 8px) / root.rows - 70px;
+    property <length> frame-height: max(min((root.card-width - 16px) * root.phone-ratio, root.room), 40px);
+    property <length> frame-width: root.frame-height / root.phone-ratio;
+    property <length> card-height: root.frame-height + 70px;
+    property <length> sheet-height: root.header + root.rows * root.card-height + (root.rows - 1) * 8px + root.users-height + root.under;
+
+    background: Pal.scrim;
+    TouchArea {
+        clicked => {
+            root.dismissed();
+        }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: max(root.safe-top + 8px, (parent.height - self.height) / 2);
+        width: root.sheet-width;
+        height: root.sheet-height;
+        border-radius: 16px;
+        background: Pal.surface;
+        border-width: 1px;
+        border-color: Pal.outline;
+        // Keeps a press on the sheet from reaching the backdrop.
+        TouchArea { }
+        heading := UserText {
+            x: 14px;
+            y: 10px;
+            text: root.title;
+            color: Pal.text;
+            font-size: 17px;
+            font-weight: 600;
+        }
+        UserText {
+            x: root.upright ? 14px : heading.x + heading.preferred-width + 10px;
+            y: root.upright ? 34px : 14px;
+            text: Tr.editor-presets-for-this-game;
+            color: Pal.muted;
+            font-size: 12px;
+        }
+        Rectangle {
+            x: parent.width - self.width - 10px;
+            y: 6px;
+            width: 34px;
+            height: 34px;
+            border-radius: 8px;
+            background: close.pressed ? Pal.outline-hover : Pal.surface-hi;
+            Path {
+                viewbox-width: 34;
+                viewbox-height: 34;
+                commands: "M 12 12 L 22 22 M 22 12 L 12 22";
+                stroke: Pal.text;
+                stroke-width: 2px;
+            }
+            close := TouchArea {
+                clicked => {
+                    root.dismissed();
+                }
+            }
+        }
+        for card[index] in root.cards: Card {
+            x: 12px + Math.mod(index, root.columns) * (root.card-width + 8px);
+            y: root.header + Math.floor(index / root.columns) * (root.card-height + 8px);
+            width: root.card-width;
+            height: root.card-height;
+            card: card;
+            picture: root.picture;
+            has-picture: root.has-picture;
+            picture-x: root.picture-x;
+            picture-y: root.picture-y;
+            picture-w: root.picture-w;
+            picture-h: root.picture-h;
+            frame-width: root.frame-width;
+            frame-height: root.frame-height;
+            chosen => {
+                root.picked(index);
+            }
+        }
+        // The player's own presets, a page at a time.
+        for item[index] in root.items: Button {
+            property <int> slot: index - 4 - root.page * root.per-page;
+            visible: index >= 4 && index < root.items.length - 1 && self.slot >= 0 && self.slot < root.per-page;
+            x: 12px + self.slot * ((root.sheet-width - 24px - (root.pages > 1 ? 42px : 0px)) / root.per-page);
+            y: parent.height - root.under - root.users-height + 6px;
+            width: (root.sheet-width - 24px - (root.pages > 1 ? 42px : 0px)) / root.per-page - 6px;
+            height: 34px;
+            text: item;
+            clicked => {
+                root.picked(index);
+            }
+        }
+        if root.pages > 1: Button {
+            x: parent.width - 48px;
+            y: parent.height - root.under - root.users-height + 6px;
+            width: 36px;
+            height: 34px;
+            text: ">";
+            clicked => {
+                root.page = Math.mod(root.page + 1, root.pages);
+            }
+        }
+        Button {
+            x: 12px;
+            y: parent.height - root.under + 6px;
+            width: parent.width - 24px;
+            height: 40px;
+            text: root.items.length > 0 ? root.items[root.items.length - 1] : "";
+            clicked => {
+                root.picked(root.items.length - 1);
+            }
+        }
+    }
+}

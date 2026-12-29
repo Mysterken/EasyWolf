@@ -19,6 +19,8 @@ fn editing() -> MobileApp {
         screen: (W, H),
         game_keys: Vec::new(),
         preset_dir: None,
+        preset: wolf_host::custom_controls::TouchPreset::Automatic,
+        walk_by_tap_locked_off: false,
     });
     app.editor = Some(EditorRun::new(state));
     draw(&mut app);

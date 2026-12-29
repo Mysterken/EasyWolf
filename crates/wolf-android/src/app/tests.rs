@@ -3092,6 +3092,18 @@ fn tap_modal(app: &mut MobileApp, which: wolf_host_ui::ModalSpot) {
     tap_at(app, at);
 }
 
+/// Turns the wheel over the open modal until `spot` is well inside the window.
+fn scroll_to(app: &mut MobileApp, spot: wolf_host_ui::ModalSpot) {
+    // The modal may stand as a drawer at one side: the wheel must turn over the modal itself.
+    app.pointer_at = (modal_spot(app, spot).0, f64::from(app.screen.1) / 2.0);
+    for _ in 0..40 {
+        if modal_spot(app, spot).1 < f64::from(app.screen.1) * 0.7 {
+            break;
+        }
+        app.on_wheel(winit::event::MouseScrollDelta::LineDelta(0.0, -2.0));
+    }
+}
+
 /// Opens the settings of a running game with the system Back button.
 fn tap_gear_of(app: &mut MobileApp) {
     let back = Key::Named(NamedKey::BrowserBack);
@@ -3132,6 +3144,7 @@ fn game_settings_of_the_action_sheet_are_kept_for_that_game_alone() {
     open_game_settings(&mut rig.app);
     assert_eq!(rig.app.session.context(), &game_zero_context());
     assert!(!rig.app.session.settings().left_handed);
+    scroll_to(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     assert!(rig.app.session.settings().left_handed);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Close);
@@ -3199,6 +3212,7 @@ fn a_game_runs_with_its_overrides_and_the_library_goes_back_to_the_systems() {
     // The gear of the game edits the game's file, and its button returns to the library.
     tap_gear_of(&mut rig.app);
     assert!(rig.app.session.is_open());
+    scroll_to(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     assert!(!rig.app.session.settings().left_handed);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Return);
@@ -6224,6 +6238,7 @@ mod settings_wiring {
     fn a_finger_that_slides_off_a_switch_edits_nothing_and_a_tap_flips_it_once() {
         let (mut app, _kept) = app_with(None);
         tap_gear(&mut app, 1);
+        scroll_to(&mut app, ModalSpot::LeftHanded);
         let (x, y) = spot(&mut app, ModalSpot::LeftHanded);
         // Pressed on the switch, the finger slides away and lifts elsewhere on the card.
         app.on_touch(2, TouchPhase::Started, x, y);
@@ -6248,6 +6263,7 @@ mod settings_wiring {
     fn a_finger_dragged_along_a_slider_sets_it_and_a_press_does_not_repeat() {
         let (mut app, _kept) = app_with(None);
         tap_gear(&mut app, 1);
+        scroll_to(&mut app, ModalSpot::OpacityLeft);
         let (left, y) = spot(&mut app, ModalSpot::OpacityLeft);
         let (right, _) = spot(&mut app, ModalSpot::OpacityRight);
         app.on_touch(2, TouchPhase::Started, left, y);
@@ -7041,14 +7057,7 @@ mod custom_controls {
 
     /// Scrolls the Controls tab until `spot` is on the screen and presses it.
     fn tap_scrolled(app: &mut MobileApp, spot: wolf_host_ui::ModalSpot) {
-        // The modal may stand as a drawer at one side: the wheel must turn over the modal itself.
-        app.pointer_at = (modal_spot(app, spot).0, f64::from(app.screen.1) / 2.0);
-        for _ in 0..40 {
-            if modal_spot(app, spot).1 < f64::from(app.screen.1) * 0.8 {
-                break;
-            }
-            app.on_wheel(winit::event::MouseScrollDelta::LineDelta(0.0, -2.0));
-        }
+        scroll_to(app, spot);
         tap_modal(app, spot);
     }
 
@@ -7091,6 +7100,22 @@ mod custom_controls {
         rig.app.show_library();
         assert!(rig.app.session.gamepad_bindings().is_empty());
         assert!(!rig.app.hardware_keys.any());
+    }
+
+    #[test]
+    fn the_tap_to_walk_preset_walks_by_tapping_with_the_setting_off() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let file = controls_file(&games);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(games.0.join("GameSettings/game-0.ini"), "tap_to_walk=0\n").unwrap();
+        let mut profile = CustomControlsProfile::new();
+        profile.preset = wolf_host::custom_controls::TouchPreset::TapToWalk;
+        save_profile(&file, &profile).unwrap();
+        rig.app.start_game(0);
+        assert!(!rig.app.player_settings().tap_to_walk);
+        assert!(rig.app.host.tap_to_walk);
+        assert!(!rig.app.tracker.shows_dpad());
     }
 
     #[test]

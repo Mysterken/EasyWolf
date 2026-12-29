@@ -146,6 +146,33 @@ impl SettingText for PadLayout {
     }
 }
 
+/// Where Confirm, Cancel and Dash sit among the on-screen buttons. The controller's buttons are
+/// their own setting ([`PlayerSettings::pad_confirm_cancel_swap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonLayout {
+    /// Confirm at the bottom, Cancel on the right.
+    #[default]
+    Standard,
+    /// Confirm on the right, Cancel at the bottom.
+    ConfirmRight,
+}
+
+impl SettingText for ButtonLayout {
+    fn as_text(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::ConfirmRight => "confirm_right",
+        }
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        let text = text.trim();
+        [Self::Standard, Self::ConfirmRight]
+            .into_iter()
+            .find(|layout| layout.as_text().eq_ignore_ascii_case(text))
+    }
+}
+
 /// The directional control presented on touch screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DpadStyle {
@@ -470,6 +497,8 @@ pub struct PlayerSettings {
     pub pad_scale: f32,
     /// The D-pad and the action cluster swap sides.
     pub left_handed: bool,
+    /// Which of the on-screen buttons is Confirm.
+    pub button_layout: ButtonLayout,
     /// Vibration feedback on the buttons and on drags: the Android vibrator, a desktop gamepad's
     /// rumble.
     pub haptics: bool,
@@ -609,6 +638,7 @@ impl Default for PlayerSettings {
             pad_opacity: PAD_OPACITY.2,
             pad_scale: PAD_SCALE.2,
             left_handed: false,
+            button_layout: ButtonLayout::default(),
             haptics: true,
             pad_confirm_cancel_swap: false,
             key_confirm: DEFAULT_KEYS.0,
@@ -760,6 +790,10 @@ impl PlayerSettings {
                 settings.pad_scale = parse_float(value, (PAD_SCALE.0, PAD_SCALE.1, base.pad_scale))
             }
             "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
+            "button_layout" => {
+                settings.button_layout =
+                    ButtonLayout::from_text(value).unwrap_or(defaults.button_layout);
+            }
             "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
             "pad_confirm_cancel_swap" => {
                 settings.pad_confirm_cancel_swap =
@@ -899,6 +933,7 @@ impl PlayerSettings {
              pad_opacity={:.2}\n\
              pad_scale={:.2}\n\
              left_handed={}\n\
+             button_layout={}\n\
              haptics={}\n\
              pad_confirm_cancel_swap={}\n\
              key_confirm={}\n\
@@ -941,6 +976,7 @@ impl PlayerSettings {
             clamp_float(self.pad_opacity, PAD_OPACITY),
             clamp_float(self.pad_scale, PAD_SCALE),
             u8::from(self.left_handed),
+            self.button_layout.as_text(),
             u8::from(self.haptics),
             u8::from(self.pad_confirm_cancel_swap),
             valid_key(self.key_confirm, DEFAULT_KEYS.0),

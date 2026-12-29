@@ -10,6 +10,7 @@ import { UserText } from "../user_text.slint";
 import { Pal } from "../palette.slint";
 import { ModalButton } from "../widgets.slint";
 import { Tr } from "tr.slint";
+import { PresetCardData, PresetChooser } from "presets.slint";
 
 // The height of the toolbar and of each row of the inspector, in logical pixels.
 global Bars {
@@ -149,8 +150,20 @@ export component TouchEditor inherits Window {
     in property <length> popup-tabs-y: 34px;
     in property <length> popup-chips-y: 34px;
 
+    // The presets chooser, in the picker's place (`popup` 2): its cards and the paused game.
+    in property <[PresetCardData]> preset-cards;
+    in property <image> preset-picture;
+    in property <bool> preset-has-picture;
+    in property <float> preset-picture-x;
+    in property <float> preset-picture-y;
+    in property <float> preset-picture-w;
+    in property <float> preset-picture-h;
+    in property <float> preset-phone-ratio: 0.46;
+    // The window's height under its camera cutout and system bars: the toolbar starts below it.
+    in property <length> safe-top;
+
     // Where the chrome is, so the host knows which fingers are its own.
-    out property <length> toolbar-height: Bars.toolbar + (root.status != "" ? 16px : 0px);
+    out property <length> toolbar-height: root.safe-top + Bars.toolbar + (root.status != "" ? 16px : 0px);
     out property <length> inspector-height: root.has-inspector ? (root.dpad ? Bars.row + 2 * Bars.pad : 2 * Bars.row + 3 * Bars.pad) : 0px;
     out property <length> inspector-y: root.inspector-top ? root.toolbar-height : root.height - root.inspector-height;
 
@@ -222,6 +235,8 @@ export component TouchEditor inherits Window {
             background: Pal.outline;
         }
         VerticalLayout {
+            // The bar's ground reaches the window's top; its buttons start under the cutout.
+            padding-top: root.safe-top;
             HorizontalLayout {
                 height: Bars.toolbar;
                 padding: Bars.pad;
@@ -358,8 +373,30 @@ export component TouchEditor inherits Window {
         }
     }
 
+    if root.popup == 2: PresetChooser {
+        width: root.width;
+        height: root.height;
+        safe-top: root.safe-top;
+        title: root.popup-title;
+        items: root.popup-items;
+        cards: root.preset-cards;
+        picture: root.preset-picture;
+        has-picture: root.preset-has-picture;
+        picture-x: root.preset-picture-x;
+        picture-y: root.preset-picture-y;
+        picture-w: root.preset-picture-w;
+        picture-h: root.preset-picture-h;
+        phone-ratio: root.preset-phone-ratio;
+        picked(index) => {
+            root.popup-picked(index);
+        }
+        dismissed => {
+            root.popup-dismissed();
+        }
+    }
+
     // The picker sheet over a dimmed window: a press outside the sheet dismisses it.
-    if root.popup != 0: Rectangle {
+    if root.popup != 0 && root.popup != 2: Rectangle {
         width: root.width;
         height: root.height;
         background: Pal.scrim;

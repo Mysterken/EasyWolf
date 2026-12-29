@@ -51,6 +51,7 @@ export component SettingsModal inherits Window {
     in-out property <float> pad-opacity: 0.5;
     in-out property <float> pad-scale: 1.0;
     in-out property <bool> left-handed: false;
+    in-out property <int> button-layout: 0; // 0 Standard, 1 Confirm on the right
     in-out property <bool> haptics: true;
 
     // Touch
@@ -227,8 +228,11 @@ export component SettingsModal inherits Window {
     property <length> header: 56px;
     // The recessed strip of the profile under the header.
     property <length> banner: root.single-page ? 0px : 32px;
-    // The room of the bar of tabs: the bar itself is 44 pixels high.
-    property <length> tabs: root.single-page ? 0px : 54px;
+    // A sheet too narrow for five names beside their icons puts each icon above its name.
+    property <bool> stacked-tabs: (root.side-drawer ? root.drawer-width : root.modal-width) - 24px < root.tab-entries.length * 100px;
+    // The room of the bar of tabs, 10 pixels more than the bar.
+    property <length> tab-bar: root.stacked-tabs ? 54px : 44px;
+    property <length> tabs: root.single-page ? 0px : root.tab-bar + 10px;
     property <length> footer: 56px;
     // The height each page takes on the flat sheet, and the sheet's.
     property <length> controls-span: root.single-page && Shown.controls-page ? controls-tab.natural-height : 0px;
@@ -428,7 +432,8 @@ export component SettingsModal inherits Window {
             x: 12px;
             y: root.header + root.banner + (root.tabs - self.height) / 2;
             width: parent.width - 24px;
-            height: 44px;
+            height: root.tab-bar;
+            stacked: root.stacked-tabs;
             entries: root.tab-entries;
             current <=> root.active-tab;
         }
@@ -468,9 +473,11 @@ export component SettingsModal inherits Window {
                     haptics <=> root.haptics;
                     key-cancel-index <=> root.key-cancel-index;
                     key-confirm-index <=> root.key-confirm-index;
+                    sideways: root.width > root.height;
                     key-names: root.key-names;
                     key-sub-index <=> root.key-sub-index;
                     left-handed <=> root.left-handed;
+                    button-layout <=> root.button-layout;
                     pad-layout <=> root.pad-layout;
                     pad-opacity <=> root.pad-opacity;
                     pad-scale <=> root.pad-scale;

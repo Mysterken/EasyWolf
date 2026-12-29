@@ -458,76 +458,20 @@ fn a_momentary_button_is_held_only_while_down() {
 }
 
 #[test]
-fn the_built_in_presets_have_the_buttons_they_promise() {
-    let targets = |controls: &[TouchControlSpec]| -> Vec<ControlTarget> {
-        controls
-            .iter()
-            .filter_map(|c| match &c.kind {
-                TouchControlKind::Button { target, .. } => Some(*target),
-                TouchControlKind::Dpad => None,
-            })
-            .collect()
-    };
-    let has_dpad =
-        |controls: &[TouchControlSpec]| controls.iter().any(|c| c.kind == TouchControlKind::Dpad);
-    assert_eq!(BuiltInPreset::Auto.touch_layout(false), None);
-    let classic = BuiltInPreset::ClassicRpg.touch_layout(false).unwrap();
-    for controls in [&classic.portrait, &classic.landscape] {
-        assert!(has_dpad(controls));
-        assert_eq!(
-            targets(controls),
-            [
-                ControlTarget::Confirm,
-                ControlTarget::Cancel,
-                ControlTarget::Sub
-            ]
-        );
+fn a_preset_is_kept_by_name_and_no_preset_reads_as_automatic() {
+    for preset in TouchPreset::ALL {
+        let profile = CustomControlsProfile {
+            preset,
+            ..CustomControlsProfile::new()
+        };
+        assert_eq!(profile.is_empty(), preset == TouchPreset::Automatic);
+        let read = CustomControlsProfile::from_toml(&profile.to_toml());
+        assert_eq!(read, profile, "{}", preset.key());
+        assert_eq!(TouchPreset::from_key(preset.key()), Some(preset));
     }
-    let action = BuiltInPreset::ActionHorror.touch_layout(false).unwrap();
-    let dash = action
-        .landscape
-        .iter()
-        .find_map(|c| match &c.kind {
-            TouchControlKind::Button {
-                target: ControlTarget::Dash,
-                behavior,
-                ..
-            } => Some(*behavior),
-            _ => None,
-        })
-        .expect("a Dash button");
-    assert_eq!(dash, ButtonBehavior::Toggle);
-    let touch = BuiltInPreset::TouchFirst.touch_layout(false).unwrap();
-    assert!(!has_dpad(&touch.landscape) && !has_dpad(&touch.portrait));
-    assert_eq!(
-        targets(&touch.landscape),
-        [ControlTarget::Confirm, ControlTarget::Cancel]
-    );
-    assert_eq!(
-        BuiltInPreset::from_name(" classic rpg "),
-        Some(BuiltInPreset::ClassicRpg)
-    );
-    assert_eq!(BuiltInPreset::from_name("nope"), None);
-    for preset in BuiltInPreset::ALL {
-        assert!(!preset.description().is_empty());
-        let profile = preset.profile(false);
-        assert_eq!(
-            CustomControlsProfile::from_toml(&profile.to_toml()),
-            profile
-        );
-    }
-}
-
-#[test]
-fn applying_a_preset_keeps_the_controller_bindings() {
-    let mut profile = rich_profile();
-    let bindings = profile.gamepad.clone();
-    BuiltInPreset::TouchFirst.apply_to(&mut profile, false);
-    assert_eq!(profile.gamepad, bindings);
-    assert_eq!(profile.touch.as_ref().map(|t| t.landscape.len()), Some(2));
-    BuiltInPreset::Auto.apply_to(&mut profile, false);
-    assert_eq!(profile.touch, None);
-    assert_eq!(profile.gamepad, bindings);
+    let old = CustomControlsProfile::from_toml("version = 1\n[touch]\n");
+    assert_eq!(old.preset, TouchPreset::Automatic);
+    assert_eq!(TouchPreset::from_key("Classic RPG"), None);
 }
 
 #[test]
@@ -605,7 +549,10 @@ fn presets_are_saved_listed_replaced_and_deleted() {
     let profile = rich_profile();
     let slug = save_user_preset(&folder, "Zed's Layout!", &profile).unwrap();
     assert_eq!(slug, "zed-s-layout");
-    let other = BuiltInPreset::TouchFirst.profile(false);
+    let other = CustomControlsProfile {
+        preset: TouchPreset::Simple,
+        ..CustomControlsProfile::new()
+    };
     save_user_preset(&folder, "alpha", &other).unwrap();
     let listed = list_user_presets(&folder);
     assert_eq!(

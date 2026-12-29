@@ -6,8 +6,14 @@ use slint::Model;
 
 const SIZE: (u32, u32) = (960, 540);
 
+/// The Controls tab without its Button layout tiles, so that the switches and sliders these tests
+/// work are all in the window.
 fn overlay(settings: &PlayerSettings) -> SlintOverlay {
-    let mut overlay = SlintOverlay::new(settings, &[], SettingsTab::Controls);
+    let policy = wolf_host::pack_config::PackConfig::parse(
+        "preset = \"full\"\n[ui]\nhidden_settings = [\"button_layout\"]\n",
+    )
+    .resolve(wolf_host::pack_config::TargetPlatform::Desktop);
+    let mut overlay = SlintOverlay::with_policy(settings, &[], SettingsTab::Controls, policy);
     overlay.resize(SIZE.0, SIZE.1);
     overlay
 }
@@ -1196,7 +1202,8 @@ fn the_selected_row_gets_a_ring_that_moves_nothing() {
 
     // Row 3 of the Controls tab is Pad Opacity.
     overlay.show(&settings, SettingsTab::Controls, Some(3));
-    assert_eq!(overlay.ui.get_focused_row(), 3);
+    // The frames number the rows with the hidden one counted.
+    assert_eq!(overlay.ui.get_focused_row(), 4);
     let ringed = frame(&mut overlay);
     let (left, top, right, bottom) = changed_box(&plain, &ringed).expect("a ring is drawn");
     // Around the opacity slider and nothing else: the row above and the one below are not touched.
@@ -1316,14 +1323,14 @@ fn a_finger_on_the_modal_takes_the_ring_away() {
     let settings = PlayerSettings::default();
     let mut overlay = overlay(&settings);
     overlay.show(&settings, SettingsTab::Controls, Some(2));
-    assert_eq!(overlay.ui.get_focused_row(), 2);
+    assert_eq!(overlay.ui.get_focused_row(), 3);
     overlay.set_focused_row(None);
     assert_eq!(overlay.ui.get_focused_row(), -1);
     // A settle (a tap's release) keeps what the host last said.
     overlay.show(&settings, SettingsTab::Controls, Some(3));
     let mut edited = settings.clone();
     overlay.store(&mut edited, true);
-    assert_eq!(overlay.ui.get_focused_row(), 3);
+    assert_eq!(overlay.ui.get_focused_row(), 4);
 }
 
 #[test]

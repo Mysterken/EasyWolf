@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::settings::{
-    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, KEY_CODE, PadLayout,
+    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, KEY_CODE, PadLayout,
     PlayerSettings, PortraitPosition, ScaleMode, SettingText, TapDashMode, ThemeMode, UiSize,
     VsyncMode, is_plain_file_name, parse_flag,
 };
@@ -43,6 +43,7 @@ const SETTINGS: &[(&str, Kind)] = &[
     ("pad_opacity", Kind::Decimal),
     ("pad_scale", Kind::Decimal),
     ("left_handed", Kind::Flag),
+    ("button_layout", Kind::Word(names::<ButtonLayout>)),
     ("haptics", Kind::Flag),
     ("pad_confirm_cancel_swap", Kind::Flag),
     ("key_confirm", Kind::KeyCode),

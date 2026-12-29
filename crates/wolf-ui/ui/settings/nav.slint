@@ -13,38 +13,49 @@ export struct TabEntry {
     id: int,
 }
 
+// The icon of the tab at place `index`.
+component TabIcon inherits HorizontalLayout {
+    in property <int> index;
+    in property <bool> active;
+    if root.index == 0: GamepadTabIcon {
+        fg: root.active ? Pal.on-primary : Pal.muted;
+    }
+    if root.index == 1: TouchTabIcon {
+        fg: root.active ? Pal.on-primary : Pal.muted;
+    }
+    if root.index == 2: DisplayTabIcon {
+        fg: root.active ? Pal.on-primary : Pal.muted;
+    }
+    if root.index == 3: AudioTabIcon {
+        fg: root.active ? Pal.on-primary : Pal.muted;
+    }
+    if root.index >= 4: SystemTabIcon {
+        fg: root.active ? Pal.on-primary : Pal.muted;
+    }
+}
+
 // One tab of the navigation: its icon and title, white on the bar's gliding pill when it is the active one.
 export component TabPill inherits Rectangle {
     in property <string> title;
     in property <bool> active;
     // The place of the tab, which picks its icon: 0 Controls, 1 Touch, 2 Display, 3 Audio, 4 System.
     in property <int> index;
+    in property <bool> stacked;
     callback clicked();
     border-radius: 8px;
     // The active tab has no ground of its own: the bar's pill moves under it (see `GlidePill`). The
     // label flips in the frame of the tap and takes no hover tint (see SegmentedChoice).
     background: (!root.active && touch.pressed) ? Pal.surface-hi : transparent;
-    HorizontalLayout {
+    if !root.stacked: HorizontalLayout {
         alignment: center;
         spacing: 6px;
         padding-left: 4px;
         padding-right: 4px;
         VerticalLayout {
             alignment: center;
-            if root.index == 0: GamepadTabIcon {
-                fg: root.active ? Pal.on-primary : Pal.muted;
-            }
-            if root.index == 1: TouchTabIcon {
-                fg: root.active ? Pal.on-primary : Pal.muted;
-            }
-            if root.index == 2: DisplayTabIcon {
-                fg: root.active ? Pal.on-primary : Pal.muted;
-            }
-            if root.index == 3: AudioTabIcon {
-                fg: root.active ? Pal.on-primary : Pal.muted;
-            }
-            if root.index >= 4: SystemTabIcon {
-                fg: root.active ? Pal.on-primary : Pal.muted;
+            TabIcon {
+                index: root.index;
+                active: root.active;
             }
         }
         UserText {
@@ -54,6 +65,28 @@ export component TabPill inherits Rectangle {
             font-weight: root.active ? 600 : 400;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    // Five tabs across a phone: the icon above the name.
+    if root.stacked: VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        padding-left: 2px;
+        padding-right: 2px;
+        HorizontalLayout {
+            alignment: center;
+            TabIcon {
+                index: root.index;
+                active: root.active;
+            }
+        }
+        UserText {
+            text: root.title;
+            color: root.active ? Pal.on-primary : Pal.muted;
+            font-size: 11px;
+            font-weight: root.active ? 600 : 400;
+            horizontal-alignment: center;
             overflow: elide;
         }
     }
@@ -71,6 +104,8 @@ export component TabBar inherits Rectangle {
     in property <[TabEntry]> entries;
     in-out property <int> current;
     property <length> min-tab: 100px;
+    // Each icon above its name: the tabs then share the width, none scrolled away.
+    in property <bool> stacked;
     // Where the active tab stands in the strip, told by the tab itself (the tabs share the width by
     // their content, so only the layout knows their slots).
     property <length> slot-x: 0px;
@@ -92,7 +127,7 @@ export component TabBar inherits Rectangle {
         y: 3px;
         width: parent.width - 6px;
         height: parent.height - 6px;
-        content-width: max(self.width, root.entries.length * root.min-tab);
+        content-width: root.stacked ? self.width : max(self.width, root.entries.length * root.min-tab);
         content-height: self.height;
         GlidePill {
             y: 0px;
@@ -110,6 +145,7 @@ export component TabBar inherits Rectangle {
                 title: entry.title;
                 index: entry.id;
                 active: entry.id == root.current;
+                stacked: root.stacked;
                 horizontal-stretch: 1;
                 init => {
                     if (self.active) {

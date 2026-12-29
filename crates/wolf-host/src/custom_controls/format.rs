@@ -37,6 +37,7 @@
 //! Reading never fails: a line that makes no sense is skipped, an entry that cannot be a control
 //! or a binding is dropped, and every value is clamped by the `sanitized` methods of the model.
 
+use super::TouchPreset;
 use super::{
     AnchorCorner, ButtonBehavior, ButtonShape, ControlTarget, CustomControlsProfile,
     GamepadBinding, OrientationLayout, PROFILE_VERSION, TouchControlKind, TouchControlSpec,
@@ -63,6 +64,9 @@ pub fn to_toml(profile: &CustomControlsProfile, name: Option<&str>) -> String {
     if let Some(name) = name.map(clean_name).filter(|name| !name.is_empty()) {
         out.push_str(&format!("name = {}\n", quote(&name)));
     }
+    if profile.preset != TouchPreset::Automatic {
+        out.push_str(&format!("preset = {}\n", quote(profile.preset.key())));
+    }
     if let Some(layout) = &profile.touch {
         out.push_str("\n[touch]\n");
         write_controls(&mut out, "touch.portrait", &layout.portrait);
@@ -86,9 +90,16 @@ pub fn from_toml(text: &str) -> ParsedProfile {
     let mut name = None;
     let mut touch: Option<OrientationLayout> = None;
     let mut gamepad = Vec::new();
+    let mut preset = TouchPreset::default();
     for table in &tables {
         match table.path.as_str() {
-            "" => name = table.text("name").map(clean_name).filter(|n| !n.is_empty()),
+            "" => {
+                name = table.text("name").map(clean_name).filter(|n| !n.is_empty());
+                preset = table
+                    .text("preset")
+                    .and_then(TouchPreset::from_key)
+                    .unwrap_or_default();
+            }
             "touch" => {
                 touch.get_or_insert_with(OrientationLayout::default);
             }
@@ -109,6 +120,7 @@ pub fn from_toml(text: &str) -> ParsedProfile {
         version: PROFILE_VERSION,
         touch,
         gamepad,
+        preset,
     }
     .sanitized();
     ParsedProfile { name, profile }

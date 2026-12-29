@@ -29,7 +29,7 @@ mod tests;
 pub use catalog::{CatalogGroup, KeyPicker, TargetCategory};
 pub use format::{ParsedProfile, from_toml, to_toml};
 pub use presets::{
-    BuiltInPreset, UserPreset, default_orientation_layout, delete_user_preset, list_user_presets,
+    TouchPreset, UserPreset, default_orientation_layout, delete_user_preset, list_user_presets,
     load_profile, save_profile, save_user_preset, slugify,
 };
 
@@ -562,6 +562,9 @@ pub struct CustomControlsProfile {
     pub touch: Option<OrientationLayout>,
     /// The controller buttons that are rebound; the others keep their usual job.
     pub gamepad: Vec<GamepadBinding>,
+    /// Which on-screen controls the game has when [`Self::touch`] is `None`. A layout the player
+    /// edited keeps the preset it began from, for how the game is then walked.
+    pub preset: TouchPreset,
 }
 
 impl Default for CustomControlsProfile {
@@ -577,12 +580,13 @@ impl CustomControlsProfile {
             version: PROFILE_VERSION,
             touch: None,
             gamepad: Vec::new(),
+            preset: TouchPreset::Automatic,
         }
     }
 
     /// Whether the profile changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.touch.is_none() && self.gamepad.is_empty()
+        self.touch.is_none() && self.gamepad.is_empty() && self.preset == TouchPreset::Automatic
     }
 
     /// The binding of the button `code`, if it is rebound.
