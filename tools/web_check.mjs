@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Loads the built browser player in a headless Chrome and checks what only a browser can show:
 // the overlay is copied to its canvas only when it changes, both canvases come back after a lost
-// graphics context or a hidden page, an archive's byte ranges skip the browser's HTTP cache, and a
+// graphics context or a hidden page, the two panels over a game open, scroll, resize and close and
+// keep their moments across a reload, an archive's byte ranges skip the browser's HTTP cache, and a
 // folder's files are fetched at addresses that name their contents.
 //
 // Build first (crates/wolf-web/build.sh), then: node tools/web_check.mjs [PAGE_DIR]
@@ -126,7 +127,7 @@ async function browser(profile) {
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
   const evaluate = async (expression) =>
-    (await page("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    (await page("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
   const close = async () => {
     await send("Browser.close").catch(() => {});
     await sleep(500);
@@ -205,6 +206,69 @@ async function repaints(chrome, state) {
   check(hidden && await shows(chrome, before), `the screen is back after a hidden page, settings ${state}`);
 }
 
+/** Presses the key `code` once. */
+async function press(chrome, code, keyCode) {
+  for (const type of ["keyDown", "keyUp"]) {
+    await chrome.page("Input.dispatchKeyEvent", { type, code, key: code, windowsVirtualKeyCode: keyCode });
+  }
+}
+
+/** The moments the page keeps. */
+const KEPT = `caches.keys().then(async (names) => {
+  let count = 0;
+  for (const name of names.filter((name) => name.startsWith("easywolf-moments:"))) {
+    count += (await (await caches.open(name)).keys()).length;
+  }
+  return count;
+})`;
+
+/**
+ * "Save anywhere" and "Message history" over the built-in room: each opens, is repainted like the
+ * settings and closes back to the game, and the moments saved are kept across a reload.
+ */
+async function panels(chrome, open) {
+  const closed = await settled(chrome);
+  for (const [name, code, keyCode] of [["message history", "PageUp", 33], ["save anywhere", "PageDown", 34]]) {
+    await press(chrome, code, keyCode);
+    const opened = await settled(chrome);
+    check(opened !== closed, `${code} opens ${name}`);
+    await repaints(chrome, `${name} open`);
+    await press(chrome, code, keyCode);
+    check(await shows(chrome, closed), `${name} closes back to the game`);
+  }
+
+  await press(chrome, "PageDown", 34);
+  const empty = await settled(chrome);
+  await press(chrome, "ArrowDown", 40);
+  for (let count = 1; count <= 6; count++) {
+    await press(chrome, "Enter", 13);
+    await until(`moment ${count}`, async () => (await chrome.evaluate(KEPT)) >= count);
+    await settled(chrome);
+  }
+  check((await settled(chrome)) !== empty, "a saved moment is listed");
+
+  const copies = await chrome.evaluate("window.__copies");
+  await chrome.page("Emulation.setDeviceMetricsOverride",
+    { width: 400, height: 640, deviceScaleFactor: 1, mobile: false });
+  const redrawn = await until("a copy after a resize",
+    async () => (await chrome.evaluate("window.__copies")) > copies).then(() => true, () => false);
+  check(redrawn, "an open panel is drawn again after a resize, with no input");
+  const tall = await settled(chrome);
+  await chrome.page("Input.dispatchMouseEvent",
+    { type: "mouseWheel", x: 200, y: 480, deltaX: 0, deltaY: 400 });
+  check((await settled(chrome)) !== tall, "the list scrolls on a resized page");
+  await repaints(chrome, "sheet scrolled");
+  await chrome.page("Emulation.clearDeviceMetricsOverride");
+
+  await open("?game=/room/&soundfont=&font=");
+  await until("the overlay", () => chrome.evaluate("window.__copies > 0"));
+  await settled(chrome);
+  check((await chrome.evaluate(KEPT)) === 6, "the moments are kept after a reload");
+  await press(chrome, "PageDown", 34);
+  check((await settled(chrome)) !== empty, "and are listed after a reload");
+  await press(chrome, "PageDown", 34);
+}
+
 async function main() {
   if (!existsSync(join(WEB, "pkg/wolf_web_bg.wasm"))) {
     throw new Error("crates/wolf-web/pkg is not built; run crates/wolf-web/build.sh first");
@@ -250,6 +314,8 @@ async function main() {
     const resized = await until("a copy after a resize",
       async () => (await chrome.evaluate("window.__copies")) > copied).then(() => true, () => false);
     check(resized, "a resized overlay is copied again");
+    await chrome.page("Emulation.clearDeviceMetricsOverride");
+    await panels(chrome, open);
 
     asked.length = 0;
     await open("?stream=/zip/game.zip&soundfont=&font=");

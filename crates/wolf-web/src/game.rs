@@ -580,6 +580,7 @@ impl WebGame {
             session,
             storage,
             overlay,
+            overlay_size: (0, 0),
             modal_pointers: HashSet::new(),
             quick_pointers: HashSet::new(),
             modal_pad: None,

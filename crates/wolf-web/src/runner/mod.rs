@@ -63,6 +63,9 @@ pub(super) struct Runner {
     pub(super) panel_pointers: HashMap<u64, (i32, i32)>,
     /// The overlay changed and has to be drawn again, ticks or not.
     pub(super) overlay_dirty: bool,
+    /// The size the overlay was last drawn at: a standing game is drawn again when the page's
+    /// size leaves it.
+    pub(super) overlay_size: (u32, u32),
     /// The no-clip chord (`Alt+Ctrl`): while held, no-clip besides the developer setting.
     pub(super) no_clip_chord: NoClipChord,
     /// A developer fast-forward key (`F5`, backquote) is held.
@@ -166,10 +169,13 @@ impl Runner {
         }
         if ticks == 0 || stands_still {
             self.audio.pump();
+            // No tick draws after a resize behind a modal: both canvases are drawn here.
+            let resized = stands_still && self.overlay.buffer_size() != self.overlay_size;
+            self.overlay_dirty |= resized;
             // A display faster than the game shows the motion between its ticks.
             if !stands_still && self.host.has_visual_motion() {
                 self.draw_game_frame(now);
-            } else if self.presenter.awaits_repaint() {
+            } else if resized || self.presenter.awaits_repaint() {
                 // The game stands still behind the modal, but a restored context is blank.
                 self.present_frame();
             }
@@ -255,6 +261,7 @@ impl Runner {
     /// the settings and the gear.
     pub(super) fn refresh_overlay(&mut self) {
         let (width, height) = self.overlay.buffer_size();
+        self.overlay_size = (width, height);
         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
         let stats = self.host.overlay_stats(detailed);
         let layer = self
