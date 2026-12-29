@@ -61,7 +61,9 @@ impl fmt::Display for GoBackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Moment(problem) => problem.message(),
-            Self::NotKept => "This moment cannot be kept. Go back anyway?",
+            Self::NotKept => {
+                "The place where you are now could not be saved and will be lost. Go back anyway?"
+            }
         })
     }
 }

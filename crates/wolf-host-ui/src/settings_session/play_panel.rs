@@ -36,7 +36,10 @@ impl Question {
     const fn words(&self) -> (&'static str, &'static str) {
         match self {
             Self::Remove(_) => ("Remove this moment? It cannot be brought back.", "Remove"),
-            Self::GoBackUnkept(_) => ("This moment cannot be kept. Go back anyway?", "Go back"),
+            Self::GoBackUnkept(_) => (
+                "The place where you are now could not be saved and will be lost. Go back anyway?",
+                "Go back",
+            ),
         }
     }
 }
