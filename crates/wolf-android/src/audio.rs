@@ -226,6 +226,10 @@ forward_audio_engine!(AndroidAudio, player);
 
 /// The game's files, as the sound library reads them: a sound named by the game is `Data/<name>`,
 /// else its file name in the `fallback` folder.
+/// A sound effect that would take more than this once decoded is decoded as it plays: some 6 s
+/// of CD stereo, tens of milliseconds of decoding on a phone.
+const STREAM_EFFECTS_OVER: usize = 2 << 20;
+
 struct AndroidFiles {
     files: Option<Arc<dyn GameFiles>>,
 }
@@ -274,8 +278,12 @@ impl AndroidAudio {
     /// Resolves and decodes files but never opens a device; MIDI is skipped
     /// until [`AndroidAudio::with_soundfont`] names a SoundFont.
     pub fn silent(files: Option<Arc<dyn GameFiles>>) -> Self {
+        let mut player = SoundPlayer::new(AndroidFiles { files });
+        player
+            .library_mut()
+            .set_stream_over(Some(STREAM_EFFECTS_OVER));
         Self {
-            player: SoundPlayer::new(AndroidFiles { files }),
+            player,
             soundfont: None,
         }
     }

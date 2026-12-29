@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use rodio::source::ChannelVolume;
 use rodio::{Player, Source};
 use wolf_core::{BgmTrack, SoundEffect, VideoAudio, VideoAudioState};
-use wolf_host::native_audio::{PcmSource, SoundFiles, SoundLibrary, VideoVoices, pan_gains};
+use wolf_host::native_audio::{SoundFiles, SoundLibrary, VideoVoices, pan_gains};
 
 use super::{Effect, SoundOutput};
 
@@ -95,13 +95,11 @@ impl<E: Effect> Voices<E> {
         F: SoundFiles,
         O: SoundOutput<Effect = E>,
     {
-        let Some(decoded) = library.decode(&sound.file, "SE") else {
+        let Some(source) = library.effect(&sound.file, "SE") else {
             return;
         };
         let (left, right) = pan_gains(sound.pan);
-        let source = PcmSource::new(&decoded)
-            .amplify(sound.volume)
-            .speed(sound.pitch);
+        let source = source.amplify(sound.volume).speed(sound.pitch);
         let panned = ChannelVolume::new(source, vec![left, right]);
         let mut sounds = self.sounds.borrow_mut();
         // Channel 0 has one handle per file, so a replay restarts it; other
@@ -242,3 +240,6 @@ mod tests {
         assert_eq!(playing.active_sounds(), 0);
     }
 }
+
+#[cfg(test)]
+mod streaming_tests;

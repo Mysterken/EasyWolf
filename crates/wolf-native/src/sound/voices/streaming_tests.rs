@@ -1,0 +1,205 @@
+//! A long sound effect decoded as it plays sounds as the same file decoded beforehand.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use pretty_assertions::assert_eq;
+use rodio::queue::SourcesQueueOutput;
+use rodio::source::UniformSourceIterator;
+use rodio::{ChannelCount, SampleRate};
+use wolf_core::AudioMixer;
+
+use super::*;
+
+/// One file, a stereo ramp that never repeats, and a count of the times it is read.
+struct Files {
+    wav: Vec<u8>,
+    reads: Rc<Cell<usize>>,
+}
+
+impl SoundFiles for Files {
+    fn candidates(&self, relative: &str, _: &str) -> Vec<String> {
+        vec![relative.to_owned()]
+    }
+
+    fn read(&self, _: &str) -> Result<Vec<u8>, String> {
+        self.reads.set(self.reads.get() + 1);
+        Ok(self.wav.clone())
+    }
+}
+
+fn wav() -> Vec<u8> {
+    let (rate, frames) = (44_100_u32, 20_000_u32);
+    let data = frames * 4;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    bytes.extend([1, 0, 2, 0]);
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * 4).to_le_bytes());
+    bytes.extend([4, 0, 16, 0]);
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    for n in 0..frames {
+        let left = i16::try_from(n % 30_000).unwrap();
+        bytes.extend(left.to_le_bytes());
+        bytes.extend((left / 2).to_le_bytes());
+    }
+    bytes
+}
+
+/// A library that decodes as it plays every effect over `stream_over` bytes.
+fn library(stream_over: Option<usize>) -> (SoundLibrary<Files>, Rc<Cell<usize>>) {
+    let reads = Rc::new(Cell::new(0));
+    let mut library = SoundLibrary::new(Files {
+        wav: wav(),
+        reads: Rc::clone(&reads),
+    });
+    library.set_stream_over(stream_over);
+    (library, reads)
+}
+
+/// An output whose effects are pulled by the test, one queue per effect.
+#[derive(Default)]
+struct Pulled(RefCell<Vec<SourcesQueueOutput>>);
+
+impl SoundOutput for Pulled {
+    type Effect = Player;
+
+    fn player<S: Source + Send + 'static>(&self, source: S) -> Player {
+        self.effect(source)
+    }
+
+    fn effect<S: Source + Send + 'static>(&self, source: S) -> Player {
+        let (player, queue) = Player::new();
+        player.append(source);
+        self.0.borrow_mut().push(queue);
+        player
+    }
+
+    fn midi_rate(&self) -> Option<u32> {
+        None
+    }
+}
+
+impl Pulled {
+    fn pull(&self, effect: usize, samples: usize) -> Vec<f32> {
+        self.0.borrow_mut()[effect].by_ref().take(samples).collect()
+    }
+}
+
+fn effect(volume: f32, pitch: f32, pan: f32, channel: i32) -> SoundEffect {
+    SoundEffect {
+        file: "SE/long.wav".to_owned(),
+        volume,
+        pitch,
+        pan,
+        channel,
+        delay: 0,
+    }
+}
+
+/// What the device's mixer makes of the effect: resampled to its own rate, to the end.
+fn mixed(library: &SoundLibrary<Files>, sound: &SoundEffect) -> Vec<f32> {
+    let (left, right) = pan_gains(sound.pan);
+    let source = library
+        .effect(&sound.file, "SE")
+        .unwrap()
+        .amplify(sound.volume)
+        .speed(sound.pitch);
+    UniformSourceIterator::new(
+        ChannelVolume::new(source, vec![left, right]),
+        ChannelCount::new(2).unwrap(),
+        SampleRate::new(48_000).unwrap(),
+    )
+    .collect()
+}
+
+#[test]
+fn a_streamed_effect_mixes_to_the_same_samples_at_any_volume_pitch_and_pan() {
+    let (whole, _) = library(None);
+    let (streamed, reads) = library(Some(0));
+    for (volume, pitch, pan) in [(1.0, 1.0, 0.0), (0.4, 0.7, -0.5), (0.9, 1.5, 1.0)] {
+        let sound = effect(volume, pitch, pan, 0);
+        let expected = mixed(&whole, &sound);
+        assert!(expected.iter().filter(|s| **s != 0.0).count() > 1_000);
+        assert_eq!(mixed(&streamed, &sound), expected);
+    }
+    assert!(matches!(
+        streamed.effect("SE/long.wav", "SE"),
+        Some(wolf_host::native_audio::EffectSource::Streamed(_))
+    ));
+    assert_eq!(reads.get(), 1, "a replay reads nothing");
+}
+
+#[test]
+fn a_short_effect_is_still_decoded_beforehand() {
+    let (library, _) = library(Some(1 << 20));
+    assert!(matches!(
+        library.effect("SE/long.wav", "SE"),
+        Some(wolf_host::native_audio::EffectSource::Decoded(_))
+    ));
+}
+
+#[test]
+fn two_of_one_streamed_effect_play_at_once_and_stop_as_decoded_ones_do() {
+    let play = |stream_over| {
+        let (library, _) = library(stream_over);
+        let output = Pulled::default();
+        let voices = Voices::<Player>::default();
+        // Channel 1 plays a copy each, which overlaps.
+        voices.play_sound(&library, &output, &effect(1.0, 1.0, 0.0, 1));
+        let early = output.pull(0, 3_000);
+        voices.play_sound(&library, &output, &effect(0.5, 1.2, 0.0, 1));
+        let both = (output.pull(0, 3_000), output.pull(1, 3_000));
+        assert_eq!(voices.active_sounds(), 2);
+        voices.stop_sounds(Some(1));
+        let stopped = (output.pull(0, 3_000), output.pull(1, 3_000));
+        assert_eq!(voices.active_sounds(), 0);
+        (early, both, stopped)
+    };
+    assert_eq!(play(Some(0)), play(None));
+}
+
+#[test]
+fn a_delayed_streamed_effect_starts_at_its_frame_and_a_restored_state_ends_it() {
+    struct Engine {
+        library: SoundLibrary<Files>,
+        output: Pulled,
+        voices: Voices<Player>,
+    }
+    impl wolf_core::AudioEngine for Engine {
+        fn play_sound(&self, sound: &SoundEffect) {
+            self.voices.play_sound(&self.library, &self.output, sound);
+        }
+        fn play_bgm(&self, _: &BgmTrack) {}
+        fn stop_bgm(&self) {}
+        fn stop_sounds(&self, channel: Option<i32>) {
+            self.voices.stop_sounds(channel);
+        }
+    }
+
+    let engine = Engine {
+        library: library(Some(0)).0,
+        output: Pulled::default(),
+        voices: Voices::default(),
+    };
+    let mut state = AudioMixer::new();
+    state.play_sound(SoundEffect {
+        delay: 3,
+        ..effect(1.0, 1.0, 0.0, 0)
+    });
+    for _ in 0..3 {
+        state.tick(&engine);
+        assert_eq!(engine.voices.active_sounds(), 0);
+    }
+    state.tick(&engine);
+    assert_eq!(engine.voices.active_sounds(), 1);
+    // The ramp's first frame is silent in both channels, the next is not.
+    let heard = engine.output.pull(0, 400);
+    assert!(heard.iter().any(|sample| *sample != 0.0));
+    // A savestate holds no effect on its way: restoring one ends those that play.
+    state.restore_playback(&engine, &AudioMixer::new());
+    assert_eq!(engine.voices.active_sounds(), 0);
+}
