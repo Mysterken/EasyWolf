@@ -65,25 +65,20 @@ impl Table {
     }
 
     /// The `.slint` source of the global [`GLOBAL`]: a property for every entry, and for one with
-    /// placeholders a function that takes a string for each, in the order the value first names
-    /// them.
+    /// placeholders a function that takes a string for each, in the order this table first names
+    /// them. Its `japanese` property picks the text of `japanese`.
     #[must_use]
-    pub fn slint_global(&self) -> String {
-        let mut out = format!("export global {GLOBAL} {{\n");
-        for (key, value) in &self.0 {
-            let pieces = pieces(value).unwrap_or_default();
-            let parameters = names_in_order(&pieces);
-            let text: Vec<String> = pieces
-                .iter()
-                .map(|piece| match piece {
-                    Piece::Text(text) => quoted(text),
-                    Piece::Name(name) => (*name).to_owned(),
-                })
-                .collect();
-            let text = if text.is_empty() {
-                quoted("")
-            } else {
-                text.join(" + ")
+    pub fn slint_global(&self, japanese: &Self) -> String {
+        let mut out = format!("export global {GLOBAL} {{\n    in property <bool> japanese;\n");
+        // The web page's words are its own: the menus never read them.
+        for (key, value) in self.0.iter().filter(|(key, _)| !key.starts_with("web-")) {
+            let parameters = names_in_order(&pieces(value).unwrap_or_default());
+            let english = expression(value);
+            let text = match japanese.get(key).map(expression) {
+                Some(japanese) if japanese != english => {
+                    format!("root.japanese ? {japanese} : {english}")
+                }
+                _ => english,
             };
             if parameters.is_empty() {
                 let _ = writeln!(out, "    out property <string> {key}: {text};");
@@ -106,36 +101,45 @@ impl Table {
 
 impl Table {
     /// The Rust source of a function for every entry, named as its key with `_` for `-`: one
-    /// with placeholders takes a value for each, in the order the English first names them. A
+    /// with placeholders takes a value for each, in the order this table first names them, and
+    /// each gives the text of `japanese` while `is_japanese()`. A
     /// pair of entries `x-one` and `x-many` also has a function `x(count)` that picks one.
     #[must_use]
-    pub fn rust_functions(&self) -> String {
+    pub fn rust_functions(&self, japanese: &Self) -> String {
         let mut out = String::new();
         for (key, value) in &self.0 {
             let pieces = pieces(value).unwrap_or_default();
             let name = function(key);
             let parameters = names_in_order(&pieces);
             let _ = writeln!(out, "/// {}", value.replace('\n', " "));
+            let japanese = japanese.get(key).unwrap_or(value);
             if parameters.is_empty() {
+                let text = if japanese == value {
+                    format!("{value:?}")
+                } else {
+                    format!("if is_japanese() {{ {japanese:?} }} else {{ {value:?} }}")
+                };
                 let _ = writeln!(
                     out,
-                    "#[must_use]\npub fn {name}() -> &'static str {{ {value:?} }}"
+                    "#[must_use]\npub fn {name}() -> &'static str {{ {text} }}"
                 );
             } else {
                 let arguments: Vec<String> = parameters
                     .iter()
                     .map(|name| format!("{name}: impl std::fmt::Display"))
                     .collect();
-                let format: String = pieces
-                    .iter()
-                    .map(|piece| match piece {
-                        Piece::Text(text) => text.to_string(),
-                        Piece::Name(name) => format!("{{{name}}}"),
-                    })
-                    .collect();
+                let english = format!("format!({:?})", pattern(value));
+                let text = if japanese == value {
+                    english
+                } else {
+                    format!(
+                        "if is_japanese() {{ format!({:?}) }} else {{ {english} }}",
+                        pattern(japanese)
+                    )
+                };
                 let _ = writeln!(
                     out,
-                    "#[must_use]\npub fn {name}({}) -> String {{ format!({format:?}) }}",
+                    "#[must_use]\npub fn {name}({}) -> String {{ {text} }}",
                     arguments.join(", ")
                 );
             }
@@ -178,6 +182,35 @@ impl Table {
 /// The name of the Rust function of `key`.
 fn function(key: &str) -> String {
     key.replace('-', "_")
+}
+
+/// `value` as a format string.
+fn pattern(value: &str) -> String {
+    pieces(value)
+        .unwrap_or_default()
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => (*text).to_owned(),
+            Piece::Name(name) => format!("{{{name}}}"),
+        })
+        .collect()
+}
+
+/// `value` as a Slint expression, its placeholders being the names of strings.
+fn expression(value: &str) -> String {
+    let parts: Vec<String> = pieces(value)
+        .unwrap_or_default()
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => quoted(text),
+            Piece::Name(name) => (*name).to_owned(),
+        })
+        .collect();
+    if parts.is_empty() {
+        quoted("")
+    } else {
+        parts.join(" + ")
+    }
 }
 
 /// A part of a value.

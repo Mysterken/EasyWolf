@@ -49,9 +49,9 @@ use crate::slint_ui::{Glide, Pal, SettingsModal, Spot};
 use wolf_host::overlay_layer::LayerSlide;
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
-    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout,
-    PlayerSettings, PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize,
-    VsyncMode, is_plain_file_name,
+    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, MenuLanguage,
+    PadLayout, PlayerSettings, PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode,
+    ThemeMode, UiSize, VsyncMode, is_plain_file_name,
 };
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
@@ -323,6 +323,7 @@ struct Values {
     hud_corner: i32,
     ui_size: i32,
     theme_mode: i32,
+    menu_language: i32,
     portrait_position: i32,
     vsync_mode: i32,
     frame_interpolation: bool,
@@ -407,6 +408,11 @@ const FILTERS: [FilterMode; 5] = [
     FilterMode::LcdGrid,
 ];
 const THEME_MODES: [ThemeMode; 3] = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+const MENU_LANGUAGES: [MenuLanguage; 3] = [
+    MenuLanguage::Auto,
+    MenuLanguage::English,
+    MenuLanguage::Japanese,
+];
 const HUD_MODES: [HudMode; 4] = [
     HudMode::Off,
     HudMode::Minimal,
@@ -506,6 +512,7 @@ impl Values {
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
             ui_size: place(&UiSize::from_scale(settings.ui_scale), &UiSize::ALL),
             theme_mode: place(&settings.theme_mode, &THEME_MODES),
+            menu_language: place(&settings.menu_language, &MENU_LANGUAGES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
             frame_interpolation: settings.frame_interpolation,
@@ -559,6 +566,7 @@ impl Values {
             hud_corner: ui.get_hud_corner(),
             ui_size: ui.get_ui_size(),
             theme_mode: ui.get_theme_mode(),
+            menu_language: ui.get_menu_language(),
             portrait_position: ui.get_portrait_position(),
             vsync_mode: ui.get_vsync_mode(),
             frame_interpolation: ui.get_frame_interpolation(),
@@ -624,6 +632,7 @@ impl Values {
         put!(hud_corner, set_hud_corner);
         put!(ui_size, set_ui_size);
         put!(theme_mode, set_theme_mode);
+        put!(menu_language, set_menu_language);
         put!(portrait_position, set_portrait_position);
         put!(vsync_mode, set_vsync_mode);
         put!(frame_interpolation, set_frame_interpolation);
@@ -719,6 +728,7 @@ impl Values {
             settings.ui_scale = size.scale();
         }
         choice!(theme_mode, THEME_MODES, settings.theme_mode);
+        choice!(menu_language, MENU_LANGUAGES, settings.menu_language);
         choice!(
             portrait_position,
             PORTRAIT_POSITIONS,
@@ -900,6 +910,9 @@ impl SlintOverlay {
         ui.on_reset_tab_clicked(on(SlintEvent::ResetTab));
         ui.on_open_diagnostic_panel_clicked(on(SlintEvent::OpenDiagnostic));
         ui.on_open_repository_clicked(on(SlintEvent::OpenRepository));
+        ui.on_open_correction_clicked(on(SlintEvent::OpenUrl(
+            wolf_host::update_check::TRANSLATION_FORM_URL.to_owned(),
+        )));
         ui.on_check_updates_clicked(on(SlintEvent::CheckForUpdates));
         ui.on_view_release_clicked(on(SlintEvent::ViewRelease));
         ui.on_export_logs_clicked(on(SlintEvent::ExportLogs));

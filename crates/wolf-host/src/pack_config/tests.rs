@@ -143,6 +143,7 @@ const OTHER_VALUES: [(&str, &str); 44] = [
     ("camera_smoothing", "smooth"),
     ("ui_scale", "1.20"),
     ("theme_mode", "light"),
+    ("menu_language", "ja"),
     ("portrait_position", "center"),
     ("vsync_mode", "mailbox"),
     ("master_volume", "10"),

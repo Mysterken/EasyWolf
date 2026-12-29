@@ -83,6 +83,9 @@ export component SettingsModal inherits Window {
     in-out property <int> hud-corner: 1; // 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
     in-out property <int> ui-size: 1; // Small 0, Medium 1, Large 2
     in-out property <int> theme-mode: 0; // 0 Dark, 1 Light, 2 System
+    in-out property <int> menu-language: 0; // 0 Automatic, 1 English, 2 Japanese
+    in property <bool> system-japanese;
+    callback open-correction-clicked();
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
     in-out property <bool> frame-interpolation: true;
@@ -598,6 +601,9 @@ export component SettingsModal inherits Window {
                     }
                     app-version: root.app-version;
                     auto-check-updates <=> root.auto-check-updates;
+                    menu-language <=> root.menu-language;
+                    system-japanese: root.system-japanese;
+                    open-correction-clicked() => { root.open-correction-clicked(); }
                     change-folder-spot <=> root.change-folder-spot;
                     change-games-folder-clicked() => { root.change-games-folder-clicked(); }
                     check-spot <=> root.check-spot;

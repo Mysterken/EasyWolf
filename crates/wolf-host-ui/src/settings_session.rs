@@ -310,6 +310,7 @@ impl SettingsSession {
     /// `policy` lets the player see and change. Its locks are written over `settings` at once.
     pub fn with_policy(mut settings: PlayerSettings, policy: SettingsPolicy) -> Self {
         policy.apply_locks(&mut settings);
+        wolf_text::set_chosen_language(settings.menu_language.language());
         let speech_gain = SpeechGain::new(Volumes::from_settings(&settings));
         let mut quick_bar = QuickBar::with_policy(&policy);
         // Until a host says where moments are kept.
@@ -569,17 +570,6 @@ impl SettingsSession {
         std::mem::take(&mut self.reset_to_defaults)
     }
 
-    /// Takes `settings` as the ones the open modal shows, for a change made behind its back (the
-    /// overrides were dropped): the modal shows them at once, and nothing is reported for saving.
-    /// The policy's locks are written over them.
-    pub fn apply_defaults(&mut self, settings: PlayerSettings) {
-        self.settings = settings;
-        self.enforce_locks();
-        self.revision += 1;
-        self.unsaved = false;
-        self.show_settings();
-    }
-
     /// The row to ring on the modal: the one the overlay has selected, while a keyboard or a pad is
     /// what drives the modal.
     fn focused_row(&self) -> Option<usize> {
@@ -607,28 +597,6 @@ impl SettingsSession {
     /// Returns the player's settings as they stand.
     pub fn settings(&self) -> &PlayerSettings {
         &self.settings
-    }
-
-    /// Takes `settings` as the player's, for a change the modal did not make (the SoundFont
-    /// that finished copying). Reported for saving like any edit. The policy's locks are written
-    /// over them.
-    pub fn replace_settings(&mut self, mut settings: PlayerSettings) {
-        self.policy.apply_locks(&mut settings);
-        if self.settings != settings {
-            self.settings = settings;
-            self.edited();
-        }
-    }
-
-    /// Takes `settings` as the player's when they changed somewhere that has already kept them
-    /// (a setting screen outside the game, a job that wrote the file): applied like an edit,
-    /// but not reported for saving. The policy's locks are written over them.
-    pub fn adopt(&mut self, mut settings: PlayerSettings) {
-        self.policy.apply_locks(&mut settings);
-        if self.settings != settings {
-            self.settings = settings;
-            self.revision += 1;
-        }
     }
 
     /// Forgets what was applied to the host, so the next [`Self::sync_host`] applies everything
@@ -943,6 +911,7 @@ impl SettingsSession {
             return;
         };
         let tab = slint.store(&mut self.settings, settle);
+        wolf_text::set_chosen_language(self.settings.menu_language.language());
         self.overlay.follow_tab(tab);
         for event in slint.take_events() {
             match event {
@@ -1569,6 +1538,7 @@ impl SettingsSession {
     }
 }
 
+mod adopt;
 mod footer;
 mod gamepad;
 mod play_panel;

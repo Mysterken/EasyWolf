@@ -173,6 +173,10 @@ impl SlintLauncher {
         if self.buffer.is_empty() {
             return false;
         }
+        if crate::slint_platform::follow_language(&self.ui.global::<wolf_ui::Tr<'_>>()) {
+            self.rebuild_texts();
+            self.fresh = true;
+        }
         self.apply_search();
         let stride = self.size.0 as usize;
         let buffer = &mut self.buffer;

@@ -1,0 +1,174 @@
+// The card for the menus' language: the choice, and while they are in Japanese the note that no
+// native speaker has checked it, with the way to send a correction.
+
+import { Pal, Shown } from "../palette.slint";
+import { UserText } from "../user_text.slint";
+import { CheckIcon, ChevronIcon, InfoCircleIcon } from "../icons.slint";
+import { Divider, ModalButton, Row, Section } from "../widgets.slint";
+import { Tr } from "tr.slint";
+
+component Choice inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <bool> chosen;
+    callback picked();
+    min-height: root.note == "" ? 44px : 52px;
+    background: touch.pressed || touch.has-hover ? Pal.outline-hover : transparent;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            UserText {
+                text: root.name;
+                color: Pal.text;
+                font-size: 13px;
+            }
+            if root.note != "": UserText {
+                text: root.note;
+                color: Pal.muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            CheckIcon {
+                fg: Pal.text;
+                visible: root.chosen;
+            }
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.picked();
+        }
+    }
+}
+
+export component LanguageSection inherits VerticalLayout {
+    // 0 Automatic, 1 English, 2 Japanese.
+    in-out property <int> choice;
+    in property <bool> system-japanese;
+    callback correction-clicked();
+
+    Section {
+        title: Tr.settings-language-caps;
+        if Shown.menu-language: Row {
+            label: Tr.settings-menu-language;
+            hint: Tr.settings-menu-language-other;
+            picker := Rectangle {
+                width: 128px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 36px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: open.has-hover ? Pal.outline-hover : Pal.outline;
+                    background: open.pressed ? Pal.outline-hover : Pal.surface-hi;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        UserText {
+                            text: [Tr.settings-language-automatic, "English", "日本語"][root.choice];
+                            color: Pal.text;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ChevronIcon { }
+                        }
+                    }
+                    open := TouchArea {
+                        clicked => {
+                            list.show();
+                        }
+                    }
+                }
+                list := PopupWindow {
+                    x: picker.width - self.width;
+                    y: picker.height;
+                    width: 230px;
+                    Rectangle {
+                        background: Pal.surface-hi;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Pal.outline;
+                        clip: true;
+                        VerticalLayout {
+                            Choice {
+                                name: Tr.settings-language-automatic;
+                                note: Tr.settings-language-as-device(root.system-japanese ? "日本語" : "English");
+                                chosen: root.choice == 0;
+                                picked => {
+                                    root.choice = 0;
+                                }
+                            }
+                            Divider { }
+                            Choice {
+                                name: "English";
+                                chosen: root.choice == 1;
+                                picked => {
+                                    root.choice = 1;
+                                }
+                            }
+                            Divider { }
+                            Choice {
+                                name: "日本語";
+                                chosen: root.choice == 2;
+                                picked => {
+                                    root.choice = 2;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if Shown.menu-language && Tr.japanese: Divider { }
+        if Tr.japanese: VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: start;
+                    InfoCircleIcon {
+                        fg: Pal.muted;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    UserText {
+                        text: Tr.settings-not-checked;
+                        color: Pal.text;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                    UserText {
+                        text: Tr.settings-not-checked-english;
+                        color: Pal.muted;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if Shown.send-correction: HorizontalLayout {
+                alignment: start;
+                ModalButton {
+                    text: Tr.settings-send-correction;
+                    min-width: 112px;
+                    height: 34px;
+                    clicked => {
+                        root.correction-clicked();
+                    }
+                }
+            }
+        }
+    }
+}

@@ -253,6 +253,9 @@ impl SettingsOverlay {
                 settings.camera_smoothing = defaults.camera_smoothing;
             }
         }
+        if (flat || tab == SettingsTab::System) && visible("menu_language") {
+            settings.menu_language = defaults.menu_language;
+        }
         if (flat || tab == SettingsTab::System) && visible("auto_check_updates") {
             Setting::AutoCheckUpdates.reset(settings, defaults);
         }

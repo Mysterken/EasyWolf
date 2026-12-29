@@ -281,6 +281,14 @@ shared-folder-question = "EasyWolf can keep your games in {folder} so you can co
 installed-delete-archive-question = "'{title}' is installed and ready to play. Delete the original archive file to free storage space?"
 
 [settings]
+not-checked-english = "Not checked by a native speaker yet."
+language-caps = "LANGUAGE"
+menu-language = "Language"
+menu-language-other = "言語"
+language-automatic = "Automatic"
+language-as-device = "{language}, as on this device"
+not-checked = "Not checked by a native speaker yet."
+send-correction = "Send a correction"
 version-is = "Version v{version}"
 up-to-date = "EasyWolf is up to date (v{version})"
 volume-caps = "VOLUME"

@@ -34,6 +34,17 @@ thread_local! {
     static NEW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 
+/// Puts a component's words in the language of the moment; `true` when they were in another, and
+/// what the host wrote into it has to be written again. A global is per component.
+pub(crate) fn follow_language(words: &wolf_ui::Tr<'_>) -> bool {
+    let japanese = wolf_text::is_japanese();
+    let changed = words.get_japanese() != japanese;
+    if changed {
+        words.set_japanese(japanese);
+    }
+    changed
+}
+
 /// Has a new component draw the text the menu face lacks letters for (a path or a title in
 /// Japanese, say) with the system's fonts. Every component needs it: a global is per component.
 pub(crate) fn use_system_fonts_where_needed(typeface: &wolf_ui::Typeface<'_>) {

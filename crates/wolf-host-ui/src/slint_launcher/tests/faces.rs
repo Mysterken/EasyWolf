@@ -3,8 +3,9 @@
 
 use super::*;
 
-const REGULAR: &[u8] = include_bytes!("../../../../wolf-ui/fonts/EasyWolfUI-Regular.ttf");
-const SEMIBOLD: &[u8] = include_bytes!("../../../../wolf-ui/fonts/EasyWolfUI-Semibold.ttf");
+const REGULAR: &[u8] = include_bytes!("../../../../wolf-ui/fonts/EasyWolfUI-Japanese-Regular.ttf");
+const SEMIBOLD: &[u8] =
+    include_bytes!("../../../../wolf-ui/fonts/EasyWolfUI-Japanese-Semibold.ttf");
 
 /// The width of an upright of a capital "I", in ems: 0.08 in the Regular, 0.13 in the Semibold.
 const BETWEEN_THE_STEMS: f32 = 0.105;

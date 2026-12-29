@@ -634,6 +634,7 @@ impl SlintTouchEditor {
         if self.buffer.is_empty() {
             return false;
         }
+        crate::slint_platform::follow_language(&self.ui.global::<wolf_ui::Tr<'_>>());
         update_timers_and_animations();
         let stride = self.size.0 as usize;
         let buffer = &mut self.buffer;

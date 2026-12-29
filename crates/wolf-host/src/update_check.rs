@@ -15,6 +15,11 @@ use crate::PlayerSettings;
 
 /// The repository the About section links to.
 pub const REPOSITORY_URL: &str = "https://github.com/mysterken/EasyWolf";
+
+/// Where the menus' "Send a correction" leads: the form for a translation, with nothing of the
+/// player's in it.
+pub const TRANSLATION_FORM_URL: &str =
+    "https://github.com/mysterken/EasyWolf/issues/new?template=translation.yml";
 /// Where the newest release is described, as JSON.
 pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/mysterken/EasyWolf/releases/latest";

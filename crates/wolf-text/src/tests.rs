@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 /// every language.
 const NOT_TRANSLATED: &[&str] = &[
     // Names.
+    // The languages, each by its own name.
+    "English",
+    "日本語",
     "EasyWolf UI",
     "EasyWolf",
     "EASYWOLF",
@@ -197,8 +200,8 @@ fn the_global_holds_a_property_or_a_function_for_every_entry() {
         Table::parse("[a]\nplain = 'say \"hi\"\\'\nfilled = \"Remove {title} from {title}?\"")
             .unwrap();
     assert_eq!(
-        table.slint_global(),
-        "export global Tr {\n    public pure function a-filled(title: string) -> string \
+        table.slint_global(&Table::parse(JAPANESE).expect("reads")),
+        "export global Tr {\n    in property <bool> japanese;\n    public pure function a-filled(title: string) -> string \
          { return \"Remove \" + title + \" from \" + title + \"?\"; }\n    \
          out property <string> a-plain: \"say \\\"hi\\\"\\\\\";\n}\n"
     );

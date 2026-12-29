@@ -309,6 +309,31 @@ pub enum ThemeMode {
 
 text_enum!(ThemeMode { Dark => "dark", Light => "light", System => "system" });
 
+/// The language of the menus. The games keep their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuLanguage {
+    /// Japanese on a system set to Japanese, else English.
+    #[default]
+    Auto,
+    /// English.
+    English,
+    /// Japanese.
+    Japanese,
+}
+
+text_enum!(MenuLanguage { Auto => "auto", English => "en", Japanese => "ja" });
+
+impl MenuLanguage {
+    /// The language to hold the menus in; `None` follows the system.
+    pub const fn language(self) -> Option<wolf_text::Language> {
+        match self {
+            Self::Auto => None,
+            Self::English => Some(wolf_text::Language::English),
+            Self::Japanese => Some(wolf_text::Language::Japanese),
+        }
+    }
+}
+
 /// How much the drawn camera eases behind the game's camera. It changes only what is shown,
 /// never where the game has its camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -567,6 +592,8 @@ pub struct PlayerSettings {
     pub ui_scale: f32,
     /// Dark, light, or the system's. Default the system's.
     pub theme_mode: ThemeMode,
+    /// The language of the menus. Default the system's.
+    pub menu_language: MenuLanguage,
     /// Where the game sits on a portrait screen. Default top.
     pub portrait_position: PortraitPosition,
     /// How the GPU presents a frame. Default auto vsync.
@@ -664,6 +691,7 @@ impl Default for PlayerSettings {
             camera_smoothing: CameraSmoothing::default(),
             ui_scale: UiSize::Medium.scale(),
             theme_mode: ThemeMode::default(),
+            menu_language: MenuLanguage::default(),
             portrait_position: PortraitPosition::default(),
             vsync_mode: VsyncMode::default(),
             master_volume: VOLUME.2,
@@ -858,6 +886,10 @@ impl PlayerSettings {
             "theme_mode" => {
                 settings.theme_mode = ThemeMode::from_text(value).unwrap_or(defaults.theme_mode);
             }
+            "menu_language" => {
+                settings.menu_language =
+                    MenuLanguage::from_text(value).unwrap_or(defaults.menu_language);
+            }
             "portrait_position" => {
                 settings.portrait_position =
                     PortraitPosition::from_text(value).unwrap_or(defaults.portrait_position);
@@ -959,6 +991,7 @@ impl PlayerSettings {
              camera_smoothing={}\n\
              ui_scale={:.2}\n\
              theme_mode={}\n\
+             menu_language={}\n\
              portrait_position={}\n\
              vsync_mode={}\n\
              master_volume={}\n\
@@ -1003,6 +1036,7 @@ impl PlayerSettings {
             // A factor, which every build reads: the older ones as the factor they slid.
             UiSize::from_scale(self.ui_scale).scale(),
             self.theme_mode.as_text(),
+            self.menu_language.as_text(),
             self.portrait_position.as_text(),
             self.vsync_mode.as_text(),
             self.master_volume.clamp(VOLUME.0, VOLUME.1),
@@ -1116,6 +1150,8 @@ impl PlayerSettings {
                 || key == AUTO_CHECK_KEY
                 || key == LAST_CHECK_KEY
                 || key == FAVORITE_KEY
+                // The menus are in one language, the games' settings included.
+                || key == "menu_language"
                 || key == GAMES_DIR_KEY
                 || self.unknown.iter().any(|(k, _)| k == key)
             {

@@ -16,9 +16,22 @@ pub use table::{GLOBAL, Table};
 #[cfg(any(test, feature = "table"))]
 pub const ENGLISH: &str = include_str!("../lang/en.toml");
 
-/// A function for every entry of the table.
+/// The Japanese table.
+#[cfg(any(test, feature = "table"))]
+pub const JAPANESE: &str = include_str!("../lang/ja.toml");
+
+mod language;
+pub use language::{
+    Language, is_japanese, language, set_chosen_language, set_language_on_this_thread,
+    set_system_language, system_language,
+};
+
+/// A function for every entry of the table, in the [`language`] of the
+/// moment.
 #[allow(clippy::doc_markdown)]
 pub mod tr {
+    use super::is_japanese;
+
     include!(concat!(env!("OUT_DIR"), "/tr.rs"));
 }
 

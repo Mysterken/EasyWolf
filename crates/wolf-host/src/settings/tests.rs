@@ -76,6 +76,7 @@ fn default_text() -> String {
          camera_smoothing=off\n\
          ui_scale=1.00\n\
          theme_mode=system\n\
+         menu_language=auto\n\
          portrait_position=top\n\
          vsync_mode=auto\n\
          master_volume=100\n\
@@ -125,6 +126,7 @@ fn everything_changed() -> PlayerSettings {
         camera_smoothing: CameraSmoothing::Smooth,
         ui_scale: UiSize::Large.scale(),
         theme_mode: ThemeMode::Light,
+        menu_language: MenuLanguage::Japanese,
         portrait_position: PortraitPosition::Center,
         vsync_mode: VsyncMode::FifoRelaxed,
         master_volume: 80,

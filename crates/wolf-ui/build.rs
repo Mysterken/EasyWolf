@@ -1,20 +1,22 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use skrifa::{FontRef, MetadataProvider};
 use slint_build::{CompilerConfiguration, EmbedResourcesKind};
 
 /// The faces `ui/main.slint` imports, each with its weight, and their family name.
 const FACES: [(&str, u16); 2] = [
-    ("fonts/EasyWolfUI-Regular.ttf", 400),
-    ("fonts/EasyWolfUI-Semibold.ttf", 600),
+    ("fonts/EasyWolfUI-Japanese-Regular.ttf", 400),
+    ("fonts/EasyWolfUI-Japanese-Semibold.ttf", 600),
 ];
 const FAMILY: &str = "EasyWolf UI";
 
 fn main() {
+    let text = write_text();
+    check_menu_characters(&text);
     let config = CompilerConfiguration::new()
-        // `tr.slint`, the text of the menus, is written from `wolf-text`'s table.
-        .with_include_paths(vec![write_text()])
+        // `tr.slint`, the text of the menus, is written from `wolf-text`'s tables.
+        .with_include_paths(vec![text])
         .with_style("material".into())
         .embed_resources(EmbedResourcesKind::EmbedForSoftwareRenderer)
         .with_sdf_fonts(true);
@@ -28,9 +30,58 @@ fn main() {
 /// Writes `tr.slint` into the build's folder, which it returns.
 fn write_text() -> PathBuf {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let table = wolf_text::Table::parse(wolf_text::ENGLISH).expect("the English table");
-    std::fs::write(out.join("tr.slint"), table.slint_global()).expect("writes tr.slint");
+    let read = |source| wolf_text::Table::parse(source).expect("a table of the menus' text");
+    let text = read(wolf_text::ENGLISH).slint_global(&read(wolf_text::JAPANESE));
+    std::fs::write(out.join("tr.slint"), text).expect("writes tr.slint");
     out
+}
+
+/// Fails the build if the menus' text holds a character a face of [`FACES`] lacks: the faces hold
+/// only the characters in use, so a new word can need them made again.
+fn check_menu_characters(text: &Path) {
+    let mut sources = vec![text.join("tr.slint")];
+    let mut folders = vec![PathBuf::from("ui")];
+    while let Some(folder) = folders.pop() {
+        println!("cargo:rerun-if-changed={}", folder.display());
+        for entry in std::fs::read_dir(folder).expect("the UI folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "slint")
+            {
+                sources.push(path);
+            }
+        }
+    }
+    let mut used = BTreeSet::new();
+    for source in sources {
+        let source = std::fs::read_to_string(source).expect("a .slint file");
+        for line in source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+        {
+            // What stands between an odd quote and the next is a string.
+            for literal in line.split('"').skip(1).step_by(2) {
+                used.extend(literal.chars().filter(|c| !c.is_ascii()));
+            }
+        }
+    }
+    for (path, _) in FACES {
+        let bytes = std::fs::read(path).expect("the menu font");
+        let font = FontRef::new(&bytes).expect("the menu font parses");
+        let lacked: String = used
+            .iter()
+            .filter(|&&c| font.charmap().map(c).is_none())
+            .collect();
+        assert!(
+            lacked.is_empty(),
+            "{path} lacks {lacked:?}, which the menus' text uses. Make the faces again: \
+             python3 tools/make_ui_font.py --japanese NotoSansJP.ttf (see \
+             crates/wolf-ui/fonts/README.md)"
+        );
+    }
 }
 
 /// Fails the build if the generated code holds a glyph that is not from [`FACES`], or not each of

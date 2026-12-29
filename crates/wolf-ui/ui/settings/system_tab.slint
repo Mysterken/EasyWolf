@@ -6,6 +6,7 @@
 import { Shown, SliderTrack, Spot } from "../palette.slint";
 import { Divider, FocusFrame, InfoBanner, ModalButton, MonoSwitch, Page, Row, Section, SliderTile, SpotButton } from "../widgets.slint";
 import { Tr } from "tr.slint";
+import { LanguageSection } from "language_section.slint";
 
 export component SystemTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers the rows of the Developer card
@@ -57,6 +58,11 @@ export component SystemTab inherits Page {
     callback open-save-anywhere-clicked();
     callback open-messages-clicked();
 
+    // The menus' language (0 Automatic, 1 English, 2 Japanese).
+    in-out property <int> menu-language;
+    in property <bool> system-japanese;
+    callback open-correction-clicked();
+
     // Developer Mode and what it unlocks.
     in-out property <bool> developer-options;
     in-out property <bool> no-clip;
@@ -79,6 +85,13 @@ export component SystemTab inherits Page {
     // with the update check.
     property <bool> release-notice: root.update-status == 3 && Shown.update-check;
     property <bool> engine-credit: Shown.app-chrome && Shown.show-engine-credit;
+    if Shown.menu-language || Tr.japanese: LanguageSection {
+        choice <=> root.menu-language;
+        system-japanese: root.system-japanese;
+        correction-clicked => {
+            root.open-correction-clicked();
+        }
+    }
     if root.show-save-anywhere || root.show-messages: Section {
         title: Tr.settings-this-game-caps;
         if root.show-save-anywhere: Row {

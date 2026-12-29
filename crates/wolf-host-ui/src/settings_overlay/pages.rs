@@ -72,7 +72,9 @@ fn setting_count(policy: &SettingsPolicy, tab: SettingsTab) -> usize {
         SettingsTab::System => {
             // Without the developer rows the speed still has its latch.
             let latch = !developer && shows(policy, Setting::FastForwardLatch);
-            usize::from(visible(&"auto_check_updates")) + usize::from(latch)
+            usize::from(visible(&"auto_check_updates"))
+                + usize::from(visible(&"menu_language"))
+                + usize::from(latch)
         }
         SettingsTab::Controls | SettingsTab::Touch | SettingsTab::Audio => 0,
     };

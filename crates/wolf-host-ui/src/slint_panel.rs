@@ -303,6 +303,7 @@ impl SlintPanel {
         ui_scale: f32,
     ) {
         self.resize(width, height, ui_scale);
+        crate::slint_platform::follow_language(&self.ui.global::<wolf_ui::Tr<'_>>());
         update_timers_and_animations();
         if self.to_newest {
             self.to_newest = false;

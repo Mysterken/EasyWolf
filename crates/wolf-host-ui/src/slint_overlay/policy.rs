@@ -186,6 +186,8 @@ impl SlintOverlay {
         let visible = |key: &str| self.policy.is_setting_visible(key);
         shown.set_portrait_position(visible("portrait_position"));
         shown.set_theme_mode(visible("theme_mode"));
+        shown.set_menu_language(visible("menu_language"));
+        shown.set_send_correction(self.policy.preset() == wolf_host::pack_config::PackPreset::Full);
         shown.set_vsync_mode(visible("vsync_mode"));
         shown.set_frame_interpolation(visible("frame_interpolation"));
         shown.set_subpixel_scrolling(visible("subpixel_scrolling"));
