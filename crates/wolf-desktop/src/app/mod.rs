@@ -2462,21 +2462,10 @@ mod tests {
         let app = &mut rig.app;
         assert!(!rig.path.exists());
         let (w, h) = WINDOW;
-        // The slider sits under the Button layout tiles: wheel the page until it is well inside.
-        let spot = |app: &mut DesktopApp| {
-            app.session
-                .modal_spot(w, h, wolf_host_ui::ModalSpot::OpacityLeft)
-                .unwrap()
-        };
-        for _ in 0..40 {
-            let (x, y) = spot(app);
-            if y < i32::try_from(h * 7 / 10).unwrap() {
-                break;
-            }
-            app.session
-                .scroll(x, i32::try_from(h / 2).unwrap(), 0.0, -40.0, w, h);
-        }
-        let (left, y) = spot(app);
+        let (left, y) = app
+            .session
+            .modal_spot(w, h, wolf_host_ui::ModalSpot::OpacityLeft)
+            .unwrap();
         let (right, _) = app
             .session
             .modal_spot(w, h, wolf_host_ui::ModalSpot::OpacityRight)

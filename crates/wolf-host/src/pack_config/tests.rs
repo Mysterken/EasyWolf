@@ -337,7 +337,9 @@ fn an_unpackaged_game_is_as_before() {
             policy.resolve_settings(Some(ini)),
             PlayerSettings::parse(ini)
         );
-        assert!(setting_keys().all(|key| policy.is_setting_visible(key)));
+        // The computers draw no buttons on the screen, so they have no layout of them to choose.
+        assert!(setting_keys().all(|key| policy.is_setting_visible(key)
+            != (key == "button_layout" && platform == TargetPlatform::Desktop)));
         // A row that is no saved setting shows too.
         assert!(policy.is_setting_visible("fast_forward_latch"));
     }
@@ -373,6 +375,25 @@ fn the_closed_presets_lock_the_developer_settings_whatever_was_saved() {
             assert_eq!(policy.quick_bar_enabled(), bar, "{case}");
             assert_eq!(settings.quick_bar, bar, "{case}");
         }
+    }
+}
+
+#[test]
+fn the_button_layout_row_is_only_where_buttons_are_drawn_on_the_screen() {
+    let manifest = "preset = \"full\"\n[ui]\nvisible_settings = [\"button_layout\"]\n";
+    for (platform, shown) in [(DESKTOP, false), (ANDROID, true), (WEB, true)] {
+        let full = PackConfig::from_preset(PackPreset::Full).resolve(platform);
+        assert_eq!(
+            full.is_setting_visible("button_layout"),
+            shown,
+            "{platform:?}"
+        );
+        let listed = PackConfig::parse(manifest).resolve(platform);
+        assert_eq!(
+            listed.is_setting_visible("button_layout"),
+            shown,
+            "{platform:?}"
+        );
     }
 }
 

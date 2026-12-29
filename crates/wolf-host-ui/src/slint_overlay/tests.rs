@@ -6,14 +6,8 @@ use slint::Model;
 
 const SIZE: (u32, u32) = (960, 540);
 
-/// The Controls tab without its Button layout tiles, so that the switches and sliders these tests
-/// work are all in the window.
 fn overlay(settings: &PlayerSettings) -> SlintOverlay {
-    let policy = wolf_host::pack_config::PackConfig::parse(
-        "preset = \"full\"\n[ui]\nhidden_settings = [\"button_layout\"]\n",
-    )
-    .resolve(wolf_host::pack_config::TargetPlatform::Desktop);
-    let mut overlay = SlintOverlay::with_policy(settings, &[], SettingsTab::Controls, policy);
+    let mut overlay = SlintOverlay::new(settings, &[], SettingsTab::Controls);
     overlay.resize(SIZE.0, SIZE.1);
     overlay
 }

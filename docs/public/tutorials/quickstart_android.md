@@ -88,7 +88,7 @@ Fine-tune touch gestures in **Settings → Touch**:
 
 ### On-Screen Gamepad and Live Touch Layout Editor
 
-The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, Shift to the left and **C** above. **Settings → Controls → Button layout** swaps **Z** and **X** (**Confirm on the right**); this moves the on-screen buttons only, not a controller's. **Left-handed** mirrors the whole layout. A held direction lights up in amber. In games that move in eight directions the pad also shows the diagonals.
+The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, Shift to the left and **C** above. **Settings → Controls → Button layout** swaps **Z** and **X** (**Confirm on the right**); this moves the on-screen buttons only, not a controller's. **Left-handed** swaps the pad and the buttons to the other side; the buttons keep their order. A held direction lights up in amber. In games that move in eight directions the pad also shows the diagonals.
 
 By default, EasyWolf shows a D-pad (bottom-left) and `Z` (Confirm), `X` (Cancel), `C` (Sub), and `Shift` (Dash) buttons (bottom-right), which auto-hide when a physical controller or keyboard is active.
 

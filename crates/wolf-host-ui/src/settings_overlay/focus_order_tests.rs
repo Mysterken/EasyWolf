@@ -174,7 +174,8 @@ fn every_page_numbers_its_rows_top_to_bottom_as_the_list_walks_them() {
 
 #[test]
 fn a_walk_down_a_page_visits_the_rows_in_the_order_they_are_drawn() {
-    let policy = SettingsPolicy::unpackaged(TargetPlatform::Desktop);
+    // A phone, which shows every row.
+    let policy = SettingsPolicy::unpackaged(TargetPlatform::Android);
     let pages = Pages::of(&policy);
     for (tab, source) in PAGES {
         let drawn = frames(source);

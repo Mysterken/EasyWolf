@@ -1837,9 +1837,11 @@ fn gear_draws_inside_the_avoiding_bounds() {
 
 /// The index of `setting` in the Controls tab's rows.
 fn controls_row(setting: Setting) -> usize {
+    // The overlay of these tests is a computer's, which has no Button layout row.
     SettingsTab::Controls
         .rows(false)
         .iter()
+        .filter(|row| **row != Setting::ButtonLayout)
         .position(|row| *row == setting)
         .expect("a Controls row")
 }
@@ -2036,7 +2038,7 @@ fn the_controls_tab_has_the_gamepad_confirm_button_between_the_touch_and_keyboar
         SettingsTab::Controls.rows(false).last(),
         Some(&Setting::KeySub)
     );
-    assert_eq!(controls_row(Setting::GamepadConfirm), 7);
+    assert_eq!(controls_row(Setting::GamepadConfirm), 6);
     assert_eq!(Setting::GamepadConfirm.kind(), Kind::Choice);
     assert_eq!(Setting::GamepadConfirm.label(), "Confirm Button");
 
@@ -2046,7 +2048,7 @@ fn the_controls_tab_has_the_gamepad_confirm_button_between_the_touch_and_keyboar
     for _ in 0..controls_row(Setting::GamepadConfirm) {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
-    assert_eq!(overlay.selected_row(), Some(7));
+    assert_eq!(overlay.selected_row(), Some(6));
     assert_eq!(Setting::GamepadConfirm.choice_text(&settings), "Bottom (A)");
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert!(settings.pad_confirm_cancel_swap);

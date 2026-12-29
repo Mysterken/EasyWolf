@@ -18,7 +18,9 @@ system.
 - **Settings → Controls → Button layout** chooses between **Standard** and
   **Confirm on the right** (**Z** right, **X** below).
   It moves the on-screen buttons only; **Confirm Button** is still the setting for
-  a real controller. **Left-handed** mirrors either one.
+  a real controller. **Left-handed**
+  swaps the pad and the buttons to the other side, with either one; the buttons
+  keep their order.
 - The layout editor has four presets, each with a small picture of your game:
   **Automatic**, **Simple** (pad, **Z**, **X**), **Dash stays on** (tap Shift once
   to keep running) and **Tap to walk** (no pad: tap where you want to go).

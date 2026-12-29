@@ -50,7 +50,7 @@ For details on the developer HUD panels, see the [Diagnostics HUD & Telemetry Re
 
 ### Touch Controls on Mobile Browsers
 
-On phones and tablets, touch controls appear automatically and hide if you connect a keyboard or controller. The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, Shift to the left and **C** above. **Settings → Controls → Button layout** swaps **Z** and **X** (**Confirm on the right**), and **Left-handed** mirrors the whole layout.
+On phones and tablets, touch controls appear automatically and hide if you connect a keyboard or controller. The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, Shift to the left and **C** above. **Settings → Controls → Button layout** swaps **Z** and **X** (**Confirm on the right**), and **Left-handed** swaps the pad and the buttons to the other side; the buttons keep their order.
 
 - **Open Settings:** Swipe three fingers down on the screen (or the black bars around the game).
 

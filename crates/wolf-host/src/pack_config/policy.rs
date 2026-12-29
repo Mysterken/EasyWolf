@@ -390,6 +390,8 @@ impl SettingsPolicy {
             "hud_mode" | "hud_corner" => self.flags.dev_hud,
             "soundfont" => self.flags.show_soundfont_picker,
             "auto_check_updates" => self.flags.show_update_check,
+            // Windows, Linux and macOS draw no buttons on the screen.
+            "button_layout" => self.platform != TargetPlatform::Desktop,
             _ => true,
         };
         self.flags.settings_menu

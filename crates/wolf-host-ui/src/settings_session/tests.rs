@@ -446,13 +446,6 @@ fn a_tap_on_the_modal_can_edit_the_settings() {
 fn a_drag_edits_a_slider_and_nothing_else() {
     let (w, h) = WINDOW;
     let mut session = session();
-    // Without the Button layout tiles the switch and the slider are both in the window.
-    session.set_policy(
-        wolf_host::pack_config::PackConfig::parse(
-            "preset = \"full\"\n[ui]\nhidden_settings = [\"button_layout\"]\n",
-        )
-        .resolve(wolf_host::pack_config::TargetPlatform::Desktop),
-    );
     // Closed: no drag.
     assert!(!session.drag(640, 360, w, h));
 
