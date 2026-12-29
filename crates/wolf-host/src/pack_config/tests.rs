@@ -111,7 +111,7 @@ fn writing_and_reading_back_keeps_the_manifest() {
 }
 
 /// A value of every setting that is not its default.
-const OTHER_VALUES: [(&str, &str); 44] = [
+const OTHER_VALUES: [(&str, &str); 45] = [
     ("pad_layout", "off"),
     ("dpad_style", "joystick"),
     ("pad_opacity", "0.75"),
