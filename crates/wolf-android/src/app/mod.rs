@@ -265,6 +265,9 @@ pub struct MobileApp {
     /// Hides the system bars again ([`crate::system_ui`]); run at start, on
     /// focus gain, on resume and when the screen changes size.
     system_ui: Option<Box<dyn Fn()>>,
+    /// How far a display cutout reaches down from the window's top, in pixels
+    /// ([`crate::system_ui::safe_inset_top`]); read with the bars.
+    safe_top: Option<Box<dyn Fn() -> u32>>,
     /// Keeps the screen on or lets it sleep ([`crate::system_ui::set_keep_screen_on`]); run when
     /// what the pack and the screen ask for changes.
     keep_screen_on: Option<Box<dyn Fn(bool)>>,
@@ -289,7 +292,7 @@ pub struct MobileApp {
     game_scope: Option<GameScope>,
     /// The fingers that went down on the gear or the modal: the settings own them until they lift.
     modal_fingers: HashSet<u64>,
-    /// The fingers that went down on the Quick Actions pill: it owns them until they lift, so the
+    /// The fingers that went down on the quick bar island: it owns them until they lift, so the
     /// game sees neither their moves nor their lifts.
     quick_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
@@ -438,6 +441,7 @@ impl MobileApp {
             long_press_ticks: 0,
             exit_requested: false,
             system_ui: None,
+            safe_top: None,
             keep_screen_on: None,
             keep_screen_on_applied: None,
             haptics: None,
@@ -489,6 +493,11 @@ impl MobileApp {
     /// size).
     pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
         self.system_ui = Some(Box::new(apply));
+    }
+
+    /// Sets what reads how far a display cutout reaches down from the window's top.
+    pub fn set_safe_top(&mut self, read: impl Fn() -> u32 + 'static) {
+        self.safe_top = Some(Box::new(read));
     }
 
     /// Sets what keeps the screen on: `apply(true)` while a game is playing under a pack that

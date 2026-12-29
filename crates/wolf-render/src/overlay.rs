@@ -1168,5 +1168,8 @@ pub fn render_hud(
     }
 }
 
+mod strokes;
+pub use strokes::Segment;
+
 #[cfg(test)]
 mod tests;

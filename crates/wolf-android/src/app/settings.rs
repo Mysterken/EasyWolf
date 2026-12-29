@@ -8,7 +8,7 @@ impl MobileApp {
     }
 
     /// Takes the policy of the packaged game's manifest ([`crate::files::bundled_policy`]): the
-    /// settings modal, the Quick Actions pill, the developer panel and the Back button follow it,
+    /// settings modal, the quick bar island, the developer panel and the Back button follow it,
     /// and its locks are written over the settings. Call it before [`Self::set_settings`], which
     /// then reads the file between the manifest's defaults and its locks.
     pub fn set_policy(&mut self, policy: SettingsPolicy) {
@@ -108,7 +108,7 @@ impl MobileApp {
         }
     }
 
-    /// Shows the Quick Actions pill in a game, and hides it over the library and while the game
+    /// Shows the quick bar island in a game, and hides it over the library and while the game
     /// asks for text (the input box has the touches then). Hiding it lets go of its keys.
     pub(super) fn sync_quick_bar(&mut self) {
         let shown = matches!(self.mode, Mode::Game)

@@ -14,9 +14,9 @@ use wolf_host::custom_controls::{
 
 use super::{BUTTON_HIT, BUTTON_RADIUS, Circle, DPAD_RADIUS, MARGIN, MAX_UNIT, PadOptions};
 
-/// A pill's half length, in button radii: wider than the circle it stands in for.
+/// An island's half length, in button radii: wider than the circle it stands in for.
 pub const PILL_HALF_LENGTH: f64 = 1.8;
-/// A pill's half height, in button radii.
+/// An island's half height, in button radii.
 pub const PILL_HALF_HEIGHT: f64 = 0.8;
 /// How much of the margin a control keeps from the screen's edge, as a share of it.
 const EDGE_INSET: f64 = 0.5;
@@ -48,7 +48,7 @@ pub struct PadItem {
     pub kind: PadItemKind,
     /// Its middle and its (half) height: the D-pad's and a circle button's radius.
     pub circle: Circle,
-    /// How far it reaches to either side of the middle: the radius, or more for a pill.
+    /// How far it reaches to either side of the middle: the radius, or more for an island.
     pub half_width: f64,
     /// The control's own opacity, `None` for the player's pad opacity.
     pub opacity: Option<f32>,
@@ -70,7 +70,7 @@ impl PadItem {
         }
     }
 
-    /// The distance a finger at `(x, y)` is from the item's body: 0 inside it. A pill is a
+    /// The distance a finger at `(x, y)` is from the item's body: 0 inside it. An island is a
     /// capsule, so its distance is that to the segment between its two end centres, less the
     /// end radius.
     fn gap(&self, x: f64, y: f64) -> f64 {

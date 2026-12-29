@@ -90,6 +90,78 @@ fn on_main_thread(app: &android_activity::AndroidApp) -> jni::errors::Result<()>
     with_activity(app, set_full_screen)
 }
 
+/// How far the display cutout or the status bar in it reaches down from the window's top, in
+/// pixels: what the island hangs below. 0 where the window has no cutout, before Android 9, and
+/// when it cannot be asked (which is logged).
+#[cfg(target_os = "android")]
+pub fn safe_inset_top(app: &android_activity::AndroidApp) -> u32 {
+    let mut top = 0;
+    if let Err(e) = with_activity(app, |env, activity| {
+        top = cutout_top(env, activity)?;
+        Ok(())
+    }) {
+        log::warn!("Failed to read the display cutout: {e}");
+    }
+    u32::try_from(top).unwrap_or(0)
+}
+
+/// `getWindow().getDecorView().getRootWindowInsets().getDisplayCutout().getSafeInsetTop()`.
+#[cfg(target_os = "android")]
+fn cutout_top(env: &mut jni::Env, activity: &jni::objects::JObject) -> jni::errors::Result<i32> {
+    use jni::{jni_sig, jni_str};
+
+    let sdk = env
+        .get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        )?
+        .i()?;
+    if !Plan::for_sdk(sdk).cutout {
+        return Ok(0);
+    }
+    let window = env
+        .call_method(
+            activity,
+            jni_str!("getWindow"),
+            jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )?
+        .l()?;
+    let decor = env
+        .call_method(
+            &window,
+            jni_str!("getDecorView"),
+            jni_sig!("()Landroid/view/View;"),
+            &[],
+        )?
+        .l()?;
+    let insets = env
+        .call_method(
+            &decor,
+            jni_str!("getRootWindowInsets"),
+            jni_sig!("()Landroid/view/WindowInsets;"),
+            &[],
+        )?
+        .l()?;
+    if insets.is_null() {
+        return Ok(0);
+    }
+    let cutout = env
+        .call_method(
+            &insets,
+            jni_str!("getDisplayCutout"),
+            jni_sig!("()Landroid/view/DisplayCutout;"),
+            &[],
+        )?
+        .l()?;
+    if cutout.is_null() {
+        return Ok(0);
+    }
+    env.call_method(&cutout, jni_str!("getSafeInsetTop"), jni_sig!("()I"), &[])?
+        .i()
+}
+
 /// Runs `body` on the activity, in a JNI frame of its own.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)] // JNI hands out raw pointers; the two casts below are the only unsafe.

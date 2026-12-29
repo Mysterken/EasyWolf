@@ -297,7 +297,7 @@ impl SettingsPolicy {
         self.flags.settings_menu
     }
 
-    /// Whether the Quick Actions edge pill exists: `[ui] quick_bar` is on and no lock turns the
+    /// Whether the quick bar island exists: `[ui] quick_bar` is on and no lock turns the
     /// setting off.
     pub fn quick_bar_enabled(&self) -> bool {
         self.flags.quick_bar && self.locked.get("quick_bar") != Some("0")

@@ -225,7 +225,7 @@ impl InputMap {
 
     /// [`Self::sample_and_clear`], then the pack's keyboard rules (`wasd_movement`,
     /// `[controls.keys]`) over the keys the player pressed, before a gamepad or the Quick Actions
-    /// pill add theirs.
+    /// island add theirs.
     pub fn sample_with_rules(&mut self, controls: &ControlsPolicy) -> InputSnapshot {
         let mut sampled = self.sample_and_clear();
         if controls.has_key_rules() {

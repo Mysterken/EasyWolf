@@ -84,15 +84,15 @@ fn the_system_bars_are_hidden_again_on_focus_gain_and_a_new_screen_size() {
 fn a_tap_on_the_top_row_of_the_whole_screen_reaches_the_game() {
     // With the bars hidden the window is the display: its first pixel row is the game's.
     let mut app = rendered();
-    let top = app.map_point(1200.0, 0.0).expect("on the screen");
+    let top = app.map_point(900.0, 0.0).expect("on the screen");
     assert!(top.inside);
     assert_eq!(top.position.1, 0);
     let bottom = app
-        .map_point(1200.0, f64::from(H) - 1.0)
+        .map_point(900.0, f64::from(H) - 1.0)
         .expect("on the screen");
     assert!(bottom.inside);
     assert_eq!(bottom.position.1, app.host().framebuffer.height as i32 - 1);
-    app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
+    app.on_touch(1, TouchPhase::Started, 900.0, 0.0);
     hold(&mut app);
     assert!(app.host().input.mouse.left);
     assert_eq!(app.host().input.mouse.y, 0);
@@ -6816,12 +6816,12 @@ fn middle_of(bounds: wolf_render::overlay::HudBounds) -> (f64, f64) {
     )
 }
 
-/// Where the Quick Actions pill's handle is.
+/// Where the quick bar island's handle is.
 fn quick_handle(app: &MobileApp) -> (f64, f64) {
     middle_of(app.session.quick_bar_layout(W, H).handle)
 }
 
-/// Where `button` of the open Quick Actions strip is.
+/// Where `button` of the open quick bar island is.
 fn quick_button(app: &MobileApp, button: wolf_host_ui::QuickButton) -> (f64, f64) {
     let layout = app.session.quick_bar_layout(W, H);
     let (_, at) = layout
@@ -6853,18 +6853,18 @@ fn the_quick_actions_strip_is_on_by_default_beside_the_on_screen_gamepad() {
 #[test]
 fn a_tap_on_the_quick_handle_opens_the_strip_and_never_reaches_the_game() {
     let mut app = rendered();
-    assert!(app.session.quick_bar_shown(), "a game shows the pill");
+    assert!(app.session.quick_bar_shown(), "a game shows the island");
     assert!(!app.session.quick_bar().is_expanded());
     let handle = quick_handle(&app);
     app.on_touch(1, TouchPhase::Started, handle.0, handle.1);
-    assert!(app.session.quick_bar().is_expanded());
     assert!(app.game_fingers.is_empty(), "the game saw no finger land");
     tick(&mut app);
     assert!(!app.host().input.mouse.left, "and no click");
-    app.on_touch(1, TouchPhase::Moved, handle.0 - 300.0, handle.1);
-    app.on_touch(1, TouchPhase::Ended, handle.0 - 300.0, handle.1);
+    app.on_touch(1, TouchPhase::Ended, handle.0, handle.1);
+    assert!(app.session.quick_bar().is_expanded());
     assert!(app.pointer.take_tap().is_none(), "nor its lift");
-    // A second tap closes it.
+    // A second tap, on the handle where it is now, closes it.
+    let handle = quick_handle(&app);
     app.on_touch(2, TouchPhase::Started, handle.0, handle.1);
     app.on_touch(2, TouchPhase::Ended, handle.0, handle.1);
     assert!(!app.session.quick_bar().is_expanded());
@@ -6875,11 +6875,14 @@ fn the_quick_set_button_opens_the_settings_drawer() {
     let mut app = with_quick_strip();
     let set = quick_button(&app, wolf_host_ui::QuickButton::Settings);
     app.on_touch(2, TouchPhase::Started, set.0, set.1);
-    assert!(app.session.is_open());
-    assert!(!app.session.quick_bar_shown(), "the drawer covers the pill");
-    // Its lift is the pill's still: it presses nothing on the drawer.
+    assert!(!app.session.is_open(), "it acts on the lift");
     app.on_touch(2, TouchPhase::Ended, set.0, set.1);
     assert!(app.session.is_open());
+    assert!(
+        !app.session.quick_bar_shown(),
+        "the drawer covers the island"
+    );
+    assert!(!app.session.quick_bar().is_expanded());
 }
 
 #[test]
@@ -6946,7 +6949,7 @@ fn a_key_the_game_was_found_to_read_gets_a_quick_button() {
     assert!(app.input().keys.is_held(A));
     app.on_touch(2, TouchPhase::Ended, key.0, key.1);
     assert!(!app.input().keys.is_held(A));
-    // A game not scanned yet offers only the pill's own buttons.
+    // A game not scanned yet offers only the island's own buttons.
     app.begin_controls("other", None, None);
     assert!(app.session.quick_bar().game_keys().is_empty());
 }
@@ -6961,7 +6964,7 @@ fn the_pill_hides_for_the_input_box_and_lets_go_when_the_focus_goes() {
     assert!(!app.input().keys.is_held(wolf_core::key_input::DIK_LCONTROL));
     app.on_focus(true);
 
-    // A tick that opened the input box hides the pill, and one that closed it shows it again.
+    // A tick that opened the input box hides the island, and one that closed it shows it again.
     open_input_box(&mut app, true);
     assert_eq!(app.follow_text_entry(false), Some(true));
     assert!(
@@ -6972,7 +6975,7 @@ fn the_pill_hides_for_the_input_box_and_lets_go_when_the_focus_goes() {
     app.on_touch(5, TouchPhase::Started, handle.0, handle.1);
     assert!(
         app.quick_fingers.is_empty(),
-        "the pill takes no finger meanwhile"
+        "the island takes no finger meanwhile"
     );
     app.on_touch(5, TouchPhase::Ended, handle.0, handle.1);
     app.host.text_entry = None;

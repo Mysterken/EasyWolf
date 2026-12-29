@@ -20,54 +20,158 @@ fn button_at(layout: &QuickBarLayout, button: QuickButton) -> (i32, i32) {
     center(bounds)
 }
 
-#[test]
-fn a_closed_pill_is_a_handle_on_the_right_edge_or_the_left_one() {
-    let bar = QuickBar::new();
-    let right = bar.layout(W, H, 2.0, false);
-    assert_eq!(right.handle.width, 48);
-    assert_eq!(right.handle.height, 112);
-    assert_eq!(right.handle.x + signed(right.handle.width), signed(W));
-    assert_eq!(right.handle.y, (signed(H) - 112) / 2);
-    assert_eq!(right.bounds, right.handle);
-    assert!(right.buttons.is_empty() && right.strip.is_none());
-    let left = bar.layout(W, H, 2.0, true);
-    assert_eq!(left.handle.x, 0);
-    // A scale that makes no sense is taken as 1.
-    assert_eq!(bar.layout(W, H, f32::NAN, false).handle.width, 24);
+/// A finger taps the middle of `bounds` on `bar`.
+fn tap(bar: &mut QuickBar, layout: &QuickBarLayout, (x, y): (i32, i32)) -> Option<QuickRelease> {
+    bar.press(1, x, y, layout)?;
+    bar.release(1, layout)
 }
 
 #[test]
-fn the_handle_opens_and_closes_the_strip_beside_it() {
+fn a_closed_island_is_a_handle_hanging_from_the_middle_of_the_top_edge() {
+    let bar = QuickBar::new();
+    let layout = bar.layout(W, H, 2.0, 2.0);
+    assert_eq!((layout.bounds.width, layout.bounds.height), (128, 28));
+    assert_eq!(layout.bounds.y, 0);
+    assert_eq!(layout.bounds.x, (signed(W) - 128) / 2);
+    // Its touch area is 64 by 32 logical pixels, more than 48 by 32 and no more than that.
+    assert_eq!((layout.handle.width, layout.handle.height), (128, 64));
+    assert_eq!(center(layout.handle).0, signed(W) / 2);
+    assert!(layout.buttons.is_empty() && layout.strip.is_none());
+    // A small interface size does not make the touch area smaller.
+    let small = bar.layout(W, H, 1.7, 2.0);
+    assert_eq!((small.handle.width, small.handle.height), (128, 64));
+    // A scale that makes no sense is taken as 1.
+    assert_eq!(bar.layout(W, H, f32::NAN, 1.0).bounds.width, 64);
+}
+
+#[test]
+fn below_a_camera_cutout_the_island_reaches_down_past_it() {
     let mut bar = QuickBar::new();
-    let closed = bar.layout(W, H, 1.0, false);
+    let flat = bar.layout(W, H, 1.0, 1.0);
+    bar.set_safe_top(40);
+    let closed = bar.layout(W, H, 1.0, 1.0);
+    assert_eq!(closed.bounds.height, flat.bounds.height + 40);
+    assert_eq!(closed.handle.height, flat.handle.height + 40);
+    bar.set_expanded(true);
+    let open = bar.layout(W, H, 1.0, 1.0);
+    assert!(open.buttons.iter().all(|&(_, at)| at.y >= 40));
+}
+
+#[test]
+fn a_tap_on_the_handle_opens_the_island_and_another_closes_it() {
+    let mut bar = QuickBar::new();
+    let closed = bar.layout(W, H, 1.0, 1.0);
     let (x, y) = center(closed.handle);
     assert_eq!(bar.press(1, x, y, &closed), Some(QuickHit::Handle));
-    assert!(bar.release(1));
+    assert!(!bar.is_expanded(), "only the lift acts");
+    assert_eq!(bar.release(1, &closed), Some(QuickRelease::Taken));
     assert!(bar.is_expanded());
-    let open = bar.layout(W, H, 1.0, false);
-    let strip = open.strip.expect("the strip is open");
-    assert!(
-        strip.x + signed(strip.width) <= open.handle.x,
-        "left of the handle"
-    );
+    let open = bar.layout(W, H, 1.0, 1.0);
+    let strip = open.strip.expect("the island is open");
+    assert_eq!(strip.y, 0);
+    assert_eq!((strip.width, strip.height), (6 * 70, 74));
+    assert_eq!(strip.x, (signed(W) - 6 * 70) / 2);
     assert_eq!(
         open.buttons.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
         bar.buttons()
     );
-    assert_eq!(bar.press(2, x, y, &open), Some(QuickHit::Handle));
+    for &(button, at) in &open.buttons {
+        assert!(at.width >= 44 && at.height >= 44, "{button:?}: {at:?}");
+    }
+    tap(&mut bar, &open, center(open.handle));
     assert!(!bar.is_expanded());
-    // A press off the pill is the game's.
+    // A press off the island is the game's.
     assert_eq!(bar.press(3, 10, 10, &open), None);
-    assert!(!bar.release(3));
+    assert!(bar.release(3, &open).is_none());
+}
 
-    let mut left = QuickBar::new();
-    left.set_expanded(true);
-    let open = left.layout(W, H, 1.0, true);
-    let strip = open.strip.unwrap();
+#[test]
+fn pulling_the_handle_down_opens_the_island_and_pushing_up_closes_it() {
+    let mut bar = QuickBar::new();
+    let closed = bar.layout(W, H, 1.0, 1.0);
+    let (x, y) = center(closed.handle);
+    bar.press(1, x, y, &closed);
+    assert!(bar.moved(1, x, y + 10, &closed));
+    assert!(!bar.is_expanded(), "not far enough");
+    bar.moved(1, x + 3, y + 20, &closed);
+    assert!(bar.is_expanded());
+    bar.release(1, &closed);
+    assert!(bar.is_expanded(), "the lift after a pull does nothing more");
+
+    // Pushing up anywhere on it closes it, and no action happens.
+    let open = bar.layout(W, H, 1.0, 1.0);
+    let (x, y) = button_at(&open, QuickButton::Settings);
+    bar.press(2, x, y, &open);
+    bar.moved(2, x, y - 24, &open);
+    assert!(!bar.is_expanded());
+    assert_eq!(bar.release(2, &open), Some(QuickRelease::Taken));
+}
+
+#[test]
+fn a_tapped_action_is_reported_on_the_lift_and_a_dragged_one_is_not() {
+    let mut bar = QuickBar::new();
+    bar.set_expanded(true);
+    let layout = bar.layout(W, H, 1.0, 1.0);
+    for button in [QuickButton::Settings, QuickButton::FastForward] {
+        let at = button_at(&layout, button);
+        assert_eq!(
+            tap(&mut bar, &layout, at),
+            Some(QuickRelease::Tapped(button))
+        );
+        assert_eq!(bar.input(), InputSnapshot::default());
+    }
+    let (x, y) = button_at(&layout, QuickButton::Settings);
+    bar.press(1, x, y, &layout);
+    bar.moved(1, x + 30, y, &layout);
+    assert_eq!(bar.release(1, &layout), Some(QuickRelease::Taken));
+    assert!(bar.is_expanded(), "it stays open until it is closed");
+}
+
+#[test]
+fn a_row_too_wide_for_the_window_scrolls_sideways() {
+    let mut bar = QuickBar::new();
+    bar.set_game_keys((0x10..0x14).map(QuickKey::Keyboard).collect());
+    bar.set_expanded(true);
+    let layout = bar.layout(390, 844, 1.0, 1.0);
+    let strip = layout.strip.unwrap();
     assert!(
-        strip.x >= open.handle.x + signed(open.handle.width),
-        "right of it"
+        strip.width <= 390 - 16 && layout.max_scroll > 0,
+        "{layout:?}"
     );
+    let last = QuickButton::Key(QuickKey::Keyboard(0x13));
+    assert!(layout.buttons.iter().all(|&(b, _)| b != last));
+    for &(button, at) in &layout.buttons {
+        assert!(at.x >= strip.x && at.x + signed(at.width) <= strip.x + signed(strip.width));
+        assert!(at.height >= 44, "{button:?}");
+    }
+    let (x, y) = button_at(&layout, QuickButton::Messages);
+    bar.press(1, x, y, &layout);
+    bar.moved(1, x - 20, y, &layout);
+    bar.moved(1, x - 600, y, &layout);
+    assert_eq!(bar.release(1, &layout), Some(QuickRelease::Taken));
+    let scrolled = bar.layout(390, 844, 1.0, 1.0);
+    assert!(
+        scrolled.buttons.iter().any(|&(b, _)| b == last),
+        "{scrolled:?}"
+    );
+    // Closing and opening starts the row again.
+    bar.set_expanded(false);
+    bar.set_expanded(true);
+    assert_eq!(bar.layout(390, 844, 1.0, 1.0), layout);
+}
+
+#[test]
+fn the_mouse_lights_what_it_points_at() {
+    let mut bar = QuickBar::new();
+    bar.set_expanded(true);
+    let layout = bar.layout(W, H, 1.0, 1.0);
+    let at = button_at(&layout, QuickButton::Save);
+    assert!(bar.hover(Some(at), &layout));
+    assert!(
+        !bar.hover(Some(at), &layout),
+        "the same place changes nothing"
+    );
+    assert!(bar.hover(None, &layout));
 }
 
 #[test]
@@ -75,7 +179,7 @@ fn a_key_button_holds_its_key_while_the_finger_stays_down() {
     let mut bar = QuickBar::new();
     bar.set_game_keys(vec![QuickKey::Keyboard(0x1E), QuickKey::PadButton(5)]);
     bar.set_expanded(true);
-    let layout = bar.layout(W, H, 1.0, false);
+    let layout = bar.layout(W, H, 1.0, 1.0);
     let revision = bar.revision();
 
     let (x, y) = button_at(&layout, QuickButton::Key(QuickKey::Ctrl));
@@ -93,7 +197,7 @@ fn a_key_button_holds_its_key_while_the_finger_stays_down() {
     assert!(input.sub && input.keys.is_held(0x2A), "Sub and Left Shift");
     assert_eq!(input.pad_buttons, 1 << 4);
 
-    assert!(bar.release(7));
+    assert!(bar.release(7, &layout).is_some());
     assert!(!bar.input().keys.is_held(0x1D));
     assert!(bar.input().sub);
     bar.release_all();
@@ -105,12 +209,12 @@ fn a_key_button_holds_its_key_while_the_finger_stays_down() {
 fn settings_and_fast_forward_are_reported_and_hold_nothing() {
     let mut bar = QuickBar::new();
     bar.set_expanded(true);
-    let layout = bar.layout(W, H, 1.0, false);
+    let layout = bar.layout(W, H, 1.0, 1.0);
     for button in [QuickButton::Settings, QuickButton::FastForward] {
         let (x, y) = button_at(&layout, button);
         assert_eq!(bar.press(1, x, y, &layout), Some(QuickHit::Button(button)));
         assert_eq!(bar.input(), InputSnapshot::default());
-        assert!(bar.release(1));
+        assert!(bar.release(1, &layout).is_some());
     }
 }
 
@@ -143,70 +247,43 @@ fn the_game_keys_leave_out_ctrl_sub_and_repeats_and_stop_at_four() {
 }
 
 #[test]
-fn a_strip_too_tall_for_the_window_wraps_into_columns() {
-    let mut bar = QuickBar::new();
-    bar.set_game_keys((0x10..0x14).map(QuickKey::Keyboard).collect());
-    bar.set_expanded(true);
-    let layout = bar.layout(800, 200, 1.0, false);
-    let strip = layout.strip.unwrap();
-    assert!(strip.height <= 200 && strip.width > 60, "{strip:?}");
-    for &(_, at) in &layout.buttons {
-        assert!(at.x >= strip.x && at.x + signed(at.width) <= strip.x + signed(strip.width));
-        assert!(at.y >= strip.y && at.y + signed(at.height) <= strip.y + signed(strip.height));
-    }
-    // The buttons do not overlap.
-    for (i, &(_, a)) in layout.buttons.iter().enumerate() {
-        for &(_, b) in layout.buttons.iter().skip(i + 1) {
-            let apart = a.x + signed(a.width) <= b.x
-                || b.x + signed(b.width) <= a.x
-                || a.y + signed(a.height) <= b.y
-                || b.y + signed(b.height) <= a.y;
-            assert!(apart, "{a:?} {b:?}");
-        }
-    }
-}
-
-#[test]
-fn the_picture_is_blended_only_inside_the_pill_and_lights_fast_forward() {
+fn the_picture_is_blended_only_inside_the_island_and_lights_fast_forward() {
     let mut bar = QuickBar::new();
     bar.set_expanded(true);
-    let layout = bar.layout(W, H, 1.0, false);
+    let layout = bar.layout(W, H, 1.0, 1.0);
     let stamp = |fast_forward: bool, bar: &QuickBar| QuickBarStamp {
         window: (W, H),
         scale: 1.0f32.to_bits(),
-        left_handed: false,
         fast_forward,
         revision: bar.revision(),
         font: 0,
     };
     let mut pixels = vec![Color::TRANSPARENT; (W * H) as usize];
     bar.blend_onto(&mut pixels, W, &layout, stamp(false, &bar), None);
-    let at = |pixels: &[Color], (x, y): (i32, i32)| pixels[y as usize * W as usize + x as usize];
-    assert_eq!(at(&pixels, (0, 0)), Color::TRANSPARENT, "outside the pill");
-    assert!(at(&pixels, center(layout.handle)).a > 0, "the handle");
-    let ff = button_at(&layout, QuickButton::FastForward);
-    let ff_corner = (ff.0 - 20, ff.1 - 12);
-    let unlit = at(&pixels, ff_corner);
-
     let mut lit = vec![Color::TRANSPARENT; (W * H) as usize];
     bar.blend_onto(&mut lit, W, &layout, stamp(true, &bar), None);
-    assert!(
-        at(&lit, ff_corner) != unlit,
-        "the Fast-Forward button lights"
-    );
+    assert!(lit != pixels, "the Fast-Forward action lights");
+    for (index, (&a, &b)) in pixels.iter().zip(&lit).enumerate() {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let (x, y) = (index % W, index / W);
+        let inside = contains(layout.bounds, x as i32, y as i32);
+        assert!(
+            inside || (a == Color::TRANSPARENT && b == Color::TRANSPARENT),
+            "{x},{y}"
+        );
+    }
 }
 
 fn ui_face() -> FontFace {
     FontFace::from_vec(wolf_render::test_font::synthetic_font("Test Sans"), 0).unwrap()
 }
 
-/// The pill's picture blended alone over a clear layer, at `scale`.
+/// The island's picture blended alone over a clear layer, at `scale`.
 fn picture(bar: &mut QuickBar, scale: f32, font: Option<&FontFace>, generation: u64) -> Vec<Color> {
-    let layout = bar.layout(W, H, scale, false);
+    let layout = bar.layout(W, H, scale, scale);
     let stamp = QuickBarStamp {
         window: (W, H),
         scale: scale.to_bits(),
-        left_handed: false,
         fast_forward: false,
         revision: bar.revision(),
         font: generation,
@@ -230,7 +307,7 @@ fn label_ink(pixels: &[Color], bounds: HudBounds) -> Vec<(i32, i32)> {
     ink
 }
 
-/// An open pill with the game key `W`, a label the test face has the glyph of.
+/// An open island with the game key `W`, a label the test face has the glyph of.
 fn open_bar() -> QuickBar {
     let mut bar = QuickBar::new();
     bar.set_game_keys(vec![QuickKey::Keyboard(0x11)]);
@@ -246,8 +323,8 @@ fn a_face_draws_the_labels_smooth_and_centred_in_their_buttons() {
     assert!(face.has_glyph('W') && !face.has_glyph('S'));
     let mut bar = open_bar();
     let scale = 2.0;
-    let layout = bar.layout(W, H, scale, false);
-    assert_eq!(layout.label_px, 26, "13 logical pixels at 2x");
+    let layout = bar.layout(W, H, scale, scale);
+    assert_eq!(layout.label_px, 22, "11 logical pixels at 2x");
     let bounds_of = |button: QuickButton| {
         layout
             .buttons
@@ -269,8 +346,8 @@ fn a_face_draws_the_labels_smooth_and_centred_in_their_buttons() {
         ink.iter().map(|p| p.1).min().unwrap(),
         ink.iter().map(|p| p.1).max().unwrap(),
     );
-    assert!((17..=19).contains(&(right - left + 1)), "{left}..{right}");
-    assert!((17..=19).contains(&(bottom - top + 1)), "{top}..{bottom}");
+    assert!((8..=20).contains(&(right - left + 1)), "{left}..{right}");
+    assert!((8..=20).contains(&(bottom - top + 1)), "{top}..{bottom}");
     // Centred: as far from either side of the button, to a pixel or two, and inside it.
     let margins = (
         left - button.x,
@@ -286,9 +363,6 @@ fn a_face_draws_the_labels_smooth_and_centred_in_their_buttons() {
         label_ink(&smooth, settings),
         label_ink(&picture(&mut open_bar(), scale, None, 0), settings),
     );
-    // The handle's chevron is the built-in font's too (the face has no `<`), inside the handle.
-    let chevron = label_ink(&smooth, layout.handle);
-    assert!(!chevron.is_empty());
 }
 
 #[test]

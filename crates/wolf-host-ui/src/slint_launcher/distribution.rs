@@ -42,7 +42,7 @@ pub struct ExportProfile {
     pub preset: PackPreset,
     /// "Settings Menu": the Settings modal exists.
     pub settings_menu: bool,
-    /// "Quick Bar": the Quick Actions edge pill exists.
+    /// "Quick Bar": the quick bar island exists.
     pub quick_bar: bool,
     /// "Developer HUD": the diagnostic HUD and `F3` exist.
     pub dev_hud: bool,

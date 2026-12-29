@@ -46,7 +46,7 @@ pub(crate) enum Setting {
     /// How far a finger drags for one swipe press, in millimetres.
     SwipeStep,
     TwoFingerCancel,
-    /// The Quick Actions edge pill.
+    /// The quick bar island.
     QuickBar,
     ScaleMode,
     TextureFilter,

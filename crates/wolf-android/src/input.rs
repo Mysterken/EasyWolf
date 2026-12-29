@@ -1266,6 +1266,8 @@ mod custom_tests;
 #[cfg(test)]
 mod design_tests;
 #[cfg(test)]
+mod island_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod touch_layout_tests;

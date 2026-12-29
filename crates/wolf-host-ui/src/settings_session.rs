@@ -171,7 +171,7 @@ pub struct SettingsSession {
     layer: OverlayLayer,
     /// The face the overlay's text is drawn with; `None` is the built-in 8 x 8 font.
     font: Option<Arc<wolf_render::FontFace>>,
-    /// Counts the calls of [`Self::set_font`], for the stamp of the Quick Actions pill's picture.
+    /// Counts the calls of [`Self::set_font`], for the stamp of the quick bar island's picture.
     font_generation: u64,
     volume: Option<VolumeHandle>,
     /// The front end silences the sound because its window is out of focus
@@ -266,11 +266,13 @@ pub struct SettingsSession {
     synced_sys_keys: Option<(i32, i32, i32)>,
     /// `SysVar[140]` (screen filter) as last synced with the engine.
     synced_sys_filter: Option<i32>,
-    /// The Quick Actions edge pill.
+    /// The quick bar island.
     quick_bar: QuickBar,
-    /// The front end shows the pill now ([`Self::set_quick_bar_visible`]); off until it says so.
+    /// The window of the last press on the island.
+    quick_bar_window: (u32, u32),
+    /// The front end shows the island now ([`Self::set_quick_bar_visible`]); off until it says so.
     quick_bar_visible: bool,
-    /// What of the pill the layer holds: its stamp, and whether it is alone on the layer (`false`
+    /// What of the island the layer holds: its stamp, and whether it is alone on the layer (`false`
     /// when it shares the layer with the HUD). `None` when the layer does not hold it.
     quick_bar_drawn: Option<(QuickBarStamp, bool)>,
     panels: play_panel::PlayPanels,
@@ -360,6 +362,7 @@ impl SettingsSession {
             synced_sys_keys: None,
             synced_sys_filter: None,
             quick_bar,
+            quick_bar_window: (0, 0),
             quick_bar_visible: false,
             quick_bar_drawn: None,
             panels: play_panel::PlayPanels::default(),

@@ -499,7 +499,7 @@ pub struct PlayerSettings {
     pub two_finger_cancel: bool,
     /// When a tap walk runs. Default on a double tap.
     pub tap_dash_mode: TapDashMode,
-    /// The Quick Actions edge pill (Settings, Fast-Forward, held Ctrl and Sub, the game's own
+    /// The quick bar island (Settings, Fast-Forward, held Ctrl and Sub, the game's own
     /// extra keys) shows at the screen's edge. Default on.
     pub quick_bar: bool,
     /// A tap on a script screen finds the item under the finger by probing a copy of the game

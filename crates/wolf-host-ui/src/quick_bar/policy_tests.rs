@@ -1,4 +1,4 @@
-//! The Quick Actions pill under a pack's [`SettingsPolicy`]: the buttons it keeps, and a pill the
+//! The quick bar island under a pack's [`SettingsPolicy`]: the buttons it keeps, and an island the
 //! policy takes away.
 
 use super::*;
@@ -53,7 +53,7 @@ fn a_commercial_touch_pack_keeps_settings_and_fast_forward() {
             fast_forward: true,
         }
     );
-    // The commercial and minimal desktop packs have no pill.
+    // The commercial and minimal desktop packs have no island.
     for preset_name in [PackPreset::Commercial, PackPreset::Minimal] {
         let bar = QuickBar::with_policy(&preset(preset_name, TargetPlatform::Desktop));
         assert!(!bar.is_enabled(), "{preset_name:?}");
@@ -85,7 +85,7 @@ fn without_a_settings_menu_the_strip_has_no_settings_button() {
     assert!(bar.is_enabled());
     assert!(!bar.buttons().contains(&QuickButton::Settings));
     bar.set_expanded(true);
-    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     assert!(
         layout
             .buttons
@@ -105,15 +105,15 @@ fn a_kiosk_pill_is_neither_drawn_nor_pressed() {
     let revision = bar.revision();
     bar.set_policy(&preset(PackPreset::Kiosk, TargetPlatform::Android));
     assert!(!bar.is_enabled());
-    assert!(!bar.is_expanded(), "the strip closes with the pill");
+    assert!(!bar.is_expanded(), "the strip closes with the island");
     assert_ne!(bar.revision(), revision, "the picture is made again");
     assert!(!bar.policy().settings && !bar.policy().fast_forward);
 
-    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     assert_eq!((layout.handle.width, layout.handle.height), (0, 0));
     assert!(layout.strip.is_none() && layout.buttons.is_empty());
     // Where the handle would be, and everywhere else, a press is the game's.
-    let open = QuickBar::new().layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let open = QuickBar::new().layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     let (x, y) = (
         open.handle.x + i32::try_from(open.handle.width / 2).unwrap(),
         open.handle.y + i32::try_from(open.handle.height / 2).unwrap(),
@@ -127,7 +127,6 @@ fn a_kiosk_pill_is_neither_drawn_nor_pressed() {
     let stamp = QuickBarStamp {
         window: WINDOW,
         scale: 1.0f32.to_bits(),
-        left_handed: false,
         fast_forward: false,
         revision: bar.revision(),
         font: 0,
@@ -140,7 +139,7 @@ fn a_kiosk_pill_is_neither_drawn_nor_pressed() {
 fn a_pill_taken_away_lets_go_of_its_keys() {
     let mut bar = QuickBar::new();
     bar.set_expanded(true);
-    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     let &(_, ctrl) = layout
         .buttons
         .iter()
@@ -198,7 +197,7 @@ fn listed_keys_replace_ctrl_sub_and_the_games_own() {
     // The strip is laid out with exactly those buttons.
     let mut bar = QuickBar::with_policy(&policy(manifest, TargetPlatform::Android));
     bar.set_expanded(true);
-    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     assert_eq!(layout.buttons.len(), 6);
 }
 
@@ -222,18 +221,14 @@ fn an_empty_list_leaves_settings_and_fast_forward() {
         bar.buttons(),
         [QuickButton::Settings, QuickButton::Messages]
     );
-    // Still a pill, with its handle.
+    // Still an island, with its handle.
     assert!(bar.is_enabled());
     let none = "[controls]\nquick_bar_keys = []\nquick_bar_fast_forward = false\n\
                 [ui]\nsettings_menu = false\nmessage_history = false\n";
     let mut bar = QuickBar::with_policy(&policy(none, TargetPlatform::Android));
     assert_eq!(bar.buttons(), []);
     bar.set_expanded(true);
-    assert!(
-        bar.layout(WINDOW.0, WINDOW.1, 1.0, false)
-            .buttons
-            .is_empty()
-    );
+    assert!(bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0).buttons.is_empty());
 }
 
 #[test]
@@ -269,7 +264,7 @@ fn a_new_list_redraws_and_drops_the_keys_it_took_away() {
         TargetPlatform::Android,
     ));
     bar.set_expanded(true);
-    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     let &(_, q) = layout
         .buttons
         .iter()
@@ -287,7 +282,7 @@ fn a_new_list_redraws_and_drops_the_keys_it_took_away() {
     ));
     assert_eq!(bar.revision(), revision);
 
-    // A list without Q lets go of it, the finger stays on the pill.
+    // A list without Q lets go of it, the finger stays on the island.
     bar.set_policy(&policy(
         "[controls]\nquick_bar_keys = [\"M\"]\n",
         TargetPlatform::Android,
@@ -296,7 +291,7 @@ fn a_new_list_redraws_and_drops_the_keys_it_took_away() {
     assert!(!bar.holds(KEY_Q));
     assert_eq!(bar.input(), InputSnapshot::default());
     assert!(bar.is_touched());
-    assert!(bar.release(3));
+    assert!(bar.release(3, &layout).is_some());
 
     // No list: the scan's keys and Ctrl and Sub are back.
     bar.set_game_keys(vec![KEY_Q]);
@@ -322,7 +317,7 @@ fn a_listed_pad_button_is_held_for_the_game() {
         TargetPlatform::Android,
     ));
     bar.set_expanded(true);
-    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, false);
+    let layout = bar.layout(WINDOW.0, WINDOW.1, 1.0, 1.0);
     let &(_, at) = layout.buttons.last().unwrap();
     assert!(bar.press(1, at.x + 2, at.y + 2, &layout).is_some());
     assert_eq!(bar.input().pad_buttons, 1 << 6);

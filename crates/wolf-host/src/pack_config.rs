@@ -213,7 +213,7 @@ impl DesktopWindowConfig {
 pub struct UiOverrides {
     /// The Settings modal and its shortcuts.
     pub settings_menu: Option<bool>,
-    /// The Quick Actions edge pill.
+    /// The quick bar island.
     pub quick_bar: Option<bool>,
     /// "Save anywhere": its panel, key and button.
     pub save_anywhere: Option<bool>,

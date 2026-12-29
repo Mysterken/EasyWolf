@@ -369,7 +369,7 @@ fn draw_toggle(
     );
 }
 
-/// A choice: a pill with an arrow at each end and `text` centered between them.
+/// A choice: an island with an arrow at each end and `text` centered between them.
 fn draw_choice(
     canvas: &mut OverlayCanvas<'_>,
     layout: &Layout,

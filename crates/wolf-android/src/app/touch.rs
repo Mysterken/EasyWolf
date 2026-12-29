@@ -254,8 +254,8 @@ impl MobileApp {
         }
     }
 
-    /// A touch for the Quick Actions pill: true when the pill owns this finger (it landed on the
-    /// pill), so the game never sees it land, move or lift. The handle opens and closes the strip,
+    /// A touch for the quick bar island: true when the island owns this finger (it landed on the
+    /// island), so the game never sees it land, move or lift. The handle opens and closes it,
     /// SET opens the settings drawer, FF latches Fast-Forward, and a key's button holds its key
     /// ([`Self::input`]) until the finger lifts.
     pub(super) fn quick_bar_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) -> bool {
@@ -278,7 +278,17 @@ impl MobileApp {
                 }
                 true
             }
-            TouchPhase::Moved => self.quick_fingers.contains(&id),
+            TouchPhase::Moved => {
+                if !self.quick_fingers.contains(&id) {
+                    return false;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let (px, py) = (x.round() as i32, y.round() as i32);
+                if self.session.quick_bar_move(id, px, py) {
+                    self.overlay_dirty = true;
+                }
+                true
+            }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 if !self.quick_fingers.remove(&id) {
                     return false;
@@ -428,7 +438,7 @@ impl MobileApp {
         if let Some(editor) = &mut self.editor {
             editor.release();
         }
-        // The pill lets go of its keys; its fingers stay its own until they lift.
+        // The island lets go of its keys; its fingers stay its own until they lift.
         self.session.quick_bar_release_all();
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.release();
@@ -1162,7 +1172,7 @@ impl MobileApp {
     }
 
     /// The gamepad state for the next tick: the touches (the invisible joystick's among them),
-    /// the keys the Quick Actions pill holds, and the keys of a hardware keyboard or controller.
+    /// the keys the quick bar island holds, and the keys of a hardware keyboard or controller.
     pub(super) fn input(&self) -> wolf_core::InputSnapshot {
         // The open panel is a modal: fingers on it are not the game's.
         if self.host.hud.is_open() {
@@ -1203,7 +1213,7 @@ impl MobileApp {
             return None;
         }
         self.release_touches();
-        // The pill hides while the input box is open, and comes back once it closes.
+        // The island hides while the input box is open, and comes back once it closes.
         self.sync_quick_bar();
         Some(open)
     }

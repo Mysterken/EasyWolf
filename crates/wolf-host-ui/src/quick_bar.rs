@@ -1,9 +1,11 @@
-//! The Quick Actions edge pill: a small handle on the screen's edge that opens a strip of touch
-//! buttons for what a touch screen has no key for. Settings, Fast-Forward, a held Ctrl (a game's
-//! usual message skip), a held Sub, and up to [`MAX_GAME_KEYS`] keys the game was found to read
-//! ([`wolf_core::KeyRequirements::suggested_quick_keys`]). A game's manifest may list the keys
-//! itself (`quick_bar_keys`), which then replace the Ctrl, Sub and found ones, and may turn
-//! Fast-Forward on or off.
+//! The island: the Quick Actions bar that hangs from the middle of the screen's top edge. Closed
+//! it is a small handle; a tap or a click on the handle, or pulling it down, opens a row of
+//! actions: Settings, Save, Messages, Fast-Forward, a held Ctrl (a game's usual message skip), a
+//! held Sub, and up to [`MAX_GAME_KEYS`] keys the game was found to read
+//! ([`wolf_core::KeyRequirements::suggested_quick_keys`]). A tap on the handle or pushing it up
+//! closes it. A game's manifest may list the keys itself (`quick_bar_keys`), which then replace
+//! the Ctrl, Sub and found ones, and may turn Fast-Forward on or off. A row too wide for the
+//! window scrolls sideways.
 //!
 //! It is drawn straight into the overlay layer's pixels, with no Slint: only its own small
 //! rectangle is ever cleared, drawn and uploaded. Its picture is kept, premultiplied, until what
@@ -14,39 +16,62 @@ use std::borrow::Cow;
 
 use wolf_core::{InputSnapshot, QuickKey};
 use wolf_host::pack_config::{PackPreset, RgbColor, SettingsPolicy};
-use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon};
+use wolf_render::overlay::{HudBounds, OverlayCanvas, Segment};
 use wolf_render::{Color, FontFace};
 
 use crate::accent;
 
-/// The handle's size in logical pixels: a narrow tab against the screen's edge.
-const HANDLE_SIZE: (f32, f32) = (24.0, 56.0);
-/// A button of the strip, in logical pixels.
-const BUTTON_SIZE: (f32, f32) = (58.0, 46.0);
-/// The space between the buttons, around them, and between the strip and the handle, in logical
-/// pixels.
-const GAP: f32 = 4.0;
-/// The space kept above and below the strip, in logical pixels.
-const MARGIN: f32 = 8.0;
-/// The size of the labels drawn with a face, in logical pixels per em: like the 11 px bold text of
-/// the HUD's chips, a little larger for a thumb's reach.
-const LABEL_SIZE: f32 = 13.0;
-
-/// The share of a button's height its icon takes; its word is below.
-const ICON_SHARE: f32 = 0.55;
-/// The room a label leaves on each side of its button, in window pixels.
+/// The closed handle's picture, in logical pixels, and the area that takes a touch: at least 48
+/// by 32, so a finger finds it, and no more than the picture's own width.
+const TAB_SIZE: (f32, f32) = (64.0, 14.0);
+const HANDLE_HIT: (f32, f32) = (64.0, 32.0);
+/// The bar drawn on the handle.
+const GRIP_SIZE: (f32, f32) = (36.0, 4.0);
+/// The room an action takes in the row, and the least a crowded row gives it before the row
+/// scrolls: both above the 44 by 44 a finger needs.
+const PITCH: f32 = 70.0;
+const LEAST_PITCH: f32 = 58.0;
+/// The height of the open island, one more on an upright screen.
+const HEIGHT: (f32, f32) = (74.0, 78.0);
+/// An action's touch area: its width is the pitch less a little, its height this.
+const ITEM_TOP: f32 = 4.0;
+const ITEM_HEIGHT: f32 = 56.0;
+/// The space kept beside the open island, and inside it beside a crowded row.
+const SIDE: f32 = 8.0;
+const ROW_INSET: f32 = 6.0;
+/// The radius of the open island's lower corners, and of the closed handle's.
+const RADIUS: f32 = 22.0;
+const TAB_RADIUS: f32 = 9.0;
+/// How far a finger moves before it drags rather than taps, and how far up or down it moves to
+/// close or open the island.
+const SLOP: f32 = 8.0;
+const PULL: f32 = 16.0;
+/// Where an action's icon is centred and its name's line is, down from the island's top.
+const ICON_AT: f32 = 25.0;
+const NAME_AT: f32 = 48.0;
+const DOT_AT: f32 = 57.5;
+const DOT: f32 = 1.8;
+/// The size of an action's name, and of a key written with letters only, in logical pixels per
+/// em.
+const LABEL_SIZE: f32 = 11.0;
+const LETTERS_SIZE: f32 = 14.0;
+/// The width of an icon's line.
+const ICON_LINE: f32 = 1.5;
+/// The least height of the row of actions for a window too short for it.
 const LABEL_INSET: u32 = 2;
+
 /// The most game keys the strip shows besides its own four buttons.
 pub const MAX_GAME_KEYS: usize = 4;
 
-const HANDLE_FILL: Color = Color::rgba(16, 24, 36, 140);
-const STRIP_FILL: Color = Color::rgba(16, 24, 36, 190);
-const BORDER: Color = Color::rgba(255, 255, 255, 48);
-const BUTTON_FILL: Color = Color::rgba(255, 255, 255, 30);
-const ACTIVE_FILL: Color = Color::rgba(0x4A, 0x9E, 0xFF, ACTIVE_ALPHA);
-/// The opacity of a lit button's fill.
-const ACTIVE_ALPHA: u8 = 220;
-const LABEL: Color = Color::rgb(0xF1, 0xF5, 0xF9);
+const PANEL: Color = Color::rgba(13, 14, 18, 230);
+const TAB: Color = Color::rgba(13, 14, 18, 178);
+const RIM: Color = Color::rgba(255, 255, 255, 31);
+const HOVER: Color = Color::rgba(255, 255, 255, 26);
+const HELD: Color = Color::rgba(255, 255, 255, 40);
+const INK: Color = Color::rgb(0xF8, 0xFA, 0xFC);
+const AMBER: Color = Color::rgb(0xF5, 0xB9, 0x42);
+const GRIP: Color = Color::rgba(248, 250, 252, 90);
+const TAB_GRIP: Color = Color::rgba(248, 250, 252, 166);
 
 /// A button of the expanded strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +89,7 @@ pub enum QuickButton {
 }
 
 impl QuickButton {
-    /// The button's label.
+    /// The action's name; a key without an icon is written with its letters.
     pub fn label(self) -> Cow<'static, str> {
         match self {
             Self::Settings => "Settings".into(),
@@ -73,24 +98,87 @@ impl QuickButton {
             Self::FastForward => "Fast".into(),
             // Holding Ctrl runs through messages.
             Self::Key(QuickKey::Ctrl) => "Skip".into(),
-            Self::Key(key) => key.label(),
+            Self::Key(key) => key.label().to_uppercase().into(),
         }
     }
 
-    /// The icon drawn over the word; a key of the game has none.
-    fn icon(self) -> Option<VectorIcon> {
+    /// The outline of the icon over the name, in logical pixels from the icon's centre; a key of
+    /// the game has none.
+    fn icon(self) -> Option<Vec<Segment>> {
         match self {
-            Self::Settings => Some(VectorIcon::Gear),
-            Self::Save => Some(VectorIcon::Bookmark),
-            Self::Messages => Some(VectorIcon::Messages),
-            Self::FastForward => Some(VectorIcon::FastForward),
-            Self::Key(QuickKey::Ctrl) => Some(VectorIcon::Skip),
+            Self::Settings => Some(gear()),
+            Self::Save => Some(outline(&[
+                (-7.0, -10.0),
+                (7.0, -10.0),
+                (7.0, 10.0),
+                (0.0, 5.0),
+                (-7.0, 10.0),
+                (-7.0, -10.0),
+            ])),
+            Self::Messages => Some(
+                [
+                    outline(&[
+                        (-11.0, -9.0),
+                        (11.0, -9.0),
+                        (11.0, 6.0),
+                        (-2.0, 6.0),
+                        (-8.0, 11.0),
+                        (-8.0, 6.0),
+                        (-11.0, 6.0),
+                        (-11.0, -9.0),
+                    ]),
+                    outline(&[(-6.0, -3.5), (6.0, -3.5)]),
+                    outline(&[(-6.0, 0.5), (2.0, 0.5)]),
+                ]
+                .concat(),
+            ),
+            Self::FastForward => Some(
+                [
+                    outline(&[(-10.0, -8.0), (-1.0, 0.0), (-10.0, 8.0), (-10.0, -8.0)]),
+                    outline(&[(0.0, -8.0), (9.0, 0.0), (0.0, 8.0), (0.0, -8.0)]),
+                ]
+                .concat(),
+            ),
+            Self::Key(QuickKey::Ctrl) => Some(
+                [
+                    outline(&[(-10.0, -8.0), (1.0, 0.0), (-10.0, 8.0), (-10.0, -8.0)]),
+                    outline(&[(6.0, -8.0), (6.0, 8.0)]),
+                ]
+                .concat(),
+            ),
             Self::Key(_) => None,
         }
     }
 }
 
-/// What a press on the pill landed on.
+/// The segments of the line through `points`.
+fn outline(points: &[(f32, f32)]) -> Vec<Segment> {
+    points.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+/// A gear of eight teeth around a small ring.
+fn gear() -> Vec<Segment> {
+    let around = |angle: f32, radius: f32| (angle.cos() * radius, angle.sin() * radius);
+    let tooth = std::f32::consts::TAU / 8.0;
+    let mut rim = Vec::new();
+    let mut hole = Vec::new();
+    for at in 0u16..8 {
+        let middle = f32::from(at) * tooth;
+        for (turn, radius) in [(-0.3, 9.0), (-0.17, 12.0), (0.17, 12.0), (0.3, 9.0)] {
+            rim.push(around(middle + turn * tooth, radius));
+        }
+        for half in [0.0, 0.5] {
+            hole.push(around(middle + half * tooth, 3.2));
+        }
+    }
+    rim.push(rim[0]);
+    hole.push(hole[0]);
+    let mut segments = outline(&rim);
+    segments.extend(outline(&hole));
+    segments
+}
+
+/// What a press on the island landed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickHit {
     /// The handle: the strip opens or closes.
@@ -101,10 +189,19 @@ pub enum QuickHit {
     Strip,
 }
 
-/// What of the pill a game's [`SettingsPolicy`] allows.
+/// What a finger lifting from the island does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickRelease {
+    /// An action that was tapped: the caller does it (a key's is already done).
+    Tapped(QuickButton),
+    /// Nothing more for the caller.
+    Taken,
+}
+
+/// What of the island a game's [`SettingsPolicy`] allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuickBarPolicy {
-    /// The pill exists: drawn and pressed.
+    /// The island exists: drawn and pressed.
     pub enabled: bool,
     /// The strip has the Settings button.
     pub settings: bool,
@@ -130,7 +227,7 @@ impl Default for QuickBarPolicy {
 }
 
 impl QuickBarPolicy {
-    /// What `policy` allows: no pill when its quick bar is off, no Settings button without the
+    /// What `policy` allows: no island when its quick bar is off, no Settings button without the
     /// Settings menu, and no Fast-Forward under `kiosk` or when Developer Mode is locked off and
     /// the speed locked too. A manifest's `quick_bar_fast_forward` says it outright instead.
     pub fn of(policy: &SettingsPolicy) -> Self {
@@ -150,27 +247,36 @@ impl QuickBarPolicy {
     }
 }
 
-/// Where the pill and its parts are in a window, in window pixels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where the island and its parts are in a window, in window pixels.
+#[derive(Debug, Clone, PartialEq)]
 pub struct QuickBarLayout {
-    /// The whole pill: the handle and, when open, the strip.
+    /// Everything that is drawn: the closed handle, or the open island.
     pub bounds: HudBounds,
-    /// The handle.
+    /// The area of the handle that takes a touch.
     pub handle: HudBounds,
-    /// The strip, when open.
+    /// The open island.
     pub strip: Option<HudBounds>,
-    /// The strip's buttons, in their order; empty when closed.
+    /// The actions at least partly on the island, with the area each takes touches in (cut to
+    /// the island); empty when closed.
     pub buttons: Vec<(QuickButton, HudBounds)>,
-    /// The scale of the built-in font the labels are drawn at, when no face draws them.
+    /// How far the row can scroll sideways; 0 when it fits.
+    pub max_scroll: i32,
+    /// Where the island's middle lies down from its top edge: below a camera cutout.
+    pub safe_top: u32,
+    /// Window pixels per logical pixel.
+    pub scale: f32,
+    /// The scale of the built-in font the names are drawn at, when no face draws them.
     pub text_scale: u32,
-    /// The pixels per em a face draws the labels at: 13 logical pixels at the layout's scale.
+    /// The pixels per em a face draws the names at.
     pub label_px: u32,
-    /// The pill is on the left edge.
-    pub left_handed: bool,
+    /// The pitch of the row, the actions' places being this far apart.
+    pitch: f32,
+    /// The window's x of the first place's middle, before scrolling.
+    first: f32,
 }
 
 impl QuickBarLayout {
-    /// What window pixel `(x, y)` lands on, if it is on the pill.
+    /// What window pixel `(x, y)` lands on, if it is on the island.
     pub fn hit(&self, x: i32, y: i32) -> Option<QuickHit> {
         if contains(self.handle, x, y) {
             return Some(QuickHit::Handle);
@@ -182,24 +288,43 @@ impl QuickBarLayout {
             .filter(|strip| contains(*strip, x, y))
             .map(|_| QuickHit::Strip)
     }
+
+    /// The middle of the place of the action at `index` of all of them, scrolled by `scroll`.
+    fn middle(&self, index: usize, scroll: f32) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        let index = index as f32;
+        self.first + index * self.pitch - scroll
+    }
 }
 
-/// Everything the pill's picture depends on: a picture made for an equal stamp is still right.
+/// Everything the island's picture depends on: a picture made for an equal stamp is still right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuickBarStamp {
     /// The window, in pixels.
     pub window: (u32, u32),
-    /// The bits of the scale the pill is laid out at.
+    /// The bits of the scale the island is laid out at.
     pub scale: u32,
-    /// The pill sits on the left edge.
-    pub left_handed: bool,
-    /// Fast-Forward is latched on (its button is lit).
+    /// Fast-Forward is latched on (its action is lit).
     pub fast_forward: bool,
     /// [`QuickBar::revision`].
     pub revision: u64,
-    /// Counts the changes of the face the labels are drawn with (the owner's): a new face draws
+    /// Counts the changes of the face the names are drawn with (the owner's): a new face draws
     /// the picture again.
     pub font: u64,
+}
+
+/// A finger or the mouse on the island.
+#[derive(Debug)]
+struct Touch {
+    id: u64,
+    /// Where it pressed, and where it was last.
+    start: (i32, i32),
+    last: (i32, i32),
+    hit: QuickHit,
+    /// The key it holds.
+    key: Option<QuickKey>,
+    /// It moved too far to be a tap.
+    dragged: bool,
 }
 
 /// See the [module](self).
@@ -209,36 +334,42 @@ pub struct QuickBar {
     expanded: bool,
     /// The game's own keys, at most [`MAX_GAME_KEYS`], neither Ctrl nor Sub.
     game_keys: Vec<QuickKey>,
-    /// The fingers on the pill, with the key each one holds.
-    touches: Vec<(u64, Option<QuickKey>)>,
-    /// Counts the changes of what the pill shows.
+    /// The fingers on the island.
+    touches: Vec<Touch>,
+    /// How far the row is scrolled, in window pixels.
+    scroll: i32,
+    /// What the mouse points at.
+    hover: Option<QuickHit>,
+    /// The height of a camera cutout or system bar at the top of the window, in window pixels.
+    safe_top: u32,
+    /// Counts the changes of what the island shows.
     revision: u64,
-    /// The picture, premultiplied, the size of the pill's bounds.
+    /// The picture, premultiplied, the size of the island's bounds.
     image: Vec<Color>,
     /// What the picture was made for.
     image_stamp: Option<QuickBarStamp>,
-    /// What of the pill the game's policy allows.
+    /// What of the island the game's policy allows.
     policy: QuickBarPolicy,
-    /// The keys a manifest lists for the strip, in place of Ctrl, Sub and the game's own.
+    /// The keys a manifest lists for the row, in place of Ctrl, Sub and the game's own.
     listed_keys: Option<Vec<QuickKey>>,
-    /// The pack's accent colour, which fills a lit button in place of the default blue.
+    /// The pack's accent colour, which lights an action that is on in place of amber.
     accent: Option<RgbColor>,
 }
 
 impl QuickBar {
-    /// A closed pill with no game keys, with every button.
+    /// A closed island with no game keys, with every button.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// A closed pill with no game keys, as `policy` allows it ([`QuickBarPolicy::of`]).
+    /// A closed island with no game keys, as `policy` allows it ([`QuickBarPolicy::of`]).
     pub fn with_policy(policy: &SettingsPolicy) -> Self {
         let mut bar = Self::new();
         bar.set_policy(policy);
         bar
     }
 
-    /// Takes what `policy` allows of the pill. A pill it takes away closes and lets go of every
+    /// Takes what `policy` allows of the island. An island it takes away closes and lets go of every
     /// key it held.
     pub fn set_policy(&mut self, policy: &SettingsPolicy) {
         let allowed = QuickBarPolicy::of(policy);
@@ -256,9 +387,12 @@ impl QuickBar {
         }
         // A key the strip no longer has cannot stay held.
         let strip = self.buttons();
-        for (_, held) in &mut self.touches {
-            if held.is_some_and(|key| !strip.contains(&QuickButton::Key(key))) {
-                *held = None;
+        for touch in &mut self.touches {
+            if touch
+                .key
+                .is_some_and(|key| !strip.contains(&QuickButton::Key(key)))
+            {
+                touch.key = None;
             }
         }
         self.changed();
@@ -284,17 +418,17 @@ impl QuickBar {
         }
     }
 
-    /// What of the pill the game's policy allows.
+    /// What of the island the game's policy allows.
     pub fn policy(&self) -> QuickBarPolicy {
         self.policy
     }
 
-    /// Whether the pill exists at all: with no policy against it, it is drawn and pressed.
+    /// Whether the island exists at all: with no policy against it, it is drawn and pressed.
     pub fn is_enabled(&self) -> bool {
         self.policy.enabled
     }
 
-    /// Changes with each change of what the pill shows besides the Fast-Forward light: opened or
+    /// Changes with each change of what the island shows besides the Fast-Forward light: opened or
     /// closed, a key held or let go, other game keys.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -325,6 +459,15 @@ impl QuickBar {
         &self.game_keys
     }
 
+    /// Takes the height of a camera cutout or system bar at the window's top, which the island
+    /// reaches down past.
+    pub fn set_safe_top(&mut self, pixels: u32) {
+        if self.safe_top != pixels {
+            self.safe_top = pixels;
+            self.changed();
+        }
+    }
+
     /// Whether the strip is open.
     pub fn is_expanded(&self) -> bool {
         self.expanded
@@ -334,6 +477,8 @@ impl QuickBar {
     pub fn set_expanded(&mut self, expanded: bool) {
         if self.expanded != expanded {
             self.expanded = expanded;
+            self.scroll = 0;
+            self.hover = None;
             self.changed();
         }
     }
@@ -363,168 +508,253 @@ impl QuickBar {
             .collect()
     }
 
-    /// Where the pill is in a `width` x `height` window at `scale` window pixels a logical pixel:
-    /// against the right edge, or the left one when `left_handed`, centered from top to bottom.
-    /// A strip too tall for the window wraps into more columns, away from the edge. A pill the
-    /// policy takes away covers no pixel.
-    pub fn layout(&self, width: u32, height: u32, scale: f32, left_handed: bool) -> QuickBarLayout {
+    /// Where the island is in a `width` x `height` window at `scale` window pixels a logical
+    /// pixel, hanging from the middle of the top edge. `touch` is the scale without the player's
+    /// interface size, the least the closed handle's touch area is sized by. An island the policy
+    /// takes away covers no pixel.
+    pub fn layout(&self, width: u32, height: u32, scale: f32, touch: f32) -> QuickBarLayout {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
             1.0
         };
         let px = |logical: f32| pixels(logical * scale);
-        let (handle_w, handle_h) = (px(HANDLE_SIZE.0), px(HANDLE_SIZE.1));
-        let (button_w, button_h, gap) = (px(BUTTON_SIZE.0), px(BUTTON_SIZE.1), px(GAP));
-        let handle_x = if left_handed {
-            0
-        } else {
-            signed(width) - signed(handle_w)
+        let top = self.safe_top;
+        let centred = |across: u32| (signed(width) - signed(across)) / 2;
+        let tab = HudBounds {
+            x: centred(px(TAB_SIZE.0)),
+            y: 0,
+            width: px(TAB_SIZE.0),
+            height: top + px(TAB_SIZE.1),
         };
+        let reach = |logical: f32| pixels(logical * scale.max(touch));
         let handle = HudBounds {
-            x: handle_x,
-            y: centered(height, handle_h),
-            width: handle_w,
-            height: handle_h,
+            x: centred(reach(HANDLE_HIT.0)),
+            y: 0,
+            width: reach(HANDLE_HIT.0),
+            height: top + reach(HANDLE_HIT.1),
         };
-        let handle = if self.policy.enabled {
-            handle
+        let nothing = HudBounds {
+            width: 0,
+            height: 0,
+            ..tab
+        };
+        let (bounds, handle) = if self.policy.enabled {
+            (tab, handle)
         } else {
-            HudBounds {
-                width: 0,
-                height: 0,
-                ..handle
-            }
+            (nothing, nothing)
         };
         let mut layout = QuickBarLayout {
-            bounds: handle,
+            bounds,
             handle,
             strip: None,
             buttons: Vec::new(),
+            max_scroll: 0,
+            safe_top: top,
+            scale,
             text_scale: text_scale(scale),
             label_px: px(LABEL_SIZE),
-            left_handed,
+            pitch: 0.0,
+            first: 0.0,
         };
-        if !self.expanded || !self.policy.enabled {
-            return layout;
+        if self.expanded && self.policy.enabled {
+            self.open_layout(width, height, &mut layout);
         }
-        let buttons = self.buttons();
-        let room = height.saturating_sub(px(MARGIN).saturating_mul(2) + gap);
-        let rows = usize::try_from((room / (button_h + gap)).max(1))
-            .unwrap_or(1)
-            .min(buttons.len());
-        let columns = buttons.len().div_ceil(rows.max(1));
-        let span = |count: usize, size: u32| {
-            let count = u32::try_from(count).unwrap_or(u32::MAX);
-            count.saturating_mul(size + gap).saturating_add(gap)
-        };
-        let (strip_w, strip_h) = (span(columns, button_w), span(rows, button_h));
-        let strip_x = if left_handed {
-            signed(handle_w) + signed(gap)
-        } else {
-            handle_x - signed(gap) - signed(strip_w)
-        };
-        let strip = HudBounds {
-            x: strip_x,
-            y: centered(height, strip_h),
-            width: strip_w,
-            height: strip_h,
-        };
-        layout.buttons = (0..)
-            .zip(buttons)
-            .map(|(at, button)| {
-                let (column, row) = (at / rows, at % rows);
-                // The first column is the one next to the handle.
-                let column = if left_handed {
-                    column
-                } else {
-                    columns - 1 - column
-                };
-                let step = |index: usize, size: u32| {
-                    signed(gap) + signed(u32::try_from(index).unwrap_or(0) * (size + gap))
-                };
-                let at = HudBounds {
-                    x: strip.x + step(column, button_w),
-                    y: strip.y + step(row, button_h),
-                    width: button_w,
-                    height: button_h,
-                };
-                (button, at)
-            })
-            .collect();
-        layout.bounds = union(handle, strip);
-        layout.strip = Some(strip);
         layout
     }
 
-    /// A finger `id` pressed at window pixel `(x, y)` of the pill laid out as `layout`: the handle
-    /// opens or closes the strip, a key's button holds its key until the finger is let go. What
-    /// the press landed on, `None` when it missed the pill (and the game is to have it). Settings
-    /// and Fast-Forward are the session's to act on. A pill the policy takes away takes nothing.
+    /// Fills in the open island of `layout`.
+    fn open_layout(&self, width: u32, height: u32, layout: &mut QuickBarLayout) {
+        let scale = layout.scale;
+        let buttons = self.buttons();
+        #[allow(clippy::cast_precision_loss)]
+        let (count, window) = (buttons.len().max(1) as f32, width as f32);
+        let room = window - 2.0 * SIDE * scale;
+        let wanted = count * PITCH * scale;
+        // A crowded row gets closer together, then scrolls.
+        let (panel, pitch, inset) = if wanted <= room {
+            (wanted, PITCH * scale, 0.0)
+        } else {
+            let inner = room - 2.0 * ROW_INSET * scale;
+            (
+                room,
+                (inner / count).max(LEAST_PITCH * scale),
+                ROW_INSET * scale,
+            )
+        };
+        let row = count * pitch + 2.0 * inset;
+        layout.max_scroll = whole((row - panel).max(0.0));
+        let upright = height > width;
+        let tall = if upright { HEIGHT.1 } else { HEIGHT.0 };
+        let strip = HudBounds {
+            x: whole((window - panel) / 2.0),
+            y: 0,
+            width: pixels(panel),
+            height: layout.safe_top + pixels(tall * scale),
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let left = strip.x as f32;
+        layout.pitch = pitch;
+        layout.first = left + inset + pitch / 2.0;
+        let scroll = self.scroll.clamp(0, layout.max_scroll);
+        let item_width = pitch.min(64.0 * scale);
+        layout.buttons = buttons
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, button)| {
+                #[allow(clippy::cast_precision_loss)]
+                let middle = layout.middle(at, scroll as f32);
+                let from = (middle - item_width / 2.0).max(left);
+                let to = (middle + item_width / 2.0).min(left + panel);
+                let at = HudBounds {
+                    x: whole(from),
+                    y: signed(layout.safe_top) + whole(ITEM_TOP * scale),
+                    width: u32::try_from(whole(to - from)).unwrap_or(0),
+                    height: pixels(ITEM_HEIGHT * scale),
+                };
+                // An action scrolled nearly out of sight is not pressed.
+                (to - from >= item_width / 2.0).then_some((button, at))
+            })
+            .collect();
+        // The handle is the grip at the island's foot.
+        layout.handle.y = signed(strip.height) - whole(18.0 * scale);
+        layout.handle.height = pixels(HANDLE_HIT.1 * scale);
+        layout.strip = Some(strip);
+        let reach = signed(layout.handle.height) + layout.handle.y;
+        layout.bounds = HudBounds {
+            height: strip.height.max(u32::try_from(reach).unwrap_or(0)),
+            ..strip
+        };
+    }
+
+    /// A finger `id` pressed at window pixel `(x, y)` of the island laid out as `layout`: a
+    /// key's action holds its key until the finger lifts or drags away; everything else waits for
+    /// the finger ([`Self::release`], [`Self::moved`]). What the press landed on, `None` when it
+    /// missed (and the game is to have it). An island the policy takes away takes nothing.
     pub fn press(&mut self, id: u64, x: i32, y: i32, layout: &QuickBarLayout) -> Option<QuickHit> {
         if !self.policy.enabled {
             return None;
         }
         let hit = layout.hit(x, y)?;
-        self.touches.retain(|&(held, _)| held != id);
+        self.touches.retain(|touch| touch.id != id);
         let key = match hit {
-            QuickHit::Handle => {
-                self.set_expanded(!self.expanded);
-                None
-            }
-            QuickHit::Button(QuickButton::Key(key)) => {
-                self.changed();
-                Some(key)
-            }
-            QuickHit::Button(_) | QuickHit::Strip => None,
+            QuickHit::Button(QuickButton::Key(key)) => Some(key),
+            _ => None,
         };
-        self.touches.push((id, key));
+        self.touches.push(Touch {
+            id,
+            start: (x, y),
+            last: (x, y),
+            hit,
+            key,
+            dragged: false,
+        });
+        self.changed();
         Some(hit)
     }
 
-    /// The finger `id` was let go; true when it was on the pill. A key it held is let go too.
-    pub fn release(&mut self, id: u64) -> bool {
-        let Some(at) = self.touches.iter().position(|&(held, _)| held == id) else {
+    /// The finger `id` moved to `(x, y)`: pulling down opens the island, pushing up closes it,
+    /// and sideways scrolls a row wider than the island. True when the finger is the island's.
+    pub fn moved(&mut self, id: u64, x: i32, y: i32, layout: &QuickBarLayout) -> bool {
+        let Some(at) = self.touches.iter().position(|touch| touch.id == id) else {
             return false;
         };
-        let (_, key) = self.touches.remove(at);
-        if key.is_some() {
+        let (slop, pull) = (whole(SLOP * layout.scale), whole(PULL * layout.scale));
+        let touch = &mut self.touches[at];
+        let (dx, dy) = (x - touch.start.0, y - touch.start.1);
+        let step = x - touch.last.0;
+        touch.last = (x, y);
+        if !touch.dragged && dx.abs().max(dy.abs()) <= slop {
+            return true;
+        }
+        touch.dragged = true;
+        let upward = dy <= -pull && dx.abs() < -dy;
+        let downward = dy >= pull && dx.abs() < dy;
+        let closes = upward && self.expanded;
+        let opens = downward && !self.expanded && touch.hit == QuickHit::Handle;
+        let scrolls = layout.max_scroll > 0 && dx.abs() > dy.abs();
+        // A finger sliding off a key still holds it, unless the slide moves the island.
+        if (closes || opens || scrolls) && touch.key.take().is_some() {
             self.changed();
+        }
+        if closes {
+            self.set_expanded(false);
+        } else if opens {
+            self.set_expanded(true);
+        } else if scrolls {
+            let scroll = (self.scroll - step).clamp(0, layout.max_scroll);
+            if scroll != self.scroll {
+                self.scroll = scroll;
+                self.changed();
+            }
         }
         true
     }
 
-    /// Lets go of every finger on the pill and every key they held.
+    /// The finger `id` lifted; `None` when it was not the island's. A finger that did not drag
+    /// makes what it pressed happen: the handle opens or closes the island here, and the action
+    /// it names, if it is still under the finger, is the caller's to do. A key it held is let go.
+    pub fn release(&mut self, id: u64, layout: &QuickBarLayout) -> Option<QuickRelease> {
+        let at = self.touches.iter().position(|touch| touch.id == id)?;
+        let touch = self.touches.remove(at);
+        self.changed();
+        let tapped = !touch.dragged && layout.hit(touch.last.0, touch.last.1) == Some(touch.hit);
+        Some(match touch.hit {
+            QuickHit::Handle if tapped => {
+                self.set_expanded(!self.expanded);
+                QuickRelease::Taken
+            }
+            QuickHit::Button(button) if tapped => QuickRelease::Tapped(button),
+            _ => QuickRelease::Taken,
+        })
+    }
+
+    /// The mouse is at window pixel `(x, y)`, or `None` when it left the window. True when the
+    /// island lights something else than before.
+    pub fn hover(&mut self, at: Option<(i32, i32)>, layout: &QuickBarLayout) -> bool {
+        let hover = at
+            .and_then(|(x, y)| layout.hit(x, y))
+            .filter(|&hit| hit != QuickHit::Strip);
+        if self.hover == hover {
+            return false;
+        }
+        self.hover = hover;
+        self.changed();
+        true
+    }
+
+    /// Lets go of every finger on the island and every key they held.
     pub fn release_all(&mut self) {
-        if self.touches.iter().any(|(_, key)| key.is_some()) {
+        if !self.touches.is_empty() || self.hover.is_some() {
             self.changed();
         }
         self.touches.clear();
+        self.hover = None;
     }
 
-    /// Whether a finger is on the pill.
+    /// Whether a finger is on the island.
     pub fn is_touched(&self) -> bool {
         !self.touches.is_empty()
     }
 
     /// Whether a finger holds `key`.
     pub fn holds(&self, key: QuickKey) -> bool {
-        self.touches.iter().any(|&(_, held)| held == Some(key))
+        self.touches.iter().any(|touch| touch.key == Some(key))
     }
 
-    /// The keys the fingers on the pill hold, for the front end to add to the game's input.
+    /// The keys the fingers on the island hold, for the front end to add to the game's input.
     pub fn input(&self) -> InputSnapshot {
         let mut input = InputSnapshot::default();
-        for key in self.touches.iter().filter_map(|&(_, key)| key) {
+        for key in self.touches.iter().filter_map(|touch| touch.key) {
             key.hold(&mut input);
         }
         input
     }
 
-    /// Draws the pill laid out as `layout` on `canvas`, in straight alpha, moved by `-origin`;
-    /// `fast_forward` lights the Fast-Forward button. The labels are drawn with the canvas's
+    /// Draws the island laid out as `layout` on `canvas`, in straight alpha, moved by `-origin`;
+    /// `fast_forward` lights the Fast-Forward action. The names are drawn with the canvas's
     /// [`font`](OverlayCanvas::font) when it has their glyphs, else with the built-in 8 x 8 font.
-    /// A pill the policy takes away draws nothing.
+    /// An island the policy takes away draws nothing.
     pub fn draw(
         &self,
         canvas: &mut OverlayCanvas<'_>,
@@ -535,102 +765,117 @@ impl QuickBar {
         if !self.policy.enabled {
             return;
         }
-        let at = |bounds: HudBounds| HudBounds {
-            x: bounds.x - origin.0,
-            y: bounds.y - origin.1,
-            ..bounds
+        let px = |logical: f32| pixels(logical * layout.scale);
+        let tab = layout.strip.unwrap_or(layout.bounds);
+        let (fill, radius) = match layout.strip {
+            Some(_) => (PANEL, RADIUS),
+            None => (TAB, TAB_RADIUS),
         };
-        let handle = at(layout.handle);
-        let radius = handle.width / 2;
-        canvas.fill_rounded_rect(
-            handle.x,
-            handle.y,
-            handle.width,
-            handle.height,
-            radius,
-            HANDLE_FILL,
-        );
-        canvas.stroke_rounded_rect(
-            handle.x,
-            handle.y,
-            handle.width,
-            handle.height,
-            radius,
-            BORDER,
-        );
-        // The chevron points where the strip opens or closes.
-        let toward_middle = !layout.left_handed != self.expanded;
-        let chevron = if toward_middle { "<" } else { ">" };
-        draw_label(canvas, chevron, handle, layout, LABEL);
-        let Some(strip) = layout.strip.map(at) else {
-            return;
+        // The top corners lie above the window: the island hangs from its edge.
+        let radius = px(radius).min(tab.width / 2);
+        let (x, y) = (tab.x - origin.0, tab.y - origin.1);
+        let above = signed(radius);
+        let height = tab.height + radius;
+        canvas.fill_rounded_rect(x, y - above, tab.width, height, radius, fill);
+        if layout.strip.is_some() {
+            canvas.stroke_rounded_rect(x, y - above, tab.width, height, radius, RIM);
+            self.draw_row(canvas, layout, fast_forward, origin);
+        }
+        let (grip_w, grip_h) = (px(GRIP_SIZE.0), px(GRIP_SIZE.1));
+        let (grip_y, ink) = match layout.strip {
+            Some(_) => (signed(tab.height) - signed(px(10.0)), GRIP),
+            None => (signed(layout.safe_top + px(5.0)), TAB_GRIP),
         };
-        let radius = px_radius(layout);
+        let ink = if self.hover == Some(QuickHit::Handle) {
+            INK
+        } else {
+            ink
+        };
         canvas.fill_rounded_rect(
-            strip.x,
-            strip.y,
-            strip.width,
-            strip.height,
-            radius,
-            STRIP_FILL,
+            x + (signed(tab.width) - signed(grip_w)) / 2,
+            grip_y - origin.1,
+            grip_w,
+            grip_h,
+            grip_h / 2,
+            ink,
         );
-        canvas.stroke_rounded_rect(strip.x, strip.y, strip.width, strip.height, radius, BORDER);
-        for &(button, bounds) in &layout.buttons {
+    }
+
+    /// Draws the actions of the open island.
+    fn draw_row(
+        &self,
+        canvas: &mut OverlayCanvas<'_>,
+        layout: &QuickBarLayout,
+        fast_forward: bool,
+        origin: (i32, i32),
+    ) {
+        let scale = layout.scale;
+        let scroll = self.scroll.clamp(0, layout.max_scroll);
+        let amber = self.accent.map_or(AMBER, accent::canvas);
+        for (at, button) in self.buttons().into_iter().enumerate() {
             let lit = match button {
                 QuickButton::FastForward => fast_forward,
                 QuickButton::Key(key) => self.holds(key),
                 QuickButton::Settings | QuickButton::Save | QuickButton::Messages => false,
             };
-            let bounds = at(bounds);
-            let accent = self.accent.filter(|_| lit);
-            let fill = match accent {
-                Some(accent) => Color::rgba(accent.r, accent.g, accent.b, ACTIVE_ALPHA),
-                None if lit => ACTIVE_FILL,
-                None => BUTTON_FILL,
+            let ink = if lit { amber } else { INK };
+            #[allow(clippy::cast_precision_loss)]
+            let middle = layout.middle(at, scroll as f32) - origin.0 as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let top = layout.safe_top as f32 - origin.1 as f32;
+            let pressed = self
+                .touches
+                .iter()
+                .any(|touch| !touch.dragged && touch.hit == QuickHit::Button(button));
+            if pressed || self.hover == Some(QuickHit::Button(button)) {
+                let width = layout.pitch.min(64.0 * scale);
+                canvas.fill_rounded_rect(
+                    whole(middle - width / 2.0),
+                    whole(top + ITEM_TOP * scale),
+                    pixels(width),
+                    pixels(ITEM_HEIGHT * scale),
+                    pixels(10.0 * scale),
+                    if pressed { HELD } else { HOVER },
+                );
+            }
+            let cell = HudBounds {
+                x: whole(middle - layout.pitch / 2.0),
+                y: whole(top + NAME_AT * scale - 8.0 * scale),
+                width: pixels(layout.pitch),
+                height: pixels(16.0 * scale),
             };
-            // The label of a lit button is drawn in what contrasts with the accent it sits on.
-            let ink = accent.map_or(LABEL, |accent| accent::canvas(accent.contrast_foreground()));
-            canvas.fill_rounded_rect(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                bounds.height,
-                radius,
-                fill,
-            );
-            let Some(icon) = button.icon() else {
-                draw_label(canvas, &button.label(), bounds, layout, ink);
-                continue;
-            };
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss
-            )]
-            let upper = (bounds.height as f32 * ICON_SHARE) as u32;
-            canvas.draw_vector_icon(
-                icon,
-                bounds.x + signed(bounds.width / 2),
-                bounds.y + signed(upper / 2) + signed(upper / 8),
-                upper * 2 / 3,
-                ink,
-            );
-            let below = HudBounds {
-                y: bounds.y + signed(upper),
-                height: bounds.height - upper,
-                ..bounds
-            };
-            let small = QuickBarLayout {
-                label_px: (layout.label_px * 4 / 5).max(1),
-                text_scale: (layout.text_scale * 4 / 5).max(1),
-                buttons: Vec::new(),
-                ..*layout
-            };
-            draw_label(canvas, &button.label(), below, &small, ink);
+            if let Some(icon) = button.icon() {
+                let at = |(x, y): (f32, f32)| (middle + x * scale, top + (ICON_AT + y) * scale);
+                let icon: Vec<Segment> = icon.iter().map(|&(a, b)| (at(a), at(b))).collect();
+                canvas.stroke_segments(&icon, (ICON_LINE * scale).max(1.0), ink);
+                draw_label(canvas, &button.label(), cell, layout, ink);
+            } else {
+                let letters = QuickBarLayout {
+                    label_px: pixels(LETTERS_SIZE * scale),
+                    buttons: Vec::new(),
+                    ..*layout
+                };
+                let row = HudBounds {
+                    y: whole(top + 22.0 * scale),
+                    height: pixels(20.0 * scale),
+                    ..cell
+                };
+                draw_label(canvas, &button.label(), row, &letters, ink);
+            }
+            if lit {
+                canvas.fill_rounded_rect(
+                    whole(middle - DOT * scale),
+                    whole(top + (DOT_AT - DOT) * scale),
+                    pixels(2.0 * DOT * scale),
+                    pixels(2.0 * DOT * scale),
+                    pixels(DOT * scale),
+                    amber,
+                );
+            }
         }
     }
 
-    /// Composites the pill laid out as `layout` over `pixels`, a `layer_width` wide layer of
+    /// Composites the island laid out as `layout` over `pixels`, a `layer_width` wide layer of
     /// premultiplied pixels, its labels drawn with `font` (`None`: the built-in 8 x 8 font). Its
     /// picture is drawn again only when `stamp` differs from the one it was made for, so a new
     /// `font` comes with a new [`QuickBarStamp::font`].
@@ -659,7 +904,7 @@ impl QuickBar {
         }
     }
 
-    /// Draws the picture of the pill laid out as `layout` anew, premultiplied, its labels in
+    /// Draws the picture of the island laid out as `layout` anew, premultiplied, its labels in
     /// `font`.
     fn render_image(
         &mut self,
@@ -755,11 +1000,6 @@ fn draw_label(
     canvas.font = font;
 }
 
-/// The corner radius of the strip and its buttons.
-fn px_radius(layout: &QuickBarLayout) -> u32 {
-    (layout.handle.width / 3).max(2)
-}
-
 /// The scale of the built-in 8 x 8 font at a layout scale: about 11 logical pixels tall.
 fn text_scale(scale: f32) -> u32 {
     pixels(scale * 11.0 / 8.0).max(1).min(u32::from(u8::MAX))
@@ -773,14 +1013,17 @@ fn pixels(value: f32) -> u32 {
     rounded
 }
 
+/// `value` rounded to a signed pixel coordinate.
+fn whole(value: f32) -> i32 {
+    // The cast saturates on anything stranger.
+    #[allow(clippy::cast_possible_truncation)]
+    let rounded = value.round() as i32;
+    rounded
+}
+
 /// `value` as a signed pixel coordinate.
 fn signed(value: u32) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
-}
-
-/// The top of a `size` span centered in `extent`.
-fn centered(extent: u32, size: u32) -> i32 {
-    (signed(extent) - signed(size)) / 2
 }
 
 /// Whether window pixel `(x, y)` is inside `bounds`.
@@ -789,20 +1032,6 @@ fn contains(bounds: HudBounds, x: i32, y: i32) -> bool {
         i64::from(v) >= i64::from(start) && i64::from(v) < i64::from(start) + i64::from(len)
     };
     inside(x, bounds.x, bounds.width) && inside(y, bounds.y, bounds.height)
-}
-
-/// The smallest rectangle holding `a` and `b`.
-fn union(a: HudBounds, b: HudBounds) -> HudBounds {
-    let left = a.x.min(b.x);
-    let top = a.y.min(b.y);
-    let right = (i64::from(a.x) + i64::from(a.width)).max(i64::from(b.x) + i64::from(b.width));
-    let bottom = (i64::from(a.y) + i64::from(a.height)).max(i64::from(b.y) + i64::from(b.height));
-    HudBounds {
-        x: left,
-        y: top,
-        width: u32::try_from(right - i64::from(left)).unwrap_or(0),
-        height: u32::try_from(bottom - i64::from(top)).unwrap_or(0),
-    }
 }
 
 #[cfg(test)]

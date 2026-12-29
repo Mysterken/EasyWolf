@@ -1126,7 +1126,7 @@ mod tests {
     }
 
     /// A layout of every kind of control, spread so that no two touch: the D-pad, a round
-    /// button, a pill, a toggling button, each at a size and opacity of its own.
+    /// button, an island, a toggling button, each at a size and opacity of its own.
     fn custom_layout() -> OrientationLayout {
         use wolf_host::custom_controls::{
             AnchorCorner, ButtonBehavior, ButtonShape, ControlTarget, TouchControlKind,

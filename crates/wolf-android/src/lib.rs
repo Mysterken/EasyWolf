@@ -397,6 +397,8 @@ mod entry {
         }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
+        let cutout = app.clone();
+        mobile.set_safe_top(move || crate::system_ui::safe_inset_top(&cutout));
         let screen = app.clone();
         mobile.set_keep_screen_on(move |on| crate::system_ui::set_keep_screen_on(&screen, on));
         let buzzer = app.clone();

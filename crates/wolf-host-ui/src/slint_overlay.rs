@@ -121,6 +121,19 @@ pub fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
     scale_with(ui_preset(), width, height, ui_scale)
 }
 
+/// The scale of the island: the design's 390 logical pixels across a phone's screen, else
+/// [`scale_for`].
+pub fn island_scale(width: u32, height: u32, ui_scale: f32) -> f32 {
+    let preset = ui_preset();
+    // Pixel counts are far below f32's exact range.
+    #[allow(clippy::cast_precision_loss)]
+    let (short, long) = (width.min(height) as f32, width.max(height) as f32);
+    if preset != UiPreset::Desktop && short >= 600.0 && long / short >= PHONE_ASPECT {
+        return short / 390.0 * UiSize::from_scale(ui_scale).scale();
+    }
+    scale_with(preset, width, height, ui_scale)
+}
+
 /// [`scale_for`] under `preset`: a base that gives each form factor (a phone, a foldable or
 /// tablet, a desktop window or screen) a canvas of natural proportions, times the player's factor,
 /// kept so that the modal fits the window.

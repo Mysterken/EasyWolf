@@ -47,7 +47,7 @@ pub(super) struct Runner {
     pub(super) overlay: OverlayCanvas,
     /// The pointers that went down on the gear or the modal: the settings own them until they lift.
     pub(super) modal_pointers: HashSet<u64>,
-    /// The pointers that went down on the Quick Actions pill: it owns them until they lift, so the
+    /// The pointers that went down on the quick bar island: it owns them until they lift, so the
     /// game sees neither their moves nor their lifts.
     pub(super) quick_pointers: HashSet<u64>,
     /// What the gamepads held at the last frame the settings modal was open: the baseline a new
@@ -306,9 +306,10 @@ impl Runner {
         self.dress_pad();
     }
 
-    /// Shows the Quick Actions pill over the game, and hides it while the game asks for text (the
+    /// Shows the quick bar island over the game, and hides it while the game asks for text (the
     /// input box has the screen then). Hiding it lets go of its keys.
     pub(super) fn sync_quick_bar(&mut self) {
+        self.session.set_safe_top(safe_top());
         self.session
             .set_quick_bar_visible(self.host.text_entry.is_none());
     }
@@ -485,4 +486,21 @@ impl Runner {
             self.audio.set_muted(muted);
         }
     }
+}
+/// How far the screen's unsafe area reaches down from the top, in layer pixels: the height of the
+/// page's `#safe-top` strip, which the style sheet makes as tall as `safe-area-inset-top`.
+fn safe_top() -> u32 {
+    let Some(window) = web_sys::window() else {
+        return 0;
+    };
+    let height = window
+        .document()
+        .and_then(|document| document.get_element_by_id("safe-top"))
+        .map_or(0, |strip| strip.client_height());
+    // A screen inset is a small pixel count.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pixels = (f64::from(height) * window.device_pixel_ratio())
+        .round()
+        .max(0.0) as u32;
+    pixels
 }

@@ -256,8 +256,8 @@ impl Runner {
         }
     }
 
-    /// A pointer event for the Quick Actions pill: true when the pill owns this pointer (it went
-    /// down on the pill), so the game never sees it go down, move or lift. The handle opens and
+    /// A pointer event for the quick bar island: true when the island owns this pointer (it went
+    /// down on the island), so the game never sees it go down, move or lift. The handle opens and
     /// closes the strip, SET opens the settings, FF latches Fast-Forward, and a key's button holds
     /// its key until the pointer lifts.
     pub(in super::super) fn quick_bar_pointer(&mut self, event: &PointerEvent) -> bool {
@@ -287,7 +287,30 @@ impl Runner {
                 }
                 true
             }
-            "pointermove" => self.quick_pointers.contains(&id),
+            "pointermove" => {
+                let client = (f64::from(event.client_x()), f64::from(event.client_y()));
+                let (x, y) = self.overlay.to_buffer(client);
+                if self.quick_pointers.contains(&id) {
+                    if self.session.quick_bar_move(id, x, y) {
+                        self.overlay_dirty = true;
+                    }
+                    return true;
+                }
+                if event.pointer_type() == "mouse" {
+                    let (width, height) = self.overlay.buffer_size();
+                    if self.session.quick_bar_hover(Some((x, y)), width, height) {
+                        self.overlay_dirty = true;
+                    }
+                }
+                false
+            }
+            "pointerleave" => {
+                let (width, height) = self.overlay.buffer_size();
+                if self.session.quick_bar_hover(None, width, height) {
+                    self.overlay_dirty = true;
+                }
+                false
+            }
             "pointerup" | "pointercancel" => {
                 if !self.quick_pointers.remove(&id) {
                     return false;

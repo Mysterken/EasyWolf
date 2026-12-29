@@ -335,7 +335,7 @@ fn the_prepared_images_are_the_same_on_the_foldables_screens() {
     }
 }
 
-/// A layout of every kind of control: the D-pad, a round button, a pill and a faint large
+/// A layout of every kind of control: the D-pad, a round button, an island and a faint large
 /// toggling button.
 fn custom_layout() -> OrientationLayout {
     let button = |id, nx, ny, shape, behavior| {

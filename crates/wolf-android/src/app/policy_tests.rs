@@ -1,5 +1,5 @@
 //! The app under a packaged game's [`SettingsPolicy`] (`assets/easywolf.toml`): the Back button,
-//! the developer keys, the Quick Actions pill and the settings file.
+//! the developer keys, the quick bar island and the settings file.
 
 use super::*;
 use pretty_assertions::assert_eq;
@@ -110,7 +110,7 @@ fn the_developer_keys_open_no_panel_without_a_developer_hud() {
 
 #[test]
 fn a_kiosk_pack_has_no_quick_actions_pill() {
-    // The pill shows in a running game ([`MobileApp::sync_quick_bar`]) when the pack allows it.
+    // The island shows in a running game ([`MobileApp::sync_quick_bar`]) when the pack allows it.
     let app = packaged("preset = \"kiosk\"\n");
     assert!(!app.session.quick_bar_shown());
     assert!(!app.player_settings().quick_bar);
@@ -233,7 +233,7 @@ fn mouse_direct_turns_every_tap_heuristic_off_and_the_pad_with_them() {
 fn a_touch_is_a_raw_click_under_mouse_direct() {
     let mut app = controls("mode = \"mouse_direct\"");
     // The top row of the screen is the game's (no pad control covers it).
-    app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
+    app.on_touch(1, TouchPhase::Started, 900.0, 0.0);
     // A finger resting on the game takes the left button once past `TOUCH_HOLD_DELAY` (8 ticks
     // at 60 Hz), as in Game.exe.
     for _ in 0..8 {
@@ -243,7 +243,7 @@ fn a_touch_is_a_raw_click_under_mouse_direct() {
     assert!(mouse.left && !mouse.right, "a plain left click");
     assert_eq!(mouse.y, 0, "at the pixel under the finger");
     assert!(!app.host().input.action, "no Confirm press made for it");
-    app.on_touch(1, TouchPhase::Ended, 1200.0, 0.0);
+    app.on_touch(1, TouchPhase::Ended, 900.0, 0.0);
     // The lift may owe the click up to `TAP_CLICK_FRAMES` frames before the button is let go.
     for _ in 0..usize::from(wolf_host::TAP_CLICK_FRAMES) + 1 {
         tick(&mut app);

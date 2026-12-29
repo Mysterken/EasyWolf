@@ -44,9 +44,13 @@ impl MobileApp {
         self.adopt_stored_settings();
     }
 
-    pub(super) fn reapply_system_ui(&self) {
+    pub(super) fn reapply_system_ui(&mut self) {
         if let Some(apply) = &self.system_ui {
             apply();
+        }
+        if let Some(read) = &self.safe_top {
+            let top = read();
+            self.session.set_safe_top(top);
         }
     }
 
@@ -153,7 +157,7 @@ impl MobileApp {
             }
             None => {
                 self.tracker.set_mode(self.pad_mode_for(None));
-                // The pill offers only its own buttons until the scan says what the game reads.
+                // The island offers only its own buttons until the scan says what the game reads.
                 self.session.set_quick_keys(Vec::new());
                 self.controls_scan = files.map(|files| ControlsScan {
                     slug: slug.to_owned(),

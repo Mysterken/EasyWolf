@@ -52,6 +52,7 @@ impl DesktopApp {
     /// The mouse moved to `position` (window pixels).
     pub(super) fn on_cursor_moved(&mut self, position: (f64, f64)) {
         self.cursor = Some(position);
+        self.quick_bar_cursor(Some(position));
         if let Some(anchor) = self.panel_mouse {
             self.panel_mouse = Some(self.panel_drag(anchor, position));
         } else if !self.session.freezes_game() {
@@ -99,7 +100,7 @@ impl DesktopApp {
             && let Some(size) = self.window_size()
             && self.quick_bar_mouse(pressed, size)
         {
-            // The Quick Actions pill took the button.
+            // The quick bar island took the button.
         } else if self.session.freezes_game() {
             // The modal covers the window: no other button reaches the game.
         } else if let Some(bit) = button_bit(button) {
@@ -122,6 +123,7 @@ impl DesktopApp {
     /// The mouse left the window: it hovers nothing now.
     pub(super) fn on_cursor_left(&mut self) {
         self.cursor = None;
+        self.quick_bar_cursor(None);
         if !self.session.freezes_game() {
             self.pointer.cursor(None);
             self.host.assist_drag(&mut self.pointer);
@@ -508,7 +510,7 @@ impl DesktopApp {
     }
 
     /// A press (`id`, with `pressed`) at window `position` of a window of `size` on the Quick
-    /// Actions pill. True when the pill took it: the handle opens and closes the strip, SET opens
+    /// island. True when the island took it: the handle opens and closes it, SET opens
     /// the settings, FF latches Fast-Forward, and a key's button holds its key until it lifts.
     fn quick_bar_press(&mut self, id: u64, position: (f64, f64), size: (u32, u32)) -> bool {
         #[allow(clippy::cast_possible_truncation)]
@@ -525,7 +527,7 @@ impl DesktopApp {
     }
 
     /// The left mouse button went down (`pressed`) or came up on a window of `size`. True when
-    /// the Quick Actions pill took it: it went down on the pill, so the game sees neither the
+    /// the quick bar island took it: it went down on the island, so the game sees neither the
     /// press nor the release.
     pub(super) fn quick_bar_mouse(&mut self, pressed: bool, size: (u32, u32)) -> bool {
         if !pressed {
@@ -544,8 +546,36 @@ impl DesktopApp {
         self.quick_mouse
     }
 
-    /// A touch for the Quick Actions pill, on a window of `size`: true when the pill owns this
-    /// finger (it began on the pill), so the game never sees it land, move or lift.
+    /// The finger or mouse `id` on the island moved to window `position`.
+    fn quick_bar_move(&mut self, id: u64, position: (f64, f64)) {
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y) = (position.0.round() as i32, position.1.round() as i32);
+        if self.session.quick_bar_move(id, x, y) {
+            self.request_redraw();
+        }
+    }
+
+    /// The mouse moved to window `position` (`None`: it left): the island pulls or scrolls under
+    /// a held button, and else lights what the mouse points at.
+    fn quick_bar_cursor(&mut self, position: Option<(f64, f64)>) {
+        if self.quick_mouse {
+            if let Some(position) = position {
+                self.quick_bar_move(QUICK_MOUSE, position);
+            }
+            return;
+        }
+        let Some((width, height)) = self.window_size() else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let at = position.map(|(x, y)| (x.round() as i32, y.round() as i32));
+        if self.session.quick_bar_hover(at, width, height) {
+            self.request_redraw();
+        }
+    }
+
+    /// A touch for the quick bar island, on a window of `size`: true when the island owns this
+    /// finger (it began on the island), so the game never sees it land, move or lift.
     pub(super) fn quick_bar_touch(
         &mut self,
         id: u64,
@@ -563,7 +593,13 @@ impl DesktopApp {
                 self.quick_touches.push(id);
                 true
             }
-            TouchPhase::Moved => self.quick_touches.contains(&id),
+            TouchPhase::Moved => {
+                if !self.quick_touches.contains(&id) {
+                    return false;
+                }
+                self.quick_bar_move(id, position);
+                true
+            }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 if !self.quick_touches.contains(&id) {
                     return false;
@@ -578,7 +614,7 @@ impl DesktopApp {
     }
 }
 
-/// The id the left mouse button holds a button of the Quick Actions pill with: no finger's (a
+/// The id the left mouse button holds a button of the quick bar island with: no finger's (a
 /// finger's id is small).
 const QUICK_MOUSE: u64 = u64::MAX;
 

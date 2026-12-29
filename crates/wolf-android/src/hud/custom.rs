@@ -79,7 +79,7 @@ fn draw_round(
     }
 }
 
-/// A pill: a wide capsule with a glyph or a label, lit like a round button.
+/// An island: a wide capsule with a glyph or a label, lit like a round button.
 fn draw_pill(canvas: &mut Canvas, item: &PadItem, glyph: Option<Glyph>, label: &str, active: bool) {
     let Circle { x, y, radius } = item.circle;
     let half = item.half_width;

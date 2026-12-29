@@ -66,7 +66,7 @@ fn the_pill_is_slints_and_the_overlay_font_leaves_it_as_it_is() {
     });
     let pill = session.compose(w, h, &stats).pixels().to_vec();
     let drawn: Vec<usize> = (0..pill.len()).filter(|i| pill[*i].a != 0).collect();
-    assert!(!drawn.is_empty(), "the pill is drawn");
+    assert!(!drawn.is_empty(), "the island is drawn");
     // Only the capsule in the top right corner: nothing in the left half or the lower half.
     let (columns, rows): (Vec<usize>, Vec<usize>) = drawn
         .iter()
@@ -116,7 +116,7 @@ fn the_pill_moves_with_its_corner_and_goes_when_switched_off() {
             .pixels()
             .iter()
             .all(|p| p.a == 0),
-        "nothing of the pill is left"
+        "nothing of the island is left"
     );
 }
 
@@ -1255,7 +1255,7 @@ fn a_press_on_the_panel_a_new_window_size_and_a_reopened_panel_refresh_at_once()
     assert!(snapshot_was_taken(&session), "a resized window");
     compose_panel(&mut session, &host);
 
-    // Closed (the pill takes its place, or nothing does) and opened again.
+    // Closed (the island takes its place, or nothing does) and opened again.
     for mode in [HudMode::Minimal, HudMode::Off] {
         session.settings.hud_mode = mode;
         hold_snapshot(&mut session);
@@ -1845,7 +1845,7 @@ fn the_games_system_variables_reach_the_settings_and_the_volume_handle() {
     assert_eq!(sys(&next, 140), 1);
 }
 
-/// A session whose front end shows the Quick Actions pill.
+/// A session whose front end shows the quick bar island.
 fn quick_session() -> SettingsSession {
     let mut session = session();
     session.set_quick_bar_visible(true);
@@ -1860,7 +1860,7 @@ fn center_of(bounds: HudBounds) -> (i32, i32) {
     )
 }
 
-/// Opens the pill's strip with a tap on its handle (finger 1).
+/// Opens the island's strip with a tap on its handle (finger 1).
 fn expand_quick_bar(session: &mut SettingsSession) {
     let (x, y) = center_of(session.quick_bar_layout(WINDOW.0, WINDOW.1).handle);
     assert!(session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
@@ -1912,10 +1912,10 @@ fn a_shown_quick_bar_is_drawn_alone_once_and_beside_the_hud() {
         ..HudStats::default()
     };
     let mut session = quick_session();
-    let handle = session.quick_bar_layout(WINDOW.0, WINDOW.1).handle;
+    let tab = session.quick_bar_layout(WINDOW.0, WINDOW.1).bounds;
     let layer = session.compose(WINDOW.0, WINDOW.1, &stats);
     let [drawn] = layer.drawn() else {
-        panic!("the pill alone: {:?}", layer.drawn());
+        panic!("the island alone: {:?}", layer.drawn());
     };
     assert_eq!(
         (
@@ -1924,12 +1924,7 @@ fn a_shown_quick_bar_is_drawn_alone_once_and_beside_the_hud() {
             drawn.width,
             drawn.height
         ),
-        (
-            i64::from(handle.x),
-            i64::from(handle.y),
-            handle.width,
-            handle.height
-        )
+        (i64::from(tab.x), i64::from(tab.y), tab.width, tab.height)
     );
     let revision = layer.revision();
     // Nothing changed: no new pixels to upload.
@@ -1956,13 +1951,14 @@ fn the_quick_bar_set_button_opens_the_settings() {
     expand_quick_bar(&mut session);
     let (x, y) = quick_button(&session, crate::quick_bar::QuickButton::Settings);
     assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(!session.is_open(), "the lift acts");
+    assert!(session.quick_bar_release(2));
     assert!(session.is_open());
     assert!(
         !session.quick_bar().is_expanded(),
-        "the strip closes behind it"
+        "the island closes behind it"
     );
-    assert!(session.quick_bar_release(2));
-    // The pill hides under the modal and takes no press.
+    // The island hides under the modal and takes no press.
     assert!(!session.quick_bar_shown());
     assert!(!session.quick_bar_press(3, x, y, WINDOW.0, WINDOW.1));
 }
@@ -1974,10 +1970,12 @@ fn the_quick_bar_ff_button_toggles_the_fast_forward_latch() {
     let (x, y) = quick_button(&session, crate::quick_bar::QuickButton::FastForward);
     assert_eq!(session.tick_multiplier(false), 1);
     assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.quick_bar_release(2));
     assert!(session.settings().fast_forward_latch);
     assert!(session.tick_multiplier(false) > 1);
-    assert!(session.quick_bar_release(2));
+    assert!(session.quick_bar().is_expanded(), "it stays open");
     assert!(session.quick_bar_press(2, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.quick_bar_release(2));
     assert!(!session.settings().fast_forward_latch);
     assert!(!session.has_unsaved(), "the latch is never saved");
 }
@@ -2012,7 +2010,7 @@ fn holding_a_quick_bar_key_is_game_input_until_it_is_let_go() {
         session.quick_bar_input(),
         wolf_core::InputSnapshot::default()
     );
-    // A press off the pill is the game's.
+    // A press off the island is the game's.
     assert!(!session.quick_bar_press(5, 10, 10, WINDOW.0, WINDOW.1));
     assert!(!session.quick_bar_release(5));
 }
@@ -2032,7 +2030,7 @@ fn the_quick_bar_keys_join_the_front_ends_input() {
     };
     input.keys.set(0x2C, true);
     let own = input;
-    // Nothing held on the pill: the input is left as it was.
+    // Nothing held on the island: the input is left as it was.
     session.add_quick_bar_input(&mut input);
     assert_eq!(input, own);
 
@@ -2045,7 +2043,7 @@ fn the_quick_bar_keys_join_the_front_ends_input() {
     assert!(input.keys.is_held(0x2C) && input.keys.is_held(0x1D));
     assert_eq!(input.pad_buttons, 0b1_0001, "pad buttons 1 and 5");
 
-    // Hidden (an input box opened): the pill holds nothing for the game any more.
+    // Hidden (an input box opened): the island holds nothing for the game any more.
     session.set_quick_bar_visible(false);
     let mut input = own;
     session.add_quick_bar_input(&mut input);
