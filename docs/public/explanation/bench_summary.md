@@ -122,7 +122,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 
 - **GPU:** Hardware needs less video memory than `Game.exe` on the sample game (`43` against `87 MiB` at the highest) and Mad Father (`72` against `80 MiB`), and the same on Rewot.16 (`88` against `89 MiB`). During play it uses less of the graphics card on Rewot.16 and Mad Father (`1.6%` and `2.1%` against `2.0%` and `2.4%`), but more on the sample game (`6.6%` against `1.2%`). On the title screens `Game.exe` uses less on all three: `1.1%`, `4.2%` and `2.0%` against `3.1%`, `5.0%` and `10.6%`.
 
-- **Frame pacing:** While the picture changes, both renderers present a frame every `4.1` to `4.4 ms` at the median, the 240 Hz refresh of this display, and the game runs at 60 ticks per second. Median input-to-present time is `8.3` to `10.3 ms` with Hardware and `10.3` to `15.2 ms` with Software. Some of these are slower than in 0.1.0: by 2 ms on the sample game with Hardware, and by 1.6 and 3 ms on Rewot.16 and Mad Father with Software.
+- **Frame pacing:** While the picture changes, both renderers present a frame every `4.1` to `4.4 ms` at the median, the 240 Hz refresh of this display, and the game runs at 60 ticks per second. Median input-to-present time is `8.3` to `10.3 ms` with Hardware and `10.3` to `15.2 ms` with Software. This figure rests on few key presses, and on 0.1.0 it moved by up to 3.8 ms between two measurements that handled keys the same way. Differences of a few milliseconds, such as the 2 to 3 ms rises against 0.1.0 in three of the six cases, are therefore not shown to be real.
 
 ## Architectural Stack Comparison
 
