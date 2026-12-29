@@ -268,6 +268,11 @@ fn configure_web_host(host: &mut EngineHost, session: &mut SettingsSession, whol
     if whole_tile_step {
         host.events.step_unit = StepUnit::Whole;
     }
+    // A still scene keeps its frame's generation, and the presenter the texture it has.
+    let query = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .unwrap_or_default();
+    host.set_repeated_frames_detected(!crate::presenter::presents_every_frame(&query));
 }
 
 #[wasm_bindgen]

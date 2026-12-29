@@ -184,6 +184,7 @@ system.
   "Failed to fetch". It now starts.
 - A web build made from a game folder left out the game's MP3 and WAV sounds, so it played
   without them. They are in now; such a build is larger to download.
+- A still picture is no longer sent to the screen again.
 - A web build made from a game folder is kept by the browser between visits: unchanged
   files are not downloaded again, except ones too large for the browser to keep. Run the build
   again after changing the game's files.

@@ -402,6 +402,15 @@ fn query_scale_mode() -> Option<ScaleMode> {
         .and_then(|query| ScaleMode::asked_for(&query))
 }
 
+/// Whether the page's address asks for every frame to be presented (`?present_all=1`), also one
+/// identical to the frame on screen: the desktop's `EASYWOLF_PRESENT_ALL=1`.
+pub fn presents_every_frame(query: &str) -> bool {
+    query
+        .trim_start_matches('?')
+        .split('&')
+        .any(|pair| pair == "present_all=1")
+}
+
 /// The frame as a texture on a quad of a WebGL2 context, which gets the
 /// context's own pixels, at the display's resolution.
 pub struct WebGl2Presenter {
@@ -907,6 +916,13 @@ mod tests {
         );
         assert_eq!(ScaleMode::asked_for("?x=1&scale=FIT"), Some(ScaleMode::Fit));
         assert_eq!(ScaleMode::from_query("?scale=stretch"), ScaleMode::Stretch);
+    }
+
+    #[test]
+    fn every_frame_is_presented_only_when_the_address_asks() {
+        assert!(!presents_every_frame(""));
+        assert!(!presents_every_frame("?present_all=0"));
+        assert!(presents_every_frame("?game=x&present_all=1"));
     }
 
     #[test]

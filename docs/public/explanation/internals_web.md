@@ -36,6 +36,7 @@ Paths in `crates/wolf-web/src/presenter.rs` and `crates/wolf-web/src/canvas.rs`:
 The settings and diagnostics layer has a canvas of its own, which is written only when the layer's
 revision changes, as on the desktop and Android; after a hidden tab or a restored graphics context
 it is written whole.
+A frame identical to the one on screen is not uploaded again (`?present_all=1` uploads every one).
 
 ## Audio Subsystem & SoundFont Synthesis
 
