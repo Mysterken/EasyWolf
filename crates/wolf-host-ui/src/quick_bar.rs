@@ -1006,6 +1006,11 @@ fn text_scale(scale: f32) -> u32 {
 }
 
 /// `value` window pixels, rounded, at least 1.
+/// The height of the open island at `scale`, in window pixels.
+pub(crate) fn open_height(scale: f32) -> u32 {
+    pixels(HEIGHT.1 * scale)
+}
+
 fn pixels(value: f32) -> u32 {
     // A pixel count far below u32's range; the cast saturates on anything stranger.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

@@ -51,6 +51,12 @@ impl SettingsSession {
         )
     }
 
+    /// How far down from a window's top edge a mouse pointer calls up the island: the height
+    /// of the open island.
+    pub fn quick_bar_reveal_height(&self, width: u32, height: u32) -> u32 {
+        crate::quick_bar::open_height(island_scale(width, height, self.settings.ui_scale))
+    }
+
     /// Takes the height of a camera cutout or system bar at the window's top, in window pixels.
     pub fn set_safe_top(&mut self, pixels: u32) {
         self.quick_bar.set_safe_top(pixels);

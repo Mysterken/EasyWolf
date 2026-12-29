@@ -51,7 +51,10 @@ impl DesktopApp {
 
     /// The mouse moved to `position` (window pixels).
     pub(super) fn on_cursor_moved(&mut self, position: (f64, f64)) {
-        self.cursor = Some(position);
+        let from = self.cursor.replace(position);
+        if let Some(size) = self.window_size() {
+            self.quick_bar_reveal(from, position, size, Instant::now());
+        }
         self.quick_bar_cursor(Some(position));
         if let Some(anchor) = self.panel_mouse {
             self.panel_mouse = Some(self.panel_drag(anchor, position));
@@ -509,6 +512,45 @@ impl DesktopApp {
         }
     }
 
+    /// Calls up the island's handle for a mouse: the pointer moved `from` there `to` here in
+    /// the top part of a window of `size`, as deep as the open island. The handle goes away
+    /// [`QUICK_REVEAL`] after the last such move; a pointer that stands still calls nothing.
+    pub(super) fn quick_bar_reveal(
+        &mut self,
+        from: Option<(f64, f64)>,
+        to: (f64, f64),
+        size: (u32, u32),
+        now: Instant,
+    ) {
+        if self.touch_seen || from.is_none_or(|from| from == to) {
+            return;
+        }
+        let depth = self.session.quick_bar_reveal_height(size.0, size.1);
+        if to.1 < f64::from(depth) {
+            self.quick_reveal = Some(now + QUICK_REVEAL);
+            self.show_quick_bar_again();
+        }
+    }
+
+    /// Takes the handle a mouse called up away once its time is over by `now`; else when it is.
+    pub(super) fn expire_quick_reveal(&mut self, now: Instant) -> Option<Instant> {
+        let until = self.quick_reveal?;
+        if now < until {
+            return Some(until);
+        }
+        self.quick_reveal = None;
+        self.show_quick_bar_again();
+        None
+    }
+
+    fn show_quick_bar_again(&mut self) {
+        let shown = self.session.quick_bar_shown();
+        self.sync_quick_bar();
+        if shown != self.session.quick_bar_shown() {
+            self.request_redraw();
+        }
+    }
+
     /// A press (`id`, with `pressed`) at window `position` of a window of `size` on the Quick
     /// island. True when the island took it: the handle opens and closes it, SET opens
     /// the settings, FF latches Fast-Forward, and a key's button holds its key until it lifts.
@@ -537,11 +579,27 @@ impl DesktopApp {
             if self.session.quick_bar_release(QUICK_MOUSE) {
                 self.request_redraw();
             }
+            // Just closed under the pointer, the handle stays a moment as after a move.
+            if !self.touch_seen {
+                self.quick_reveal = Some(Instant::now() + QUICK_REVEAL);
+                self.show_quick_bar_again();
+            }
             return true;
         }
         let Some(position) = self.cursor else {
             return false;
         };
+        // Before any touch, only the drawn handle takes a mouse's click: the room around it
+        // that a finger gets is the game's.
+        if !self.touch_seen && !self.session.quick_bar().is_expanded() {
+            let tab = self.session.quick_bar_layout(size.0, size.1).bounds;
+            let inside = |at: f64, from: i32, length: u32| {
+                at >= f64::from(from) && at < f64::from(from) + f64::from(length)
+            };
+            if !inside(position.0, tab.x, tab.width) || !inside(position.1, tab.y, tab.height) {
+                return false;
+            }
+        }
         self.quick_mouse = self.quick_bar_press(QUICK_MOUSE, position, size);
         self.quick_mouse
     }
@@ -617,6 +675,9 @@ impl DesktopApp {
 /// The id the left mouse button holds a button of the quick bar island with: no finger's (a
 /// finger's id is small).
 const QUICK_MOUSE: u64 = u64::MAX;
+
+/// How long the handle a mouse called up stays after the pointer last moved near the top.
+const QUICK_REVEAL: Duration = Duration::from_secs(2);
 
 /// The panel a mouse's side button opens: back the messages, forward "Save anywhere".
 fn panel_button(button: MouseButton) -> Option<PlayPanelKind> {

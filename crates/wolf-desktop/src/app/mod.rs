@@ -493,6 +493,9 @@ pub struct DesktopApp {
     quick_touches: Vec<u64>,
     /// The left button went down on the quick bar island and has not come up.
     quick_mouse: bool,
+    /// Without a touch, when the island's handle goes away again: set while a mouse pointer
+    /// moves near the top of the window.
+    quick_reveal: Option<Instant>,
     /// The left button went down on the diagnostic panel and has not come up: the window y the
     /// last scrolled line, and the x the rows were last panned, were measured from.
     panel_mouse: Option<(f64, f64)>,
@@ -612,6 +615,7 @@ impl DesktopApp {
             touch_seen: false,
             quick_touches: Vec::new(),
             quick_mouse: false,
+            quick_reveal: None,
             panel_mouse: None,
             panel_touch: None,
             copy_sink: crate::diagnostics::copy_text,
@@ -937,10 +941,14 @@ impl DesktopApp {
             .set_moment_time(now, crate::engine::local_utc_offset_now());
     }
 
-    /// Shows the quick bar island once a finger has touched the window, except while the game
-    /// asks for text (the input box has the keys then). Hiding it lets go of its keys.
+    /// Shows the quick bar island once a finger has touched the window, and before that while
+    /// a mouse has called for it ([`Self::quick_bar_reveal`]) or it is open; never while the
+    /// game asks for text (the input box has the keys then). Hiding it lets go of its keys.
     fn sync_quick_bar(&mut self) {
-        let shown = self.touch_seen && self.host.text_entry.is_none();
+        let called = self.touch_seen
+            || self.quick_reveal.is_some()
+            || self.session.quick_bar().is_expanded();
+        let shown = called && self.host.text_entry.is_none();
         self.session.set_quick_bar_visible(shown);
     }
 
@@ -1214,6 +1222,11 @@ impl ApplicationHandler for DesktopApp {
             Some(wake)
         };
         let wake = self.pace_display_frames(wake, ran_ticks);
+        let hide = self.expire_quick_reveal(Instant::now());
+        let wake = match (wake, hide) {
+            (Some(wake), Some(hide)) => Some(wake.min(hide)),
+            (wake, hide) => wake.or(hide),
+        };
         if self.host.should_exit {
             event_loop.exit();
             return;
@@ -1791,6 +1804,59 @@ mod tests {
         app.cursor = Some((10.0, 10.0));
         assert!(!app.quick_bar_mouse(true, WINDOW));
         assert!(!app.quick_bar_mouse(false, WINDOW));
+    }
+
+    /// A game on a PC whose pointer has moved to `to` from a little above it.
+    fn pointed_at(app: &mut DesktopApp, to: (f64, f64), now: Instant) {
+        app.quick_bar_reveal(Some((to.0, to.1 - 1.0)), to, WINDOW, now);
+    }
+
+    #[test]
+    fn a_pointer_moving_near_the_top_shows_the_handle_for_two_seconds() {
+        let mut rig = rig("quick-reveal");
+        let app = &mut rig.app;
+        app.sync_quick_bar();
+        let now = Instant::now();
+        assert!(!app.session.quick_bar_shown(), "nothing at the start");
+        app.quick_bar_reveal(None, (600.0, 10.0), WINDOW, now);
+        app.quick_bar_reveal(Some((600.0, 10.0)), (600.0, 10.0), WINDOW, now);
+        assert!(!app.session.quick_bar_shown(), "nor for a still pointer");
+        pointed_at(app, (600.0, 500.0), now);
+        assert!(!app.session.quick_bar_shown(), "nor lower down");
+
+        pointed_at(app, (100.0, 10.0), now);
+        assert!(app.session.quick_bar_shown());
+        let later = now + Duration::from_millis(1500);
+        pointed_at(app, (600.0, 500.0), later);
+        assert!(app.expire_quick_reveal(later).is_some(), "not yet");
+        assert!(app.session.quick_bar_shown());
+        assert_eq!(app.expire_quick_reveal(now + Duration::from_secs(2)), None);
+        assert!(!app.session.quick_bar_shown());
+    }
+
+    #[test]
+    fn a_click_beside_the_revealed_handle_reaches_the_game() {
+        let mut rig = rig("quick-beside");
+        let app = &mut rig.app;
+        app.sync_quick_bar();
+        pointed_at(app, (600.0, 10.0), Instant::now());
+        let tab = app.session.quick_bar_layout(WINDOW.0, WINDOW.1).bounds;
+        let (x, y) = middle_of(tab);
+        for beside in [
+            (f64::from(tab.x) - 2.0, y),
+            (f64::from(tab.x + tab.width as i32) + 2.0, y),
+            (x, f64::from(tab.y + tab.height as i32) + 2.0),
+        ] {
+            app.cursor = Some(beside);
+            assert!(!app.quick_bar_mouse(true, WINDOW), "{beside:?}");
+        }
+        app.cursor = Some((x, y));
+        assert!(app.quick_bar_mouse(true, WINDOW), "the handle takes it");
+        assert!(app.quick_bar_mouse(false, WINDOW));
+        assert!(app.session.quick_bar().is_expanded());
+        // Open, it stays until closed.
+        app.expire_quick_reveal(Instant::now() + Duration::from_secs(60));
+        assert!(app.session.quick_bar_shown());
     }
 
     #[test]
