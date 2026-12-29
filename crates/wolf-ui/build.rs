@@ -13,6 +13,8 @@ const FAMILY: &str = "EasyWolf UI";
 
 fn main() {
     let config = CompilerConfiguration::new()
+        // `tr.slint`, the text of the menus, is written from `wolf-text`'s table.
+        .with_include_paths(vec![write_text()])
         .with_style("material".into())
         .embed_resources(EmbedResourcesKind::EmbedForSoftwareRenderer)
         .with_sdf_fonts(true);
@@ -21,6 +23,14 @@ fn main() {
         println!("cargo:rerun-if-changed={font}");
     }
     check_embedded_glyphs();
+}
+
+/// Writes `tr.slint` into the build's folder, which it returns.
+fn write_text() -> PathBuf {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let table = wolf_text::Table::parse(wolf_text::ENGLISH).expect("the English table");
+    std::fs::write(out.join("tr.slint"), table.slint_global()).expect("writes tr.slint");
+    out
 }
 
 /// Fails the build if the generated code holds a glyph that is not from [`FACES`], or not each of

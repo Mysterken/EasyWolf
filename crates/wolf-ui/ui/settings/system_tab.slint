@@ -5,6 +5,7 @@
 
 import { Shown, SliderTrack, Spot } from "../palette.slint";
 import { Divider, FocusFrame, InfoBanner, ModalButton, MonoSwitch, Page, Row, Section, SliderTile, SpotButton } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component SystemTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers the rows of the Developer card
@@ -79,12 +80,12 @@ export component SystemTab inherits Page {
     property <bool> release-notice: root.update-status == 3 && Shown.update-check;
     property <bool> engine-credit: Shown.app-chrome && Shown.show-engine-credit;
     if root.show-save-anywhere || root.show-messages: Section {
-        title: "THIS GAME";
+        title: Tr.settings-this-game-caps;
         if root.show-save-anywhere: Row {
-            label: "Save anywhere";
-            hint: "Keeps this exact moment, to come back to later";
+            label: Tr.settings-save-anywhere;
+            hint: Tr.settings-keeps-this-exact-moment-to;
             SpotButton {
-                text: "Open";
+                text: Tr.settings-open;
                 width: 72px;
                 height: 34px;
                 spot <=> root.save-anywhere-spot;
@@ -95,10 +96,10 @@ export component SystemTab inherits Page {
         }
         if root.show-save-anywhere && root.show-messages: Divider { }
         if root.show-messages: Row {
-            label: "Messages";
-            hint: "Reads back what was said";
+            label: Tr.settings-messages;
+            hint: Tr.settings-reads-back-what-was-said;
             SpotButton {
-                text: "Open";
+                text: Tr.settings-open;
                 width: 72px;
                 height: 34px;
                 spot <=> root.messages-spot;
@@ -112,13 +113,13 @@ export component SystemTab inherits Page {
         title: "EASYWOLF";
         if root.engine-credit: Row {
             label: "EasyWolf";
-            hint: "Version v" + root.app-version;
+            hint: Tr.settings-version-is(root.app-version);
         }
         if root.engine-credit && root.release-notice: Divider { }
         if root.release-notice: Row {
             label: root.update-banner;
             SpotButton {
-                text: "View Release";
+                text: Tr.settings-view-release;
                 primary: true;
                 width: 112px;
                 height: 34px;
@@ -130,10 +131,10 @@ export component SystemTab inherits Page {
         }
         if root.show-links && root.engine-credit: Divider { }
         if root.show-links && root.engine-credit: Row {
-            label: "GitHub Repository";
+            label: Tr.settings-github-repository;
             hint: "github.com/Mysterken/EasyWolf";
             SpotButton {
-                text: "Open";
+                text: Tr.settings-open;
                 width: 72px;
                 height: 34px;
                 spot <=> root.repository-spot;
@@ -144,13 +145,13 @@ export component SystemTab inherits Page {
         }
     }
     if root.creator-links.length > 0: Section {
-        title: "LINKS";
+        title: Tr.settings-links-caps;
         for name[i] in root.creator-links: VerticalLayout {
             if i > 0: Divider { }
             Row {
                 label: name;
                 SpotButton {
-                    text: "Open";
+                    text: Tr.settings-open;
                     width: 72px;
                     height: 34px;
                     placed(spot) => {
@@ -164,42 +165,42 @@ export component SystemTab inherits Page {
         }
     }
     if root.show-about && Shown.app-chrome: Section {
-        title: "CREDITS";
+        title: Tr.settings-credits-caps;
         Row {
             label: "WOLF RPG Editor";
-            hint: "By SmokingWOLF and SilverSecond, whose editor and games EasyWolf exists to play. EasyWolf is not affiliated with them.";
+            hint: Tr.settings-by-smokingwolf-and-silversecond-whose;
         }
         Divider { }
         Row {
-            label: "Open-Source Software";
-            hint: "Slint, wgpu, winit, rodio, rustysynth, symphonia, binrw, encoding_rs, bytemuck, miniz_oxide, skrifa, zeno and more, each under its own license.";
+            label: Tr.settings-open-source-software;
+            hint: Tr.settings-slint-wgpu-winit-rodio-rustysynth;
         }
         Divider { }
         Row {
-            label: "Community";
-            hint: "The Woditor wiki contributors, the translation community and the beta testers.";
+            label: Tr.settings-community;
+            hint: Tr.settings-the-woditor-wiki-contributors-the;
         }
         Divider { }
         Row {
-            label: "License";
-            hint: "An independent clean-room implementation under MIT or Apache-2.0. Full credits are in CREDITS.md.";
+            label: Tr.settings-license;
+            hint: Tr.settings-an-independent-clean-room-implementation;
         }
     }
     if root.show-about && root.show-updates && (Shown.auto-check-updates || Shown.update-check): Section {
-        title: "SOFTWARE UPDATES";
+        title: Tr.settings-software-updates-caps;
         if Shown.auto-check-updates: Row {
-            label: "Check for Updates Automatically";
-            hint: "Checks GitHub once daily for new releases";
+            label: Tr.settings-check-for-updates-automatically;
+            hint: Tr.settings-checks-github-once-daily-for;
             MonoSwitch {
                 checked <=> root.auto-check-updates;
             }
         }
         if Shown.auto-check-updates && Shown.update-check: Divider { }
         if Shown.update-check: Row {
-            label: "Check for Updates";
-            hint: root.update-status == 1 ? "Checking GitHub..." : root.update-status == 2 ? "EasyWolf is up to date (v" + root.app-version + ")" : root.update-status == 4 ? "Could not reach GitHub (check connection)" : "";
+            label: Tr.settings-check-for-updates;
+            hint: root.update-status == 1 ? Tr.settings-checking-github : root.update-status == 2 ? Tr.settings-up-to-date(root.app-version) : root.update-status == 4 ? Tr.settings-could-not-reach-github-check : "";
             SpotButton {
-                text: root.update-status == 1 ? "Checking" : "Check";
+                text: root.update-status == 1 ? Tr.settings-checking : Tr.settings-check;
                 width: 88px;
                 height: 34px;
                 spot <=> root.check-spot;
@@ -210,17 +211,17 @@ export component SystemTab inherits Page {
         }
     }
     if root.show-storage && Shown.app-chrome: Section {
-        title: "STORAGE";
+        title: Tr.settings-storage-caps;
         Row {
-            label: "Games Folder";
+            label: Tr.settings-games-folder;
             hint: root.games-folder;
         }
         Divider { }
         Row {
-            label: "Change Games Folder";
-            hint: "Pick where EasyWolf looks for your games";
+            label: Tr.settings-change-games-folder;
+            hint: Tr.settings-pick-where-easywolf-looks-for;
             SpotButton {
-                text: "Change";
+                text: Tr.settings-change;
                 width: 88px;
                 height: 34px;
                 spot <=> root.change-folder-spot;
@@ -231,10 +232,10 @@ export component SystemTab inherits Page {
         }
         Divider { }
         Row {
-            label: "Use Default Games Folder";
-            hint: root.custom-games-folder ? "Go back to the folder EasyWolf keeps for itself" : "Already in use";
+            label: Tr.settings-use-default-games-folder;
+            hint: root.custom-games-folder ? Tr.settings-go-back-to-the-folder : Tr.settings-already-in-use;
             SpotButton {
-                text: "Use";
+                text: Tr.settings-use;
                 width: 72px;
                 height: 34px;
                 spot <=> root.default-folder-spot;
@@ -246,22 +247,22 @@ export component SystemTab inherits Page {
     }
     // The speed of the running game: in a game's settings, not in the library's.
     if !root.show-about && Shown.fast-forward-latch: Section {
-        title: "GAME SPEED";
+        title: Tr.settings-game-speed-caps;
         Row {
-            label: "Fast-Forward Active";
-            hint: "Runs the game continuously at fast-forward speed without holding a key.";
+            label: Tr.settings-fast-forward-active;
+            hint: Tr.settings-runs-the-game-continuously-at;
             MonoSwitch {
                 checked <=> root.fast-forward-latch;
             }
         }
     }
     if Shown.app-chrome: Section {
-        title: "DIAGNOSTICS";
+        title: Tr.settings-diagnostics-caps;
         Row {
-            label: "Export Logs";
-            hint: root.export-status != "" ? root.export-status : "Saves easywolf.log to attach to a bug report";
+            label: Tr.settings-export-logs;
+            hint: root.export-status != "" ? root.export-status : Tr.settings-saves-easywolf-log-to-attach;
             SpotButton {
-                text: "Export";
+                text: Tr.settings-export;
                 width: 88px;
                 height: 34px;
                 spot <=> root.export-spot;
@@ -272,15 +273,15 @@ export component SystemTab inherits Page {
         }
     }
     if Shown.developer-options || (root.developer-options && (Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward || Shown.show-collision || Shown.show-event-ids)): Section {
-        title: "DEVELOPER";
+        title: Tr.settings-developer-caps;
         if Shown.developer-options: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
-                label: "Developer Mode";
-                hint: "Enables in-game Developer HUD (F1/F3/F9 or 3-finger tap), No-Clip, Collision Overlay, and diagnostic tools.";
+                label: Tr.settings-developer-mode;
+                hint: Tr.settings-enables-in-game-developer-hud;
                 MonoSwitch {
                     focused: root.focused-row == 0;
                     reported <=> root.developer-switch-spot;
@@ -295,7 +296,7 @@ export component SystemTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Diagnostic Panel";
+                label: Tr.settings-diagnostic-panel;
                 diagnostic-frame := Rectangle {
                     width: 72px;
                     height: 34px;
@@ -308,7 +309,7 @@ export component SystemTab inherits Page {
                     }
                     ModalButton {
                         focused: root.focused-row == 1;
-                        text: "Open";
+                        text: Tr.settings-open;
                         width: parent.width;
                         height: parent.height;
                         clicked => {
@@ -325,8 +326,8 @@ export component SystemTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "No-Clip Mode";
-                hint: "Walk through walls and events";
+                label: Tr.settings-no-clip-mode;
+                hint: Tr.settings-walk-through-walls-and-events;
                 MonoSwitch {
                     focused: root.focused-row == 2;
                     checked <=> root.no-clip;
@@ -342,8 +343,8 @@ export component SystemTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 3;
                 reported <=> root.fast-forward-track;
-                label: "Fast-Forward (Hotkey Multiplier)";
-                hint: "Speed when holding the fast-forward button or key (F5 / ` / R1).";
+                label: Tr.settings-fast-forward-hotkey-multiplier;
+                hint: Tr.settings-speed-when-holding-the-fast;
                 min-label: "2x";
                 max-label: "10x";
                 value-text: Math.round(root.fast-forward) + "x";
@@ -359,8 +360,8 @@ export component SystemTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Show Collision";
-                hint: "Outlines the cells the hero cannot enter";
+                label: Tr.settings-show-collision;
+                hint: Tr.settings-outlines-the-cells-the-hero;
                 MonoSwitch {
                     focused: root.focused-row == 4;
                     checked <=> root.show-collision;
@@ -374,8 +375,8 @@ export component SystemTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Show Event IDs";
-                hint: "Numbers every event on the map";
+                label: Tr.settings-show-event-ids;
+                hint: Tr.settings-numbers-every-event-on-the;
                 MonoSwitch {
                     focused: root.focused-row == 5;
                     checked <=> root.show-event-ids;
@@ -384,6 +385,6 @@ export component SystemTab inherits Page {
         }
     }
     if Shown.hint-banner: InfoBanner {
-        text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+        text: Tr.settings-in-game-press-back-android;
     }
 }

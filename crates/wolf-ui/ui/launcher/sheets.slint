@@ -8,6 +8,7 @@ import { ArchiveBoxIcon, ArrowRightIcon, ChevronIcon, FloppyIcon, FolderIcon, Ga
 import { Thumb } from "game_card.slint";
 import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveCopy, Spot } from "../palette.slint";
 import { ActionRow, Btn, CtaRow, Dot, FieldBox, IconBtn, LabelView, RowBox, SegmentedChoice, Sheet, SheetClose, SheetTitle, SourceActionRow, StepButton, Toggle, ZipBadge } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 
 export component AddGameSheet inherits Sheet {
@@ -38,7 +39,7 @@ export component AddGameSheet inherits Sheet {
             }
             Text {
                 horizontal-stretch: 1;
-                text: "Add Game Source";
+                text: Tr.dialogs-add-game-source;
                 color: Pal.text;
                 font-size: 18px;
                 font-weight: 600;
@@ -59,8 +60,8 @@ export component AddGameSheet inherits Sheet {
         }
         add-folder-row := SourceActionRow {
             height: 64px;
-            text: "Pick Game Folder";
-            hint: "Direct directory containing Game.exe / Data.wolf";
+            text: Tr.dialogs-pick-game-folder;
+            hint: Tr.dialogs-direct-directory-containing-game-exe;
             clicked => {
                 root.add-open = false;
                 root.add-game-folder();
@@ -71,8 +72,8 @@ export component AddGameSheet inherits Sheet {
         }
         add-file-row := SourceActionRow {
             height: 64px;
-            text: "Pick Archive (.zip / .7z / .rar)";
-            hint: "Or a Data.wolf file. Extracts and configures automatically";
+            text: Tr.dialogs-pick-archive-zip-7z-rar;
+            hint: Tr.dialogs-or-a-data-wolf-file;
             clicked => {
                 root.add-open = false;
                 root.add-game-file();
@@ -123,7 +124,7 @@ export component DetailsSheet inherits Sheet {
             }
             Text {
                 horizontal-stretch: 1;
-                text: "Edit Details";
+                text: Tr.dialogs-edit-details;
                 color: Pal.text;
                 font-size: 18px;
                 font-weight: 600;
@@ -148,7 +149,7 @@ export component DetailsSheet inherits Sheet {
                 engine-text := UserText {
                     x: 10px;
                     height: parent.height;
-                    text: "Engine: " + root.action-item.engine-label;
+                    text: Tr.dialogs-engine-is(root.action-item.engine-label);
                     color: Pal.muted;
                     font-size: 11.5px;
                     font-weight: 400;
@@ -173,7 +174,7 @@ export component DetailsSheet inherits Sheet {
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;
-                    text: "Controls: " + (root.action-item.controls-label == "" ? "found after the first launch" : root.action-item.controls-label);
+                    text: Tr.dialogs-controls-are(root.action-item.controls-label == "" ? Tr.dialogs-found-after-the-first-launch : root.action-item.controls-label);
                     color: Pal.muted;
                     font-size: 11.5px;
                     font-weight: 400;
@@ -190,13 +191,13 @@ export component DetailsSheet inherits Sheet {
             spacing: 4px;
             Text {
                 height: 16px;
-                text: "Title";
+                text: Tr.dialogs-title;
                 color: Pal.muted;
                 font-size: 12px;
                 font-weight: 400;
             }
             title-field := FieldBox {
-                placeholder: "The game's own title";
+                placeholder: Tr.dialogs-the-game-s-own-title;
                 text <=> root.edit-title;
             }
         }
@@ -205,13 +206,13 @@ export component DetailsSheet inherits Sheet {
             spacing: 4px;
             Text {
                 height: 16px;
-                text: "Game Version";
+                text: Tr.dialogs-game-version;
                 color: Pal.muted;
                 font-size: 12px;
                 font-weight: 400;
             }
             version-field := FieldBox {
-                placeholder: "e.g. 1.05";
+                placeholder: Tr.dialogs-e-g-1-05;
                 text <=> root.edit-version;
             }
         }
@@ -254,7 +255,7 @@ export component DetailsSheet inherits Sheet {
                 game: root.action-item;
             }
             change-icon-btn := Btn {
-                text: "Change Icon";
+                text: Tr.dialogs-change-icon;
                 font-size: 13px;
                 horizontal-stretch: 1;
                 clicked => {
@@ -262,7 +263,7 @@ export component DetailsSheet inherits Sheet {
                 }
             }
             reset-icon-btn := Btn {
-                text: "Reset Icon";
+                text: Tr.dialogs-reset-icon;
                 font-size: 13px;
                 horizontal-stretch: 1;
                 clicked => {
@@ -273,14 +274,14 @@ export component DetailsSheet inherits Sheet {
         HorizontalLayout {
             spacing: 12px;
             cancel-details-btn := Btn {
-                text: "Cancel";
+                text: Tr.dialogs-cancel;
                 horizontal-stretch: 1;
                 clicked => {
                     root.edit-open = false;
                 }
             }
             save-details-btn := Btn {
-                text: "Save Changes";
+                text: Tr.dialogs-save-changes;
                 primary: true;
                 horizontal-stretch: 1;
                 clicked => {
@@ -310,7 +311,7 @@ export component OptionsSheet inherits Sheet {
         padding: 20px;
         spacing: 8px;
         Text {
-            text: "Library options";
+            text: Tr.dialogs-library-options;
             color: Pal.text;
             font-size: 19px;
             font-weight: 600;
@@ -327,7 +328,7 @@ export component OptionsSheet inherits Sheet {
             }
         }
         Btn {
-            text: "Close";
+            text: Tr.dialogs-close;
             clicked => {
                 root.options-open = false;
             }
@@ -352,33 +353,33 @@ export component ImportSavesSheet inherits Sheet {
         padding: 20px;
         spacing: 8px;
         Text {
-            text: "Import saves";
+            text: Tr.dialogs-import-saves;
             color: Pal.text;
             font-size: 19px;
             font-weight: 600;
         }
         Text {
-            text: "Pick the folder or the .zip that holds the saves. Your current saves are kept as a backup.";
+            text: Tr.dialogs-pick-the-folder-or-the;
             color: Pal.muted;
             font-size: 12px;
             wrap: word-wrap;
         }
         import-folder-row := ActionRow {
-            text: "Folder";
+            text: Tr.dialogs-folder;
             clicked => {
                 root.import-saves-open = false;
                 root.import-saves-folder(root.saves-game);
             }
         }
         import-file-row := ActionRow {
-            text: "Zip file";
+            text: Tr.dialogs-zip-file;
             clicked => {
                 root.import-saves-open = false;
                 root.import-saves-file(root.saves-game);
             }
         }
         Btn {
-            text: "Cancel";
+            text: Tr.dialogs-cancel;
             clicked => {
                 root.import-saves-open = false;
             }
@@ -403,33 +404,33 @@ export component AddPatchSheet inherits Sheet {
         padding: 20px;
         spacing: 8px;
         Text {
-            text: "Add a patch";
+            text: Tr.dialogs-add-a-patch;
             color: Pal.text;
             font-size: 19px;
             font-weight: 600;
         }
         Text {
-            text: "Pick a patch folder or a .zip / .7z / .rar file to apply over this game.";
+            text: Tr.dialogs-pick-a-patch-folder-or;
             color: Pal.muted;
             font-size: 12px;
             wrap: word-wrap;
         }
         add-patch-folder-row := ActionRow {
-            text: "Patch folder";
+            text: Tr.dialogs-patch-folder;
             clicked => {
                 root.add-patch-open = false;
                 root.add-patch-folder(root.patches-game);
             }
         }
         add-patch-file-row := ActionRow {
-            text: "Zip file";
+            text: Tr.dialogs-zip-file;
             clicked => {
                 root.add-patch-open = false;
                 root.add-patch-file(root.patches-game);
             }
         }
         Btn {
-            text: "Cancel";
+            text: Tr.dialogs-cancel;
             clicked => {
                 root.add-patch-open = false;
             }
@@ -457,7 +458,7 @@ export component ConfirmRemoveSheet inherits Sheet {
             height: self.full-height;
             whole: true;
             label: {
-                text: "Remove " + root.confirm-item.title.text + "?",
+                text: Tr.dialogs-remove-question(root.confirm-item.title.text),
                 has-art: root.confirm-item.title.has-art,
                 art: root.confirm-item.title.art,
             };
@@ -474,14 +475,14 @@ export component ConfirmRemoveSheet inherits Sheet {
         HorizontalLayout {
             spacing: 12px;
             cancel-remove-btn := Btn {
-                text: "Cancel";
+                text: Tr.dialogs-cancel;
                 horizontal-stretch: 1;
                 clicked => {
                     root.confirm-remove-open = false;
                 }
             }
             confirm-remove-btn := Btn {
-                text: "Remove";
+                text: Tr.dialogs-remove;
                 danger: true;
                 horizontal-stretch: 1;
                 clicked => {
@@ -513,7 +514,7 @@ export component ConfirmRemovePatchSheet inherits Sheet {
             height: self.full-height;
             whole: true;
             label: {
-                text: "Remove " + root.patch-items[root.confirm-remove-patch].name.text + "?",
+                text: Tr.dialogs-remove-question(root.patch-items[root.confirm-remove-patch].name.text),
                 has-art: root.patch-items[root.confirm-remove-patch].name.has-art,
                 art: root.patch-items[root.confirm-remove-patch].name.art,
             };
@@ -521,7 +522,7 @@ export component ConfirmRemovePatchSheet inherits Sheet {
             weight: 600;
         }
         Text {
-            text: "This deletes the patch's files from the app. The game itself is not changed.";
+            text: Tr.dialogs-this-deletes-the-patch-s;
             color: Pal.muted;
             font-size: 12.5px;
             wrap: word-wrap;
@@ -530,14 +531,14 @@ export component ConfirmRemovePatchSheet inherits Sheet {
         HorizontalLayout {
             spacing: 12px;
             Btn {
-                text: "Cancel";
+                text: Tr.dialogs-cancel;
                 horizontal-stretch: 1;
                 clicked => {
                     root.confirm-remove-patch = -1;
                 }
             }
             confirm-remove-patch-btn := Btn {
-                text: "Remove";
+                text: Tr.dialogs-remove;
                 danger: true;
                 horizontal-stretch: 1;
                 clicked => {
@@ -624,7 +625,7 @@ export component SharedFolderSheet inherits Sheet {
         padding: 20px;
         spacing: 8px;
         Text {
-            text: "Keep your games in a shared folder?";
+            text: Tr.dialogs-keep-your-games-in-a;
             color: Pal.text;
             font-size: 17px;
             font-weight: 600;
@@ -640,7 +641,7 @@ export component SharedFolderSheet inherits Sheet {
         HorizontalLayout {
             spacing: 12px;
             skip-shared-btn := Btn {
-                text: "Not now";
+                text: Tr.dialogs-not-now;
                 horizontal-stretch: 1;
                 clicked => {
                     root.shared-ask-open = false;
@@ -648,7 +649,7 @@ export component SharedFolderSheet inherits Sheet {
                 }
             }
             allow-shared-btn := Btn {
-                text: "Allow";
+                text: Tr.dialogs-allow;
                 primary: true;
                 horizontal-stretch: 1;
                 clicked => {
@@ -662,7 +663,7 @@ export component SharedFolderSheet inherits Sheet {
 
 export component PostExtractSheet inherits Sheet {
     // "Game Installed!" after a `.7z` / `.rar` was unpacked, "Game Extracted!" after a `.zip`.
-    in property <string> post-extract-heading: "Game Installed!";
+    in property <string> post-extract-heading: Tr.dialogs-game-installed;
     callback delete-archive-file(string);
     callback keep-archive();
     in-out property <bool> post-extract-archive-open;
@@ -693,7 +694,7 @@ export component PostExtractSheet inherits Sheet {
             weight: 600;
         }
         Text {
-            text: "is installed and ready to play. Delete the original archive file to free storage space?";
+            text: Tr.dialogs-is-installed-and-ready-to;
             color: Pal.muted;
             font-size: 12.5px;
             wrap: word-wrap;
@@ -708,7 +709,7 @@ export component PostExtractSheet inherits Sheet {
         HorizontalLayout {
             spacing: 12px;
             keep-archive-btn := Btn {
-                text: "Keep Archive";
+                text: Tr.dialogs-keep-archive;
                 horizontal-stretch: 1;
                 clicked => {
                     root.post-extract-archive-open = false;
@@ -716,7 +717,7 @@ export component PostExtractSheet inherits Sheet {
                 }
             }
             delete-archive-btn := Btn {
-                text: "Delete Archive";
+                text: Tr.dialogs-delete-archive;
                 primary: true;
                 horizontal-stretch: 1;
                 clicked => {
@@ -754,7 +755,7 @@ export component ConfirmDuplicateSheet inherits Sheet {
         spacing: 8px;
         UserText {
             height: 24px;
-            text: root.duplicate-exact ? "Already in Your Library" : "Game Already Added";
+            text: root.duplicate-exact ? Tr.dialogs-already-in-your-library : Tr.dialogs-game-already-added;
             color: Pal.text;
             font-size: 17px;
             font-weight: 600;
@@ -767,7 +768,7 @@ export component ConfirmDuplicateSheet inherits Sheet {
             two-lines: true;
         }
         if root.duplicate-exact: Btn {
-            text: "Cancel Import";
+            text: Tr.dialogs-cancel-import;
             primary: true;
             clicked => {
                 root.duplicate-open = false;
@@ -775,14 +776,14 @@ export component ConfirmDuplicateSheet inherits Sheet {
             }
         }
         if root.duplicate-exact: Btn {
-            text: "Import Copy Anyway";
+            text: Tr.dialogs-import-copy-anyway;
             clicked => {
                 root.duplicate-open = false;
                 root.duplicate-keep-both();
             }
         }
         if !root.duplicate-exact && root.duplicate-can-replace: Btn {
-            text: "Update / Replace Existing";
+            text: Tr.dialogs-update-replace-existing;
             primary: true;
             clicked => {
                 root.duplicate-open = false;
@@ -790,14 +791,14 @@ export component ConfirmDuplicateSheet inherits Sheet {
             }
         }
         if !root.duplicate-exact: Btn {
-            text: "Install Separately";
+            text: Tr.dialogs-install-separately;
             clicked => {
                 root.duplicate-open = false;
                 root.duplicate-keep-both();
             }
         }
         if !root.duplicate-exact: Btn {
-            text: "Cancel";
+            text: Tr.dialogs-cancel;
             clicked => {
                 root.duplicate-open = false;
                 root.duplicate-cancel();
@@ -966,15 +967,15 @@ export component ExportSheet inherits Sheet {
     // on the web.
     property <bool> any-keyboard: root.any-desktop || root.export-web;
     property <bool> any-pad: root.export-android || root.export-web;
-    property <[string]> control-mode-names: ["Auto", "Hybrid", "Gamepad", "Touch Only", "Mouse Direct"];
-    property <[string]> orientation-names: ["Sensor Landscape", "Landscape", "Portrait", "Auto"];
-    property <[string]> pad-button-names: ["Auto", "2 (Z/X)", "3 (Z/X/C)", "4 (Z/X/C/Y)", "Classic"];
-    property <[string]> preset-names: ["Full", "Commercial", "Minimal", "Kiosk"];
+    property <[string]> control-mode-names: [Tr.dialogs-auto, Tr.dialogs-hybrid, Tr.dialogs-gamepad, Tr.dialogs-touch-only, Tr.dialogs-mouse-direct];
+    property <[string]> orientation-names: [Tr.dialogs-sensor-landscape, Tr.dialogs-landscape, Tr.dialogs-portrait, Tr.dialogs-auto];
+    property <[string]> pad-button-names: [Tr.dialogs-auto, Tr.dialogs-2-z-x-caps, Tr.dialogs-3-z-x-c-caps, Tr.dialogs-4-z-x-c-y-caps, Tr.dialogs-classic];
+    property <[string]> preset-names: [Tr.dialogs-full, Tr.dialogs-commercial, Tr.dialogs-minimal, Tr.dialogs-kiosk];
     property <[string]> preset-notes: [
-        "Everything, as an unpackaged game has it.",
-        "The player's settings, without the developer and emulator ones.",
-        "Sound and display (on a touch screen, sound and the pad).",
-        "No settings at all.",
+        Tr.dialogs-everything-as-an-unpackaged-game,
+        Tr.dialogs-the-player-s-settings-without,
+        Tr.dialogs-sound-and-display-on-a,
+        Tr.dialogs-no-settings-at-all,
     ];
     callback run-export(int);
     callback open-export-folder();
@@ -1024,7 +1025,7 @@ export component ExportSheet inherits Sheet {
                     }
                     Text {
                         horizontal-stretch: 1;
-                        text: "Export / Package";
+                        text: Tr.dialogs-export-package;
                         color: Pal.text;
                         font-size: 18px;
                         font-weight: 600;
@@ -1070,13 +1071,13 @@ export component ExportSheet inherits Sheet {
                         spacing: 4px;
                         Text {
                             height: 16px;
-                            text: "Game Title";
+                            text: Tr.dialogs-game-title;
                             color: Pal.muted;
                             font-size: 12px;
                             font-weight: 600;
                         }
                         title-field := FieldBox {
-                            placeholder: "The game's own title";
+                            placeholder: Tr.dialogs-the-game-s-own-title;
                             text <=> root.export-title;
                         }
                     }
@@ -1090,38 +1091,38 @@ export component ExportSheet inherits Sheet {
                 }
                 Text {
                     height: 16px;
-                    text: "Platforms";
+                    text: Tr.dialogs-platforms;
                     color: Pal.muted;
                     font-size: 12px;
                     font-weight: 600;
                 }
                 windows-row := PlatformRow {
                     title: "Windows";
-                    note: "Game.exe with the game's icon (64-bit)";
+                    note: Tr.dialogs-game-exe-with-the-game;
                     locked: root.busy;
                     on <=> root.export-windows;
                 }
                 linux-row := PlatformRow {
                     title: "Linux / Steam Deck";
-                    note: "A Game binary and a desktop entry (64-bit)";
+                    note: Tr.dialogs-a-game-binary-and-a;
                     locked: root.busy;
                     on <=> root.export-linux;
                 }
                 macos-row := PlatformRow {
                     title: "macOS";
-                    note: "A universal .app bundle";
+                    note: Tr.dialogs-a-universal-app-bundle;
                     locked: root.busy;
                     on <=> root.export-macos;
                 }
                 android-row := PlatformRow {
                     title: "Android";
-                    note: "A signed .apk that opens straight into the game";
+                    note: Tr.dialogs-a-signed-apk-that-opens;
                     locked: root.busy;
                     on <=> root.export-android;
                 }
                 web-row := PlatformRow {
                     title: "Web / PWA";
-                    note: "A static site for itch.io, GitHub Pages or any host";
+                    note: Tr.dialogs-a-static-site-for-itch;
                     locked: root.busy;
                     on <=> root.export-web;
                 }
@@ -1130,13 +1131,13 @@ export component ExportSheet inherits Sheet {
                     spacing: 4px;
                     Text {
                         height: 16px;
-                        text: "Output Folder";
+                        text: Tr.dialogs-output-folder;
                         color: Pal.muted;
                         font-size: 12px;
                         font-weight: 600;
                     }
                     out-field := FieldBox {
-                        placeholder: "Where the builds go";
+                        placeholder: Tr.dialogs-where-the-builds-go;
                         text <=> root.export-out;
                     }
                 }
@@ -1146,13 +1147,13 @@ export component ExportSheet inherits Sheet {
                     spacing: 4px;
                     UserText {
                         height: 16px;
-                        text: root.export-key == "" ? "Android Signing Key: Auto Creator Key" : "Android Signing Key (PEM file)";
+                        text: root.export-key == "" ? Tr.dialogs-android-signing-key-auto-creator : Tr.dialogs-android-signing-key-pem-file;
                         color: Pal.muted;
                         font-size: 12px;
                         font-weight: 400;
                     }
                     key-field := FieldBox {
-                        placeholder: "Leave empty for the Auto Creator Key";
+                        placeholder: Tr.dialogs-leave-empty-for-the-auto;
                         text <=> root.export-key;
                     }
                 }
@@ -1166,14 +1167,14 @@ export component ExportSheet inherits Sheet {
                         alignment: center;
                         spacing: 1px;
                         Text {
-                            text: "Distribution Profile";
+                            text: Tr.dialogs-distribution-profile;
                             color: Pal.text;
                             font-size: 14px;
                             font-weight: 600;
                             overflow: elide;
                         }
                         UserText {
-                            text: root.preset-names[root.export-preset] + " · the easywolf.toml the builds get";
+                            text: Tr.dialogs-preset-toml-note(root.preset-names[root.export-preset]);
                             color: Pal.muted;
                             font-size: 11.5px;
                             overflow: elide;
@@ -1190,7 +1191,7 @@ export component ExportSheet inherits Sheet {
                 ProfilePart {
                     shown: root.export-profile-open;
                     ProfileHeading {
-                        text: "Preset";
+                        text: Tr.dialogs-preset;
                     }
                     SegmentedChoice {
                         min-height: 36px;
@@ -1207,39 +1208,39 @@ export component ExportSheet inherits Sheet {
                         wrap: word-wrap;
                     }
                     ProfileSwitch {
-                        title: "Settings Menu";
+                        title: Tr.dialogs-settings-menu;
                         locked: root.busy;
                         on <=> root.export-settings-menu;
                     }
                     ProfileSwitch {
-                        title: "Quick Actions";
+                        title: Tr.dialogs-quick-actions;
                         locked: root.busy;
                         on <=> root.export-quick-bar;
                     }
                     ProfileSwitch {
-                        title: "Developer HUD";
+                        title: Tr.dialogs-developer-hud;
                         locked: root.busy;
                         on <=> root.export-dev-hud;
                     }
                     ProfilePart {
                         shown: root.any-desktop;
                         ProfileHeading {
-                            text: "Desktop Startup";
+                            text: Tr.dialogs-desktop-startup;
                         }
                         ProfileSwitch {
-                            title: "Start Fullscreen";
+                            title: Tr.dialogs-start-fullscreen;
                             locked: root.busy;
                             on <=> root.export-fullscreen;
                         }
                         ProfileSwitch {
-                            title: "Resizable";
+                            title: Tr.dialogs-resizable;
                             locked: root.busy;
                             on <=> root.export-resizable;
                         }
                         HorizontalLayout {
                             spacing: 12px;
                             Text {
-                                text: "Window Scale";
+                                text: Tr.dialogs-window-scale;
                                 color: Pal.text;
                                 font-size: 13px;
                                 vertical-alignment: center;
@@ -1247,13 +1248,13 @@ export component ExportSheet inherits Sheet {
                             }
                             SegmentedChoice {
                                 min-height: 34px;
-                                options: ["Auto", "1x", "2x", "3x", "4x"];
+                                options: [Tr.dialogs-auto, "1x", "2x", "3x", "4x"];
                                 current-index <=> root.export-window-scale;
                             }
                         }
                     }
                     ProfileHeading {
-                        text: "Controls";
+                        text: Tr.dialogs-controls;
                     }
                     SegmentedChoice {
                         min-height: 34px;
@@ -1263,7 +1264,7 @@ export component ExportSheet inherits Sheet {
                     ProfilePart {
                         shown: root.any-keyboard;
                         ProfileSwitch {
-                            title: "WASD Movement";
+                            title: Tr.dialogs-wasd-movement;
                             locked: root.busy;
                             on <=> root.export-wasd;
                         }
@@ -1273,7 +1274,7 @@ export component ExportSheet inherits Sheet {
                         HorizontalLayout {
                             spacing: 12px;
                             Text {
-                                text: "On-Screen Buttons";
+                                text: Tr.dialogs-on-screen-buttons;
                                 color: Pal.text;
                                 font-size: 13px;
                                 vertical-alignment: center;
@@ -1289,50 +1290,50 @@ export component ExportSheet inherits Sheet {
                     ProfilePart {
                         shown: root.export-settings-menu;
                         ProfileHeading {
-                            text: "Player-Visible Settings";
+                            text: Tr.dialogs-player-visible-settings;
                         }
                         ProfileSwitch {
-                            title: "Sound Volumes";
+                            title: Tr.dialogs-sound-volumes;
                             locked: root.busy;
                             on <=> root.export-show-volumes;
                         }
                         ProfileSwitch {
-                            title: "On-Screen Controls";
+                            title: Tr.dialogs-on-screen-controls;
                             locked: root.busy;
                             on <=> root.export-show-controls;
                         }
                         ProfileSwitch {
-                            title: "Display Scaling & Filter";
+                            title: Tr.dialogs-display-scaling-filter;
                             locked: root.busy;
                             on <=> root.export-show-display;
                         }
                         ProfileSwitch {
-                            title: "Keybindings";
+                            title: Tr.dialogs-keybindings;
                             locked: root.busy;
                             on <=> root.export-show-keys;
                         }
                     }
                     ProfileHeading {
-                        text: "Branding & Runtime";
+                        text: Tr.dialogs-branding-runtime;
                     }
                     accent-field := FieldBox {
-                        placeholder: "Accent Color, #RRGGBB (optional)";
+                        placeholder: Tr.dialogs-accent-color-rrggbb-optional;
                         text <=> root.export-accent;
                     }
                     ProfileSwitch {
-                        title: "Mute on Unfocus";
+                        title: Tr.dialogs-mute-on-unfocus;
                         locked: root.busy;
                         on <=> root.export-mute-unfocus;
                     }
                     ProfileSwitch {
-                        title: "Include Save Files";
+                        title: Tr.dialogs-include-save-files;
                         locked: root.busy;
                         on <=> root.export-include-saves;
                     }
                     ProfilePart {
                         shown: root.export-windows || root.export-linux;
                         ProfileSwitch {
-                            title: "Embed Manifest in Executable";
+                            title: Tr.dialogs-embed-manifest-in-executable;
                             locked: root.busy;
                             on <=> root.export-embed-config;
                         }
@@ -1343,11 +1344,11 @@ export component ExportSheet inherits Sheet {
                             text: "Android";
                         }
                         package-field := FieldBox {
-                            placeholder: "Package ID, com.studio.game (optional)";
+                            placeholder: Tr.dialogs-package-id-com-studio-game;
                             text <=> root.export-package-id;
                         }
                         ProfileHeading {
-                            text: "Orientation";
+                            text: Tr.dialogs-orientation;
                         }
                         SegmentedChoice {
                             min-height: 34px;
@@ -1355,12 +1356,12 @@ export component ExportSheet inherits Sheet {
                             current-index <=> root.export-orientation;
                         }
                         ProfileSwitch {
-                            title: "Internet Permission";
+                            title: Tr.dialogs-internet-permission;
                             locked: root.busy;
                             on <=> root.export-internet;
                         }
                         ProfileSwitch {
-                            title: "Vibrate Permission";
+                            title: Tr.dialogs-vibrate-permission;
                             locked: root.busy;
                             on <=> root.export-vibrate;
                         }
@@ -1376,7 +1377,7 @@ export component ExportSheet inherits Sheet {
                             wrap: word-wrap;
                         }
                         save-profile-btn := Btn {
-                            text: "Save easywolf.toml";
+                            text: Tr.dialogs-save-easywolf-toml;
                             min-width: 168px;
                             enabled: !root.busy;
                             clicked => {
@@ -1416,7 +1417,7 @@ export component ExportSheet inherits Sheet {
             HorizontalLayout {
                 spacing: 12px;
                 cancel-btn := Btn {
-                    text: root.export-state == 2 ? "Close" : "Cancel";
+                    text: root.export-state == 2 ? Tr.dialogs-close : Tr.dialogs-cancel;
                     enabled: !root.busy;
                     horizontal-stretch: 1;
                     clicked => {
@@ -1425,7 +1426,7 @@ export component ExportSheet inherits Sheet {
                 }
                 folder-btn := Btn {
                     visible: root.export-state == 2;
-                    text: "Open Output Folder";
+                    text: Tr.dialogs-open-output-folder;
                     horizontal-stretch: root.export-state == 2 ? 1 : 0;
                     max-width: root.export-state == 2 ? 10000px : 0px;
                     clicked => {
@@ -1433,7 +1434,7 @@ export component ExportSheet inherits Sheet {
                     }
                 }
                 run-btn := Btn {
-                    text: root.busy ? "Packaging..." : root.export-state == 0 ? "Package" : "Package Again";
+                    text: root.busy ? Tr.dialogs-packaging : root.export-state == 0 ? Tr.dialogs-package : Tr.dialogs-package-again;
                     primary: true;
                     enabled: !root.busy && root.any-platform;
                     horizontal-stretch: 1;
@@ -1477,7 +1478,7 @@ export component DropOfferSheet inherits Sheet {
             }
             Text {
                 horizontal-stretch: 1;
-                text: "Game Added";
+                text: Tr.dialogs-game-added;
                 color: Pal.text;
                 font-size: 18px;
                 font-weight: 600;
@@ -1499,7 +1500,7 @@ export component DropOfferSheet inherits Sheet {
             overflow: elide;
         }
         drop-play-btn := Btn {
-            text: "Play Game";
+            text: Tr.dialogs-play-game;
             primary: true;
             clicked => {
                 root.drop-open = false;
@@ -1507,7 +1508,7 @@ export component DropOfferSheet inherits Sheet {
             }
         }
         drop-package-btn := Btn {
-            text: "Package for Platforms...";
+            text: Tr.dialogs-package-for-platforms;
             clicked => {
                 root.drop-open = false;
                 root.open-package(root.drop-game);

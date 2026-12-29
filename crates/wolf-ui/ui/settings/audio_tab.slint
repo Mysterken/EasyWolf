@@ -3,6 +3,7 @@
 
 import { Shown, SliderTrack } from "../palette.slint";
 import { Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile, Stepper } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component AudioTab inherits Page {
     in-out property <float> bgm-volume;
@@ -22,7 +23,7 @@ export component AudioTab inherits Page {
     in-out property <SliderTrack> se-volume-track;
 
     if Shown.master-volume || Shown.bgm-volume || Shown.se-volume || Shown.ui-sounds: Section {
-        title: "VOLUME";
+        title: Tr.settings-volume-caps;
         if Shown.master-volume: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
@@ -31,7 +32,7 @@ export component AudioTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 0;
                 reported <=> root.master-volume-track;
-                label: "Master Volume";
+                label: Tr.settings-master-volume;
                 min-label: "0%";
                 max-label: "100%";
                 value-text: Math.round(root.master-volume * 100) + "%";
@@ -49,7 +50,7 @@ export component AudioTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 1;
                 reported <=> root.bgm-volume-track;
-                label: "BGM Volume";
+                label: Tr.settings-bgm-volume;
                 min-label: "0%";
                 max-label: "100%";
                 value-text: Math.round(root.bgm-volume * 100) + "%";
@@ -67,7 +68,7 @@ export component AudioTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 2;
                 reported <=> root.se-volume-track;
-                label: "SE Volume";
+                label: Tr.settings-se-volume;
                 min-label: "0%";
                 max-label: "100%";
                 value-text: Math.round(root.se-volume * 100) + "%";
@@ -83,8 +84,8 @@ export component AudioTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "UI Sounds";
-                hint: "The ticks and clicks of the menus. Game sound effects are not affected.";
+                label: Tr.settings-ui-sounds;
+                hint: Tr.settings-the-ticks-and-clicks-of;
                 MonoSwitch {
                     focused: root.focused-row == 3;
                     checked <=> root.ui-sounds;
@@ -93,7 +94,7 @@ export component AudioTab inherits Page {
         }
     }
     if Shown.soundfont: Section {
-        title: "MUSIC";
+        title: Tr.settings-music-caps;
         if Shown.soundfont: FocusFrame {
             focused: root.focused-row == 4;
             revealed(y, h) => {

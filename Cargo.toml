@@ -8,6 +8,7 @@ members = [
     "crates/wolf-video",
     "crates/wolf-host-ui",
     "crates/wolf-native",
+    "crates/wolf-text",
     "crates/wolf-ui",
     "crates/wolf-desktop",
     "crates/wolf-web",

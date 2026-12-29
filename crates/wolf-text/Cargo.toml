@@ -1,0 +1,16 @@
+[package]
+name = "wolf-text"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+# No Slint here: `wolf-ui`'s build script depends on this crate to write the menus' text.
+[dependencies]
+toml = "1"
+
+[dev-dependencies]
+pretty_assertions = "1"
+
+[lints]
+workspace = true

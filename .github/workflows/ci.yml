@@ -125,6 +125,7 @@ jobs:
               - 'crates/wolf-video/**'
               - 'crates/wolf-native/**'
               - 'crates/wolf-host-ui/**'
+              - 'crates/wolf-text/**'
               - 'crates/wolf-ui/**'
             web:
               - 'crates/wolf-web/**'

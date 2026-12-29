@@ -12,6 +12,7 @@ import { SheetControl, SheetKeys } from "keys.slint";
 import { ActionButton, GlyphButton, Glyphs, Hairline, Pane, PlayButton, SheetButton, SheetSize, Tab } from "parts.slint";
 import { PatchList, PatchMenu } from "patches.slint";
 import { SaveActions, SavesList } from "saves.slint";
+import { Tr } from "tr.slint";
 
 component Header inherits HorizontalLayout {
     in property <GameItem> game;
@@ -81,7 +82,7 @@ component Banner inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             Text {
-                text: "This game is still a .zip file. Extract it to make it start faster.";
+                text: Tr.game-this-game-is-still-a;
                 color: Pal.secondary;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -91,7 +92,7 @@ component Banner inherits Rectangle {
             alignment: center;
             SheetButton {
                 control: SheetControl.extract;
-                text: "Extract";
+                text: Tr.game-extract;
                 font-size: 12px;
             }
         }
@@ -176,7 +177,7 @@ export component GameSheet inherits Rectangle {
     out property <bool> package-shown: root.package-available && !root.installable;
     out property <bool> saves-shown: root.saves-available && !root.installable;
     out property <bool> patches-shown: root.patches-available && !root.installable;
-    out property <string> play-text: root.installable ? "Install" : "Play";
+    out property <string> play-text: root.installable ? Tr.game-install : Tr.game-play;
 
     // 0 two columns, 1 the game beside the tabs, 2 one column with tabs.
     out property <int> layout: root.width >= 720px && root.height >= 520px ? 0 : root.width >= 600px && root.height < 520px ? 1 : 2;
@@ -317,7 +318,7 @@ export component GameSheet inherits Rectangle {
                 }
             }
             Text {
-                text: "Unpacks the archive into the library.";
+                text: Tr.game-unpacks-the-archive-into-the;
                 color: Pal.faint;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -335,7 +336,7 @@ export component GameSheet inherits Rectangle {
                 spacing: 12px;
                 SheetButton {
                     control: SheetControl.remove;
-                    text: "Delete archive";
+                    text: Tr.game-delete-archive;
                     fg: Pal.danger;
                     flat: true;
                 }
@@ -394,7 +395,7 @@ export component GameSheet inherits Rectangle {
                     alignment: center;
                     ActionButton {
                         control: SheetControl.favorite;
-                        text: "Favorite";
+                        text: Tr.game-favorite;
                         glyph: Glyphs.star;
                         marked: root.action-item.is-favorite;
                     }
@@ -403,7 +404,7 @@ export component GameSheet inherits Rectangle {
                     alignment: center;
                     ActionButton {
                         control: SheetControl.settings;
-                        text: "Settings";
+                        text: Tr.game-settings;
                         glyph: Glyphs.gear;
                     }
                 }
@@ -411,7 +412,7 @@ export component GameSheet inherits Rectangle {
                     alignment: center;
                     ActionButton {
                         control: SheetControl.edit;
-                        text: "Edit";
+                        text: Tr.game-edit;
                         glyph: Glyphs.pencil;
                     }
                 }
@@ -419,7 +420,7 @@ export component GameSheet inherits Rectangle {
                     alignment: center;
                     ActionButton {
                         control: SheetControl.package;
-                        text: "Package";
+                        text: Tr.game-package;
                         glyph: Glyphs.box;
                     }
                 }
@@ -427,7 +428,7 @@ export component GameSheet inherits Rectangle {
                     alignment: center;
                     ActionButton {
                         control: SheetControl.home;
-                        text: "Home screen";
+                        text: Tr.game-home-screen;
                         glyph: Glyphs.home-screen;
                     }
                 }
@@ -448,7 +449,7 @@ export component GameSheet inherits Rectangle {
                         spacing: 8px;
                         alignment: start;
                         Text {
-                            text: "Saves";
+                            text: Tr.game-saves;
                             color: Pal.text;
                             font-size: 14px;
                             font-weight: 600;
@@ -501,7 +502,7 @@ export component GameSheet inherits Rectangle {
                         spacing: 8px;
                         alignment: start;
                         Text {
-                            text: "Patches";
+                            text: Tr.game-patches;
                             color: Pal.text;
                             font-size: 14px;
                             font-weight: 600;
@@ -536,7 +537,7 @@ export component GameSheet inherits Rectangle {
                             horizontal-stretch: root.patches.length == 0 ? 1 : 0;
                             SheetButton {
                                 control: SheetControl.add-patch;
-                                text: "Add patch";
+                                text: Tr.game-add-patch;
                                 glyph: Glyphs.plus;
                             }
                         }
@@ -547,7 +548,7 @@ export component GameSheet inherits Rectangle {
                             alignment: center;
                             SheetButton {
                                 control: SheetControl.reset-patches;
-                                text: "Reset";
+                                text: Tr.game-reset;
                                 flat: true;
                                 fg: Pal.secondary;
                             }
@@ -565,7 +566,7 @@ export component GameSheet inherits Rectangle {
                     alignment: center;
                     SheetButton {
                         control: SheetControl.remove;
-                        text: "Remove from library";
+                        text: Tr.game-remove-from-library;
                         font-size: 12px;
                         flat: true;
                         fg: Pal.danger;
@@ -647,7 +648,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Favorite";
+                        text: Tr.game-favorite;
                         glyph: Glyphs.star;
                         marked: root.action-item.is-favorite;
                     }
@@ -657,7 +658,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Settings";
+                        text: Tr.game-settings;
                         glyph: Glyphs.gear;
                     }
                     ActionButton {
@@ -666,7 +667,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Edit";
+                        text: Tr.game-edit;
                         glyph: Glyphs.pencil;
                     }
                     if root.package-shown && !page.side: ActionButton {
@@ -675,7 +676,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Package";
+                        text: Tr.game-package;
                         glyph: Glyphs.box;
                     }
                     if root.home-shown && !page.side: ActionButton {
@@ -684,7 +685,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Home screen";
+                        text: Tr.game-home-screen;
                         glyph: Glyphs.home-screen;
                     }
                 }
@@ -696,7 +697,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Package";
+                        text: Tr.game-package;
                         glyph: Glyphs.box;
                     }
                     if root.home-shown: ActionButton {
@@ -705,7 +706,7 @@ export component GameSheet inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: page.side ? page.column : 0px;
                         max-width: page.side ? page.column : 10000px;
-                        text: "Home screen";
+                        text: Tr.game-home-screen;
                         glyph: Glyphs.home-screen;
                     }
                     Rectangle {
@@ -735,21 +736,21 @@ export component GameSheet inherits Rectangle {
                     if root.saves-shown: Tab {
                         control: SheetControl.tab;
                         at: 0;
-                        text: "Saves";
+                        text: Tr.game-saves;
                         count: root.rows.length > 0 ? root.rows.length : "";
                         current: root.shown-tab == 0;
                     }
                     if root.patches-shown: Tab {
                         control: SheetControl.tab;
                         at: 1;
-                        text: "Patches";
+                        text: Tr.game-patches;
                         count: root.patches.length > 0 ? root.patches.length : "";
                         current: root.shown-tab == 1;
                     }
                     Tab {
                         control: SheetControl.tab;
                         at: 2;
-                        text: "Details";
+                        text: Tr.game-details;
                         current: root.shown-tab == 2;
                     }
                     Rectangle {
@@ -790,12 +791,12 @@ export component GameSheet inherits Rectangle {
                         }
                         if root.shown-tab == 1: SheetButton {
                             control: SheetControl.add-patch;
-                            text: "Add patch";
+                            text: Tr.game-add-patch;
                             glyph: Glyphs.plus;
                         }
                         if root.shown-tab == 1 && root.can-reset: SheetButton {
                             control: SheetControl.reset-patches;
-                            text: "Reset to original";
+                            text: Tr.game-reset-to-original;
                             flat: true;
                             fg: Pal.secondary;
                         }
@@ -808,29 +809,29 @@ export component GameSheet inherits Rectangle {
                                 padding-left: 14px;
                                 padding-right: 14px;
                                 Fact {
-                                    name: "Version";
-                                    value: root.action-item.version-label == "" ? "Not set" : root.action-item.version-label;
+                                    name: Tr.game-version;
+                                    value: root.action-item.version-label == "" ? Tr.game-not-set : root.action-item.version-label;
                                 }
                                 Hairline { }
                                 Fact {
-                                    name: "Engine";
+                                    name: Tr.game-engine;
                                     value: root.action-item.engine-label;
                                 }
                                 Hairline { }
                                 Fact {
-                                    name: "Controls";
-                                    value: root.action-item.controls-label == "" ? "Not known yet" : root.action-item.controls-label;
+                                    name: Tr.game-controls;
+                                    value: root.action-item.controls-label == "" ? Tr.game-not-known-yet : root.action-item.controls-label;
                                 }
                                 Hairline { }
                                 Fact {
-                                    name: "Location";
+                                    name: Tr.game-location;
                                     value: root.action-item.location;
                                 }
                             }
                         }
                         if root.shown-tab == 2: SheetButton {
                             control: SheetControl.remove;
-                            text: "Remove from library";
+                            text: Tr.game-remove-from-library;
                             flat: true;
                             fg: Pal.danger;
                             opacity: root.is-importing ? 0.55 : 1;

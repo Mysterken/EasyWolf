@@ -12,6 +12,7 @@ import { SheetControl, SheetKeys } from "game_sheet/keys.slint";
 import { ContextMenu } from "menu.slint";
 import { DesktopBar, ListHeader, SelectionBar, Sidebar, TableRow } from "desktop.slint";
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component LauncherWindow inherits Window {
     // The menu face of `fonts/`, the same on every build machine.
@@ -66,7 +67,7 @@ export component LauncherWindow inherits Window {
     // sheet that asks whether to delete the archive.
     in property <Label> post-extract-title;
     in property <string> post-extract-archive-path: "";
-    in property <string> post-extract-heading: "Game Installed!";
+    in property <string> post-extract-heading: Tr.library-game-installed;
     // The question about a game that is in the library already.
     in-out property <bool> duplicate-open: false;
     in property <Label> duplicate-message;
@@ -200,7 +201,7 @@ export component LauncherWindow inherits Window {
     // favorites first, 5 the last played first. The host sorts; a tap on the chip of the sub-header
     // steps to the next (recent, A-Z, Z-A, favorites, most saves, most patches).
     in-out property <int> sort-mode: 0;
-    property <string> sort-label: root.sort-mode == 1 ? "TITLE Z-A" : root.sort-mode == 2 ? "MOST SAVES" : root.sort-mode == 3 ? "MOST PATCHES" : root.sort-mode == 4 ? "FAVORITES FIRST" : root.sort-mode == 5 ? "RECENT" : "TITLE A-Z";
+    property <string> sort-label: root.sort-mode == 1 ? Tr.library-title-z-a-caps : root.sort-mode == 2 ? Tr.library-most-saves-caps : root.sort-mode == 3 ? Tr.library-most-patches-caps : root.sort-mode == 4 ? Tr.library-favorites-first-caps : root.sort-mode == 5 ? Tr.library-recent-caps : Tr.library-title-a-z-caps;
     pure function next-sort(mode: int) -> int {
         return mode == 5 ? 0 : mode == 0 ? 1 : mode == 1 ? 4 : mode == 4 ? 2 : mode == 2 ? 3 : 5;
     }
@@ -215,7 +216,7 @@ export component LauncherWindow inherits Window {
     in-out property <int> edit-icon-state: 0;
     in property <image> edit-icon;
     // What the empty list says.
-    out property <string> empty-note: root.favorites-only && root.search-text == "" ? "No favorite games yet. Tap the star in a game's sheet to pin it here." : "No game matches the search";
+    out property <string> empty-note: root.favorites-only && root.search-text == "" ? Tr.library-no-favorite-games-yet-tap : Tr.library-no-game-matches-the-search;
     // A cursor is in one of the sheet's fields, or in the search field: the keyboard is up.
     out property <bool> text-focused: root.search-focused || (root.edit-open && details-sheet.text-focused) || (root.export-open && export-sheet.text-focused);
 
@@ -507,7 +508,7 @@ export component LauncherWindow inherits Window {
                     CountPill {
                         visible: !root.narrow;
                         width: root.narrow ? 0px : self.preferred-width;
-                        text: root.library-count == 1 ? "1 game" : root.library-count + " games";
+                        text: root.library-count == 1 ? Tr.library-games-one : Tr.library-games-many(root.library-count);
                     }
                 }
                 Rectangle {
@@ -587,7 +588,7 @@ export component LauncherWindow inherits Window {
                         add-label := UserText {
                             x: 32px;
                             height: parent.height;
-                            text: root.narrow ? "Add" : "Add Game";
+                            text: root.narrow ? Tr.library-add : Tr.library-add-game;
                             color: Pal.on-primary;
                             font-size: 13px;
                             font-weight: 400;
@@ -683,14 +684,14 @@ export component LauncherWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: "No Games Installed";
+                                    text: Tr.library-no-games-installed;
                                     color: Pal.text;
                                     font-size: 20px;
                                     font-weight: 600;
                                     horizontal-alignment: center;
                                 }
                                 Text {
-                                    text: "Add a WOLF RPG game folder, .zip / .7z / .rar archive, or Data.wolf file to begin playing.";
+                                    text: Tr.library-add-a-wolf-rpg-game;
                                     color: Pal.muted;
                                     font-size: 13.5px;
                                     horizontal-alignment: center;
@@ -707,7 +708,7 @@ export component LauncherWindow inherits Window {
                                     alignment: center;
                                     padding-top: 8px;
                                     empty-add := Btn {
-                                        text: "+ Add Game";
+                                        text: Tr.library-plus-add-game;
                                         primary: true;
                                         preferred-width: 320px;
                                         max-width: 320px;
@@ -771,7 +772,7 @@ export component LauncherWindow inherits Window {
                     padding-right: 4px;
                     spacing: 8px;
                     if !root.narrow: UserText {
-                        text: root.search-text != "" ? "FILTERED RESULTS" : "GAME LIBRARY";
+                        text: root.search-text != "" ? Tr.library-filtered-results-caps : Tr.library-game-library-caps;
                         color: Pal.dim;
                         font-size: 11px;
                         font-weight: 400;
@@ -786,7 +787,7 @@ export component LauncherWindow inherits Window {
                         }
                     }
                     UserText {
-                        text: root.games.length + (root.games.length == 1 ? " Title" : " Titles");
+                        text: root.games.length == 1 ? Tr.library-titles-one(root.games.length) : Tr.library-titles-many(root.games.length);
                         color: Pal.text;
                         font-size: 11.5px;
                         font-weight: 400;
@@ -815,7 +816,7 @@ export component LauncherWindow inherits Window {
                                 all-label := Text {
                                     x: 8px;
                                     height: parent.height;
-                                    text: "ALL";
+                                    text: Tr.library-all-caps;
                                     color: !root.favorites-only ? Pal.text : Pal.muted;
                                     font-size: 10.5px;
                                     font-weight: 400;
@@ -846,7 +847,7 @@ export component LauncherWindow inherits Window {
                                         }
                                     }
                                     Text {
-                                        text: "FAVORITES";
+                                        text: Tr.library-favorites-caps;
                                         color: root.favorites-only ? Pal.text : Pal.muted;
                                         font-size: 10.5px;
                                         font-weight: 400;
@@ -1022,7 +1023,7 @@ export component LauncherWindow inherits Window {
                             border-color: Pal.primary;
                             background: update-view-touch.has-hover ? Pal.surface-hi : transparent;
                             Text {
-                                text: "View";
+                                text: Tr.library-view;
                                 color: Pal.primary;
                                 font-size: 13px;
                                 font-weight: 400;
@@ -1040,7 +1041,7 @@ export component LauncherWindow inherits Window {
                             border-color: Pal.primary;
                             background: update-dismiss-touch.has-hover ? Pal.surface-hi : transparent;
                             Text {
-                                text: "Dismiss";
+                                text: Tr.library-dismiss;
                                 color: Pal.muted;
                                 font-size: 13px;
                                 horizontal-alignment: center;
@@ -1078,7 +1079,7 @@ export component LauncherWindow inherits Window {
                         Rectangle {
                             width: 44px;
                             Text {
-                                text: "OK";
+                                text: Tr.library-ok-caps;
                                 color: #ffffffcc;
                                 font-size: 13px;
                                 font-weight: 400;
@@ -1136,7 +1137,7 @@ export component LauncherWindow inherits Window {
                                 }
                                 cancel-import-btn := Btn {
                                     visible: root.import-cancellable;
-                                    text: "Cancel";
+                                    text: Tr.library-cancel;
                                     font-size: 13px;
                                     width: root.import-cancellable ? 76px : 0px;
                                     height: 30px;
@@ -1209,39 +1210,39 @@ export component LauncherWindow inherits Window {
                         spacing: 20px;
                         if root.input-hint-mode == 1: Hint {
                             key: "Enter";
-                            action: "Launch";
+                            action: Tr.library-launch;
                         }
                         if root.input-hint-mode == 1: Hint {
                             key: Env.desktop ? root.search-key : "/";
-                            action: "Search";
+                            action: Tr.library-search;
                         }
                         if root.input-hint-mode == 1: Hint {
                             key: "F2";
-                            action: Env.desktop ? "Details" : "Options";
+                            action: Env.desktop ? Tr.library-details : Tr.library-options;
                         }
                         if root.input-hint-mode == 1 && Env.desktop: Hint {
                             key: "Del";
-                            action: "Remove";
+                            action: Tr.library-remove-2;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: root.pad-swap ? "B" : "A";
-                            action: "Launch";
+                            action: Tr.library-launch;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "X";
-                            action: "Search";
+                            action: Tr.library-search;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "Y";
-                            action: "Details";
+                            action: Tr.library-details;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "Start";
-                            action: "Options";
+                            action: Tr.library-options;
                         }
                         if root.input-hint-mode == 2 && root.back-up: Hint {
                             key: root.pad-swap ? "A" : "B";
-                            action: "Back";
+                            action: Tr.library-back;
                         }
                     }
                 }
@@ -1503,7 +1504,7 @@ export component LauncherWindow inherits Window {
             Rectangle {
                 width: 48px;
                 Text {
-                    text: "OK";
+                    text: Tr.library-ok-caps;
                     color: Pal.text;
                     font-size: 13px;
                     font-weight: 400;

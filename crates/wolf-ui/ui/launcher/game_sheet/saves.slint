@@ -4,6 +4,7 @@ import { Pal, SaveRow } from "../../palette.slint";
 import { UserText } from "../../user_text.slint";
 import { SheetControl } from "keys.slint";
 import { Glyph, Glyphs, Hairline, Hit, SheetButton, SheetSize } from "parts.slint";
+import { Tr } from "tr.slint";
 
 // One earlier copy, or the question before it is put back.
 component CopyRows inherits VerticalLayout {
@@ -26,7 +27,7 @@ component CopyRows inherits VerticalLayout {
         VerticalLayout {
             padding-left: 12px;
                 Text {
-                    text: "Earlier copies";
+                    text: Tr.game-earlier-copies;
                     height: 28px;
                     color: Pal.faint;
                     font-size: 11px;
@@ -50,7 +51,7 @@ component CopyRows inherits VerticalLayout {
                             SheetButton {
                                 control: SheetControl.restore;
                                 at: copy.at;
-                                text: "Restore";
+                                text: Tr.game-restore;
                                 font-size: 12px;
                                 height: Math.min(SheetSize.button, 48px) - (SheetSize.button < 48px ? 6px : 0px);
                             }
@@ -61,14 +62,14 @@ component CopyRows inherits VerticalLayout {
                         padding-bottom: 6px;
                         spacing: 8px;
                         UserText {
-                            text: "Restore " + root.save.name + " from " + copy.when + "?";
+                            text: Tr.game-restore-question(root.save.name, copy.when);
                             color: Pal.text;
                             font-size: 13px;
                             font-weight: 600;
                             wrap: word-wrap;
                         }
                         Text {
-                            text: "The save you have now is kept as a copy. Other saves and the system data stay as they are.";
+                            text: Tr.game-the-save-you-have-now;
                             color: Pal.secondary;
                             font-size: 12px;
                             wrap: word-wrap;
@@ -77,12 +78,12 @@ component CopyRows inherits VerticalLayout {
                             spacing: 8px;
                             SheetButton {
                                 control: SheetControl.restore-cancel;
-                                text: "Cancel";
+                                text: Tr.game-cancel;
                                 horizontal-stretch: 1;
                             }
                             SheetButton {
                                 control: SheetControl.restore-confirm;
-                                text: "Restore";
+                                text: Tr.game-restore;
                                 horizontal-stretch: 1;
                                 border-color: Pal.primary;
                             }
@@ -99,7 +100,7 @@ component SaveHeader inherits Hit {
     // Two lines (a phone), or one with the date at the end.
     in property <bool> stacked;
     property <int> count: root.save.copies.length;
-    property <string> copies-text: root.count == 0 ? "No earlier copies" : root.count == 1 ? "1 earlier copy" : root.count + " earlier copies";
+    property <string> copies-text: root.count == 0 ? Tr.game-no-earlier-copies : root.count == 1 ? Tr.game-earlier-copies-one : Tr.game-earlier-copies-many(root.count);
     control: SheetControl.save;
     enabled: root.count > 0;
     height: root.stacked ? 62px : SheetSize.row;
@@ -140,7 +141,7 @@ component SaveHeader inherits Hit {
                         border-width: root.stacked ? 0px : 1px;
                         border-color: Pal.outline;
                         badge := Text {
-                            text: "Newest";
+                            text: Tr.game-newest;
                             color: Pal.faint;
                             font-size: 11px;
                         }
@@ -192,12 +193,12 @@ export component SavesList inherits VerticalLayout {
         padding-top: root.cards ? 4px : 0px;
         spacing: 6px;
         Text {
-            text: "No saves yet";
+            text: Tr.game-no-saves-yet;
             color: Pal.text;
             font-size: 14px;
         }
         Text {
-            text: "They appear here once you save in the game. Already have some? Import them.";
+            text: Tr.game-they-appear-here-once-you;
             color: Pal.faint;
             font-size: 12px;
             wrap: word-wrap;
@@ -237,13 +238,13 @@ export component SaveActions inherits HorizontalLayout {
     spacing: 8px;
     SheetButton {
         control: SheetControl.import-saves;
-        text: "Import";
+        text: Tr.game-import;
         glyph: root.icons ? Glyphs.import-saves : "";
         horizontal-stretch: 0;
     }
     if root.can-export: SheetButton {
         control: SheetControl.export-saves;
-        text: "Export";
+        text: Tr.game-export;
         glyph: root.icons ? Glyphs.export-saves : "";
         horizontal-stretch: 0;
     }
@@ -252,7 +253,7 @@ export component SaveActions inherits HorizontalLayout {
     }
     if root.can-undo: SheetButton {
         control: SheetControl.undo-import;
-        text: "Undo last import";
+        text: Tr.game-undo-last-import;
         font-size: 12px;
         flat: true;
         fg: Pal.secondary;

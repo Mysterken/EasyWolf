@@ -45,9 +45,29 @@ fn row_of(line: &str) -> Option<usize> {
         .ok()
 }
 
+/// `source` with each property of `Tr` written as the English text it holds.
+fn spelled(source: &str) -> String {
+    let english = wolf_text::Table::parse(wolf_text::ENGLISH).expect("the English table");
+    let mut parts = source.split("Tr.");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(part.len());
+        let (key, rest) = part.split_at(end);
+        match english.get(key) {
+            Some(text) if !rest.starts_with('(') => out.extend(["\"", text, "\""]),
+            _ => out.extend(["Tr.", key]),
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// The frames of a page in the order the source draws them, which is top to bottom.
 fn frames(source: &str) -> Vec<Framed> {
     let mut found = Vec::new();
+    let source = spelled(source);
     let mut lines = source.lines().peekable();
     while let Some(line) = lines.next() {
         if !line.trim_end().ends_with("FocusFrame {") {
@@ -189,7 +209,9 @@ fn the_ring_is_drawn_by_the_control_of_each_row_not_by_the_row() {
 
 #[test]
 fn the_controls_page_draws_touch_then_controller_then_keyboard() {
-    let source = include_str!("../../../wolf-ui/ui/settings/controls_tab.slint");
+    let source = spelled(include_str!(
+        "../../../wolf-ui/ui/settings/controls_tab.slint"
+    ));
     let at = |needle: &str| {
         source
             .find(needle)

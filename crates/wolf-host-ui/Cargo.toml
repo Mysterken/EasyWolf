@@ -28,6 +28,8 @@ wolf-core = { path = "../wolf-core", features = ["test-support"] }
 wolf-parsers = { path = "../wolf-parsers" }
 # `test_font`, the fixed font of the HUD and settings session tests.
 wolf-render = { path = "../wolf-render", features = ["test-support"] }
+# The menus' text, for the tests that read a page's source.
+wolf-text = { path = "../wolf-text" }
 
 [lints]
 workspace = true

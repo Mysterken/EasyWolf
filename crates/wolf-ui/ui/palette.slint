@@ -5,6 +5,8 @@
 // Every window instance holds its own copy of this global: the host sets `light` on the one it
 // shows (a theme of Dark, Light, or the system's) and every token follows.
 
+import { Tr } from "tr.slint";
+
 // Whether the settings glide: the sliding highlight of a choice or a tab and the slide-in of a page.
 // Every window instance holds its own copy, off until the host has drawn its first frame and says
 // so (`motion` of `SettingsModal`): a modal that opens on a tab, or is read back for a test, shows
@@ -187,10 +189,10 @@ export struct OptionItem {
 // separator between the two is a drawn dot, since Slint's own glyphs stop at printable ASCII.
 export global GameText {
     pure public function saves(count: int) -> string {
-        return count == 1 ? "1 Save" : count + " Saves";
+        return count == 1 ? Tr.common-saves-one : Tr.common-saves-many(count);
     }
     pure public function patches(count: int) -> string {
-        return count == 1 ? "1 Patch" : count + " Patches";
+        return count == 1 ? Tr.common-patches-one : Tr.common-patches-many(count);
     }
 }
 
@@ -218,9 +220,9 @@ export global Shown {
     in property <bool> gamepad-confirm: true;
     // What the three key rows are called; the host sets them from the pack's action labels
     // ("Interact Key" for confirm = "Interact").
-    in property <string> key-confirm-label: "Confirm Key";
-    in property <string> key-cancel-label: "Cancel Key";
-    in property <string> key-sub-label: "Sub Key";
+    in property <string> key-confirm-label: Tr.common-confirm-key;
+    in property <string> key-cancel-label: Tr.common-cancel-key;
+    in property <string> key-sub-label: Tr.common-sub-key;
     // Touch
     in property <bool> tap-assist: true;
     in property <bool> tap-to-walk: true;

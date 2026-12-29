@@ -4,6 +4,7 @@
 
 import { Shown } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component DisplayTab inherits Page {
     in-out property <bool> extend-map;
@@ -35,15 +36,15 @@ export component DisplayTab inherits Page {
     in-out property <length> display-note-y;
 
     if Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position || Shown.subpixel-scrolling || Shown.camera-smoothing: Section {
-        title: "RENDERING";
+        title: Tr.settings-rendering-caps;
         if Shown.extend-map: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
-                label: "Extend Map (Widescreen)";
-                hint: "Renders beyond 4:3 into the letterbox margins";
+                label: Tr.settings-extend-map-widescreen;
+                hint: Tr.settings-renders-beyond-4-3-into;
                 MonoSwitch {
                     focused: root.focused-row == 0;
                     checked <=> root.extend-map;
@@ -59,10 +60,10 @@ export component DisplayTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 1;
                 avail: root.row-width;
-                label: "Scale Mode";
-                badge: root.scale-mode == 0 ? "Aspect Ratio Lock" : "";
-                caption: root.scale-mode == 0 ? "Preserves original 4:3 content geometry with clean letterboxing." : root.scale-mode == 1 ? "Pixel-exact integer multiples for razor-sharp sprite edges." : "Expands viewport to fill the entire widescreen display.";
-                options: ["Aspect Fit", "Integer", "Stretch"];
+                label: Tr.settings-scale-mode;
+                badge: root.scale-mode == 0 ? Tr.settings-aspect-ratio-lock : "";
+                caption: root.scale-mode == 0 ? Tr.settings-preserves-original-4-3-content : root.scale-mode == 1 ? Tr.settings-pixel-exact-integer-multiples-for : Tr.settings-expands-viewport-to-fill-the;
+                options: [Tr.settings-aspect-fit, Tr.settings-integer, Tr.settings-stretch];
                 current-index <=> root.scale-mode;
             }
         }
@@ -75,30 +76,30 @@ export component DisplayTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 2;
                 avail: root.row-width;
-                label: "Texture Filter";
-                badge: ["Crisp Pixel", "Sharp Pixel", "Smooth", "CRT Arcade", "Handheld LCD"][root.texture-filter];
+                label: Tr.settings-texture-filter;
+                badge: [Tr.settings-crisp-pixel, Tr.settings-sharp-pixel, Tr.settings-smooth, Tr.settings-crt-arcade, Tr.settings-handheld-lcd][root.texture-filter];
                 caption: [
-                    "Exact, hard-edged pixels at any scale.",
-                    "Crisp pixel interiors with only the seams between pixels smoothed.",
-                    "Smooth bilinear blending between pixels.",
-                    "Scanlines, phosphor tint and a soft vignette, like an arcade monitor.",
-                    "A fine pixel grid and warm response, like a handheld's LCD.",
+                    Tr.settings-exact-hard-edged-pixels-at,
+                    Tr.settings-crisp-pixel-interiors-with-only,
+                    Tr.settings-smooth-bilinear-blending-between-pixels,
+                    Tr.settings-scanlines-phosphor-tint-and-a,
+                    Tr.settings-a-fine-pixel-grid-and,
                 ][root.texture-filter];
-                options: ["Nearest", "Sharp", "Smooth", "CRT", "LCD"];
+                options: [Tr.settings-nearest, Tr.settings-sharp, Tr.settings-smooth, "CRT", "LCD"];
                 current-index <=> root.texture-filter;
             }
         }
         if Shown.portrait-position && (Shown.extend-map || Shown.scale-mode || Shown.texture-filter): Divider { }
         if Shown.portrait-position: ChoiceRow {
             avail: root.row-width;
-            label: "Portrait View";
-            options: ["Top (Handheld)", "Center"];
+            label: Tr.settings-portrait-view;
+            options: [Tr.settings-top-handheld, Tr.settings-center];
             current-index <=> root.portrait-position;
         }
         if Shown.subpixel-scrolling && (Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position): Divider { }
         if Shown.subpixel-scrolling: Row {
-            label: "Subpixel Smooth Scrolling";
-            hint: "Renders world motion at native display resolution to eliminate low-res pixel stepping";
+            label: Tr.settings-subpixel-smooth-scrolling;
+            hint: Tr.settings-renders-world-motion-at-native;
             MonoSwitch {
                 checked <=> root.subpixel-scrolling;
             }
@@ -106,23 +107,23 @@ export component DisplayTab inherits Page {
         if Shown.camera-smoothing && (Shown.extend-map || Shown.scale-mode || Shown.texture-filter || Shown.portrait-position || Shown.subpixel-scrolling): Divider { }
         if Shown.camera-smoothing: ChoiceRow {
             avail: root.row-width;
-            label: "Smooth Camera Follow";
-            badge: ["Classic", "Subtle", "Smooth"][root.camera-smoothing];
+            label: Tr.settings-smooth-camera-follow;
+            badge: [Tr.settings-classic, Tr.settings-subtle, Tr.settings-smooth][root.camera-smoothing];
             caption: [
-                "The original 1:1 follow: the camera moves exactly as the game moves it.",
-                "A short critically damped follow that softens starts and stops.",
-                "A longer critically damped follow that glides behind the hero.",
+                Tr.settings-the-original-1-1-follow,
+                Tr.settings-a-short-critically-damped-follow,
+                Tr.settings-a-longer-critically-damped-follow,
             ][root.camera-smoothing];
-            options: ["Off", "Subtle", "Smooth"];
+            options: [Tr.settings-off, Tr.settings-subtle, Tr.settings-smooth];
             current-index <=> root.camera-smoothing;
         }
     }
     if Shown.theme-mode || Shown.ui-size: Section {
-        title: "INTERFACE";
+        title: Tr.settings-interface-caps;
         if Shown.theme-mode: ChoiceRow {
             avail: root.row-width;
-            label: "Theme Mode";
-            options: ["Dark", "Light", "System"];
+            label: Tr.settings-theme-mode;
+            options: [Tr.settings-dark, Tr.settings-light, Tr.settings-system];
             current-index <=> root.theme-mode;
         }
         if Shown.ui-size && Shown.theme-mode: Divider { }
@@ -141,33 +142,33 @@ export component DisplayTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 3;
                 avail: root.row-width;
-                label: "UI Size";
-                options: ["Small", "Medium", "Large"];
+                label: Tr.settings-ui-size;
+                options: [Tr.settings-small, Tr.settings-medium, Tr.settings-large];
                 current-index <=> root.ui-size;
             }
         }
     }
     if Shown.vsync-mode || Shown.frame-interpolation: Section {
-        title: "PACING";
+        title: Tr.settings-pacing-caps;
         if Shown.vsync-mode: ChoiceRow {
             avail: root.row-width;
             label: "VSync / VRR";
             gauge: true;
-            badge: ["Auto", "Mailbox", "VRR", "Off"][root.vsync-mode];
-            options: ["Auto", "Mailbox", "VRR", "Off"];
+            badge: [Tr.settings-auto, Tr.settings-mailbox, "VRR", Tr.settings-off][root.vsync-mode];
+            options: [Tr.settings-auto, Tr.settings-mailbox, "VRR", Tr.settings-off];
             current-index <=> root.vsync-mode;
         }
         if Shown.vsync-mode && Shown.frame-interpolation: Divider { }
         if Shown.frame-interpolation: Row {
-            label: "High-Refresh Interpolation";
-            hint: "Smooths movement to your display's full refresh rate (60-240 Hz) without altering game logic";
+            label: Tr.settings-high-refresh-interpolation;
+            hint: Tr.settings-smooths-movement-to-your-display;
             MonoSwitch {
                 checked <=> root.frame-interpolation;
             }
         }
     }
     if Shown.hud-mode || Shown.hud-corner: Section {
-        title: "DIAGNOSTICS";
+        title: Tr.settings-diagnostics-caps;
         property <length> window-end: self.absolute-position.y + self.height;
         init => {
             root.diagnostics-end-y = self.window-end;
@@ -183,8 +184,8 @@ export component DisplayTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 4;
                 avail: root.row-width;
-                label: "Diagnostic HUD";
-                options: ["Off", "Minimal", "Standard", "Detailed"];
+                label: Tr.settings-diagnostic-hud;
+                options: [Tr.settings-off, Tr.settings-minimal, Tr.settings-standard, Tr.settings-detailed];
                 current-index <=> root.hud-mode;
             }
         }
@@ -197,8 +198,8 @@ export component DisplayTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 5;
                 avail: root.row-width;
-                label: "HUD Corner";
-                options: ["Top Left", "Top Right", "Bottom Left", "Bottom Right"];
+                label: Tr.settings-hud-corner;
+                options: [Tr.settings-top-left, Tr.settings-top-right, Tr.settings-bottom-left, Tr.settings-bottom-right];
                 current-index <=> root.hud-corner;
             }
         }
@@ -211,6 +212,6 @@ export component DisplayTab inherits Page {
         changed window-y => {
             root.display-note-y = self.window-y;
         }
-        text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+        text: Tr.settings-in-game-press-back-android;
     }
 }

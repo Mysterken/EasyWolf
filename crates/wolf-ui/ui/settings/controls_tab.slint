@@ -4,6 +4,7 @@
 import { UserText } from "../user_text.slint";
 import { GamepadRow, Pal, Shown, SliderTrack, Spot } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, InfoBanner, MonoSwitch, Page, Row, Section, SliderTile, SpotButton, Stepper } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 // A cell of the key picker; `active` marks the open category tab.
 component PickChip inherits Rectangle {
@@ -94,12 +95,12 @@ export component ControlsTab inherits Page {
 
     // TOUCH CONTROLS: the customize button first, then the rows in the order the overlay numbers them.
     if root.customize-shown || Shown.dpad-style || Shown.pad-layout || Shown.left-handed || Shown.pad-opacity || Shown.pad-scale || Shown.haptics: Section {
-        title: "TOUCH CONTROLS";
+        title: Tr.settings-touch-controls-caps;
         if root.customize-shown: Row {
-            label: "Customize Touch Layout";
-            hint: "Drag, add and edit the on-screen buttons over the paused game";
+            label: Tr.settings-customize-touch-layout;
+            hint: Tr.settings-drag-add-and-edit-the;
             SpotButton {
-                text: "Customize";
+                text: Tr.settings-customize;
                 width: 96px;
                 height: 34px;
                 spot <=> root.touch-editor-spot;
@@ -117,8 +118,8 @@ export component ControlsTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 0;
                 avail: root.row-width;
-                label: "Layout";
-                options: ["Classic", "Off"];
+                label: Tr.settings-layout;
+                options: [Tr.settings-classic, Tr.settings-off];
                 current-index <=> root.pad-layout;
             }
         }
@@ -131,12 +132,12 @@ export component ControlsTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 1;
                 avail: root.row-width;
-                label: "Control Type";
+                label: Tr.settings-control-type;
                 option-width: 70px;
                 // A phone held upright has no room for the whole names.
                 options: root.row-width < 420px
-                    ? ["Auto", "4-Way", "8-Way", "Stick", "Dynamic"]
-                    : ["Automatic", "4-Way", "8-Way", "Joystick", "Dynamic Joystick"];
+                    ? [Tr.settings-auto, Tr.settings-4-way, Tr.settings-8-way, Tr.settings-stick, Tr.settings-dynamic]
+                    : [Tr.settings-automatic, Tr.settings-4-way, Tr.settings-8-way, Tr.settings-joystick, Tr.settings-dynamic-joystick];
                 current-index <=> root.dpad-style;
             }
         }
@@ -147,7 +148,7 @@ export component ControlsTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Left-Handed";
+                label: Tr.settings-left-handed;
                 MonoSwitch {
                     focused: root.focused-row == 2;
                     reported <=> root.left-handed-spot;
@@ -164,7 +165,7 @@ export component ControlsTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 3;
                 reported <=> root.pad-opacity-track;
-                label: "Pad Opacity";
+                label: Tr.settings-pad-opacity;
                 min-label: "10%";
                 max-label: "100%";
                 value-text: Math.round(root.pad-opacity * 100) + "%";
@@ -182,7 +183,7 @@ export component ControlsTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 4;
                 reported <=> root.pad-scale-track;
-                label: "Pad Size";
+                label: Tr.settings-pad-size;
                 min-label: "0.6x";
                 max-label: "1.5x";
                 value-text: Math.round(root.pad-scale * 100) / 100 + "x";
@@ -198,7 +199,7 @@ export component ControlsTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Haptics";
+                label: Tr.settings-haptics;
                 MonoSwitch {
                     focused: root.focused-row == 5;
                     checked <=> root.haptics;
@@ -208,7 +209,7 @@ export component ControlsTab inherits Page {
     }
     // CONTROLLER: which face button confirms, then the remapping list.
     if Shown.gamepad-confirm: Section {
-        title: "CONTROLLER";
+        title: Tr.settings-controller-caps;
         if Shown.gamepad-confirm: FocusFrame {
             focused: root.focused-row == 6;
             revealed(y, h) => {
@@ -217,15 +218,15 @@ export component ControlsTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 6;
                 avail: root.row-width;
-                label: "Confirm Button";
-                caption: "Choose which face button confirms selections and interacts";
-                options: ["Right Button (B)", "Bottom Button (A)"];
+                label: Tr.settings-confirm-button;
+                caption: Tr.settings-choose-which-face-button-confirms;
+                options: [Tr.settings-right-button-b, Tr.settings-bottom-button-a];
                 current-index <=> root.gamepad-layout;
             }
         }
     }
     if root.show-gamepad-remap && Shown.gamepad-confirm: Section {
-        title: "GAMEPAD REMAPPING";
+        title: Tr.settings-gamepad-remapping-caps;
         for line[i] in root.gamepad-rows: VerticalLayout {
             if i > 0: Divider { }
             padding-top: 6px;
@@ -241,7 +242,7 @@ export component ControlsTab inherits Page {
                     horizontal-stretch: 1;
                 }
                 UserText {
-                    text: line.capturing ? "Press any controller button..." : line.bound ? line.button : "Default";
+                    text: line.capturing ? Tr.settings-press-any-controller-button : line.bound ? line.button : Tr.settings-default;
                     color: line.capturing ? Pal.primary : Pal.muted;
                     font-size: 13px;
                     font-weight: 400;
@@ -253,7 +254,7 @@ export component ControlsTab inherits Page {
                 spacing: 6px;
                 alignment: end;
                 if line.bound: SpotButton {
-                    text: line.toggle ? "Toggle" : "Hold";
+                    text: line.toggle ? Tr.settings-toggle : Tr.settings-hold;
                     width: 72px;
                     height: 30px;
                     placed(spot) => {
@@ -264,7 +265,7 @@ export component ControlsTab inherits Page {
                     }
                 }
                 SpotButton {
-                    text: line.capturing ? "Cancel" : "Bind";
+                    text: line.capturing ? Tr.settings-cancel : Tr.settings-bind;
                     primary: line.capturing;
                     width: 72px;
                     height: 30px;
@@ -276,7 +277,7 @@ export component ControlsTab inherits Page {
                     }
                 }
                 if line.bound: SpotButton {
-                    text: "Clear";
+                    text: Tr.settings-clear;
                     width: 64px;
                     height: 30px;
                     placed(spot) => {
@@ -290,10 +291,10 @@ export component ControlsTab inherits Page {
         }
         Divider { }
         Row {
-            label: "Add or Reset Bindings";
-            hint: "Add any key to the list, or send every controller button back to its usual job";
+            label: Tr.settings-add-or-reset-bindings;
+            hint: Tr.settings-add-any-key-to-the;
             SpotButton {
-                text: root.gamepad-picker-open ? "Close" : "+ Add Key";
+                text: root.gamepad-picker-open ? Tr.settings-close : Tr.settings-plus-add-key;
                 primary: root.gamepad-picker-open;
                 width: 96px;
                 height: 34px;
@@ -303,7 +304,7 @@ export component ControlsTab inherits Page {
                 }
             }
             SpotButton {
-                text: "Reset";
+                text: Tr.settings-reset;
                 width: 72px;
                 height: 34px;
                 spot <=> root.gamepad-reset-spot;
@@ -333,7 +334,7 @@ export component ControlsTab inherits Page {
                     UserText {
                         x: 10px;
                         width: parent.width - 20px;
-                        text: root.gamepad-picker-query == "" ? "Type or press key…" : root.gamepad-picker-query + "|";
+                        text: root.gamepad-picker-query == "" ? Tr.settings-type-or-press-key : root.gamepad-picker-query + "|";
                         color: root.gamepad-picker-query == "" ? Pal.muted : Pal.text;
                         font-size: 13px;
                         vertical-alignment: center;
@@ -342,7 +343,7 @@ export component ControlsTab inherits Page {
                 }
                 // A tap on it is a tap outside the box, which puts the keyboard away.
                 if root.gamepad-picker-typing: SpotButton {
-                    text: "Hide";
+                    text: Tr.settings-hide;
                     width: 56px;
                     height: 34px;
                 }
@@ -359,7 +360,7 @@ export component ControlsTab inherits Page {
                 }
             }
             if root.gamepad-picker-items.length == 0: Text {
-                text: "No key matches";
+                text: Tr.settings-no-key-matches;
                 color: Pal.muted;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -382,7 +383,7 @@ export component ControlsTab inherits Page {
     }
     // KEYBOARD: the keys that confirm, cancel and open the Sub menu.
     if Shown.key-confirm || Shown.key-cancel || Shown.key-sub: Section {
-        title: "KEYBOARD";
+        title: Tr.settings-keyboard-caps;
         if Shown.key-confirm: FocusFrame {
             focused: root.focused-row == 7;
             revealed(y, h) => {
@@ -438,6 +439,6 @@ export component ControlsTab inherits Page {
         }
     }
     if Shown.hint-banner: InfoBanner {
-        text: "In-game: press Back (Android) or F2 (Desktop/Web) to open Settings. Use a 3-finger tap or F1 / F3 / F9 to toggle the Developer HUD.";
+        text: Tr.settings-in-game-press-back-android;
     }
 }

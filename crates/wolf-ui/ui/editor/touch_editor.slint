@@ -9,6 +9,7 @@
 import { UserText } from "../user_text.slint";
 import { Pal } from "../palette.slint";
 import { ModalButton } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 // The height of the toolbar and of each row of the inspector, in logical pixels.
 global Bars {
@@ -226,42 +227,42 @@ export component TouchEditor inherits Window {
                 padding: Bars.pad;
                 spacing: Bars.pad;
                 ModalButton {
-                    text: "+ Add";
+                    text: Tr.editor-plus-add;
                     horizontal-stretch: 1;
                     clicked => {
                         root.add-clicked();
                     }
                 }
                 ModalButton {
-                    text: "Presets";
+                    text: Tr.editor-presets;
                     horizontal-stretch: 1;
                     clicked => {
                         root.presets-clicked();
                     }
                 }
                 ModalButton {
-                    text: root.snap ? "Snap: On" : "Snap: Off";
+                    text: root.snap ? Tr.editor-snap-on : Tr.editor-snap-off;
                     horizontal-stretch: 1;
                     clicked => {
                         root.snap-clicked();
                     }
                 }
                 ModalButton {
-                    text: "Reset";
+                    text: Tr.editor-reset;
                     horizontal-stretch: 1;
                     clicked => {
                         root.reset-clicked();
                     }
                 }
                 ModalButton {
-                    text: "Cancel";
+                    text: Tr.editor-cancel;
                     horizontal-stretch: 1;
                     clicked => {
                         root.cancel-clicked();
                     }
                 }
                 ModalButton {
-                    text: "Save";
+                    text: Tr.editor-save;
                     primary: true;
                     horizontal-stretch: 1;
                     clicked => {
@@ -294,21 +295,21 @@ export component TouchEditor inherits Window {
                 height: Bars.row;
                 spacing: Bars.pad;
                 ModalButton {
-                    text: "Bind: " + root.bind-text;
+                    text: Tr.editor-bind-is(root.bind-text);
                     horizontal-stretch: 2;
                     clicked => {
                         root.bind-clicked();
                     }
                 }
                 ModalButton {
-                    text: root.toggle ? "Toggle" : "Hold";
+                    text: root.toggle ? Tr.editor-toggle : Tr.editor-hold;
                     horizontal-stretch: 1;
                     clicked => {
                         root.mode-clicked();
                     }
                 }
                 ModalButton {
-                    text: (root.label-editing ? "Label: " + root.label-text + "|" : "Label: " + root.label-text);
+                    text: Tr.editor-label-is(root.label-editing ? root.label-text + "|" : root.label-text);
                     primary: root.label-editing;
                     horizontal-stretch: 2;
                     clicked => {
@@ -316,7 +317,7 @@ export component TouchEditor inherits Window {
                     }
                 }
                 ModalButton {
-                    text: root.pill ? "Pill" : "Circle";
+                    text: root.pill ? Tr.editor-pill : Tr.editor-circle;
                     horizontal-stretch: 1;
                     clicked => {
                         root.shape-clicked();
@@ -327,7 +328,7 @@ export component TouchEditor inherits Window {
                 height: Bars.row;
                 spacing: Bars.pad;
                 Stepper2 {
-                    title: "SIZE";
+                    title: Tr.editor-size-caps;
                     value: root.size-text;
                     horizontal-stretch: 2;
                     step(delta) => {
@@ -335,7 +336,7 @@ export component TouchEditor inherits Window {
                     }
                 }
                 Stepper2 {
-                    title: "OPACITY";
+                    title: Tr.editor-opacity-caps;
                     value: root.opacity-text;
                     horizontal-stretch: 2;
                     step(delta) => {
@@ -347,7 +348,7 @@ export component TouchEditor inherits Window {
                     ModalButton {
                         width: parent.width;
                         height: Bars.row - 4px;
-                        text: "Delete";
+                        text: Tr.editor-delete;
                         clicked => {
                             root.delete-clicked();
                         }
@@ -403,7 +404,7 @@ export component TouchEditor inherits Window {
                 UserText {
                     x: 10px;
                     width: parent.width - 20px;
-                    text: root.popup-query == "" ? "Type or press key…" : root.popup-query + "|";
+                    text: root.popup-query == "" ? Tr.editor-type-or-press-key : root.popup-query + "|";
                     color: root.popup-query == "" ? Pal.muted : Pal.text;
                     font-size: 13px;
                     vertical-alignment: center;
@@ -416,7 +417,7 @@ export component TouchEditor inherits Window {
                 y: 32px;
                 width: 56px;
                 height: 28px;
-                text: "Hide";
+                text: Tr.editor-hide;
             }
             if root.popup-tabs.length > 0: HorizontalLayout {
                 x: 12px;
@@ -451,7 +452,7 @@ export component TouchEditor inherits Window {
                 height: 34px;
                 spacing: 8px;
                 ModalButton {
-                    text: "Prev";
+                    text: Tr.editor-prev;
                     clicked => {
                         if root.popup-page > 0 {
                             root.popup-page -= 1;
@@ -459,7 +460,7 @@ export component TouchEditor inherits Window {
                     }
                 }
                 ModalButton {
-                    text: "Next";
+                    text: Tr.editor-next;
                     clicked => {
                         if root.popup-page < root.popup-pages - 1 {
                             root.popup-page += 1;
@@ -467,7 +468,7 @@ export component TouchEditor inherits Window {
                     }
                 }
                 ModalButton {
-                    text: "Close";
+                    text: Tr.editor-close;
                     clicked => {
                         root.popup-dismissed();
                     }
@@ -478,7 +479,7 @@ export component TouchEditor inherits Window {
                 y: parent.height - 42px;
                 width: 72px;
                 height: 34px;
-                text: "Close";
+                text: Tr.editor-close;
                 clicked => {
                     root.popup-dismissed();
                 }

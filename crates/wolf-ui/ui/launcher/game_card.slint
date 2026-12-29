@@ -5,6 +5,7 @@ import { UserText } from "../user_text.slint";
 import { ArchiveBoxIcon, DotsIcon, GamepadGlyph, StarIcon } from "../icons.slint";
 import { Env, GameItem, GameText, Pal, Spot } from "../palette.slint";
 import { Dot, LabelView, NewDot, ZipBadge } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 // The thumbnail of a game in the list: its icon, or a small controller on a recessed well.
 export component Thumb inherits Rectangle {
@@ -178,7 +179,7 @@ export component GameCard inherits Rectangle {
         }
         if root.game.is-installable: Text {
             height: 14px;
-            text: "TAP TO INSTALL";
+            text: Tr.library-tap-to-install-caps;
             color: Pal.primary;
             font-size: 10.5px;
             font-weight: 400;
@@ -323,7 +324,7 @@ export component GameListRow inherits Rectangle {
                 }
                 Text {
                     horizontal-stretch: 1;
-                    text: "Tap to Install";
+                    text: Tr.library-tap-to-install;
                     color: Pal.primary;
                     font-size: 12px;
                     font-weight: 400;

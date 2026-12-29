@@ -16,6 +16,7 @@ component MenuRule inherits Rectangle {
 
 import { UserText } from "../user_text.slint";
 import { Pal, Spot } from "../palette.slint";
+import { Tr } from "tr.slint";
 
 // One line of the menu.
 component MenuEntry inherits Rectangle {
@@ -121,21 +122,21 @@ export component ContextMenu inherits Rectangle {
             padding: 6px;
             spacing: 0px;
             play-entry := MenuEntry {
-                text: root.installable ? "Install Game" : "Play";
+                text: root.installable ? Tr.library-install-game : Tr.library-play;
                 key: "Enter";
                 clicked => {
                     root.play();
                 }
             }
             game-folder-entry := MenuEntry {
-                text: "Open Game Folder";
+                text: Tr.library-open-game-folder;
                 clicked => {
                     root.open-game-folder();
                 }
             }
             saves-folder-entry := MenuEntry {
                 shown: !root.installable;
-                text: "Open Saves Folder";
+                text: Tr.library-open-saves-folder;
                 clicked => {
                     root.open-saves-folder();
                 }
@@ -143,14 +144,14 @@ export component ContextMenu inherits Rectangle {
             MenuRule { }
             favorite-entry := MenuEntry {
                 shown: !root.installable;
-                text: root.favorite ? "Remove from Favorites" : "Add to Favorites";
+                text: root.favorite ? Tr.library-remove-from-favorites : Tr.library-add-to-favorites;
                 clicked => {
                     root.toggle-favorite();
                 }
             }
             edit-entry := MenuEntry {
                 shown: !root.installable;
-                text: "Edit Details...";
+                text: Tr.library-edit-details;
                 key: "F2";
                 clicked => {
                     root.edit();
@@ -158,35 +159,35 @@ export component ContextMenu inherits Rectangle {
             }
             settings-entry := MenuEntry {
                 shown: !root.installable;
-                text: "Game Settings...";
+                text: Tr.library-game-settings;
                 clicked => {
                     root.game-settings();
                 }
             }
             export-entry := MenuEntry {
                 shown: root.package-available && !root.installable;
-                text: "Export / Package...";
+                text: Tr.library-export-package;
                 clicked => {
                     root.export();
                 }
             }
             saves-entry := MenuEntry {
                 shown: root.saves-available && !root.installable;
-                text: "Saves Manager...";
+                text: Tr.library-saves-manager;
                 clicked => {
                     root.saves-manager();
                 }
             }
             patches-entry := MenuEntry {
                 shown: root.patches-available && !root.installable;
-                text: "Patch Manager...";
+                text: Tr.library-patch-manager;
                 clicked => {
                     root.patch-manager();
                 }
             }
             MenuRule { }
             remove-entry := MenuEntry {
-                text: "Remove...";
+                text: Tr.library-remove;
                 key: "Del";
                 danger: true;
                 clicked => {

@@ -7179,6 +7179,7 @@ dependencies = [
  "wolf-host",
  "wolf-parsers",
  "wolf-render",
+ "wolf-text",
  "wolf-ui",
 ]
 
@@ -7248,6 +7249,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wolf-text"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "toml",
+]
+
+[[package]]
 name = "wolf-tools"
 version = "0.1.0"
 dependencies = [
@@ -7269,6 +7278,7 @@ dependencies = [
  "skrifa 0.50.0",
  "slint",
  "slint-build",
+ "wolf-text",
 ]
 
 [[package]]

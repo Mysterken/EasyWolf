@@ -7,6 +7,7 @@ import { UserText } from "../user_text.slint";
 import { GearIcon, PlusIcon, StarIcon } from "../icons.slint";
 import { GameItem, Pal, Spot } from "../palette.slint";
 import { LabelView, LayoutSwitch, SearchField } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 // A small filled triangle: the fonts have no arrow of their own.
 component Triangle inherits Path {
@@ -41,7 +42,7 @@ component SizeSlider inherits Rectangle {
     Text {
         x: 10px;
         height: parent.height;
-        text: "Size";
+        text: Tr.library-size;
         color: Pal.muted;
         font-size: 12px;
         vertical-alignment: center;
@@ -109,7 +110,7 @@ export component DesktopBar inherits Rectangle {
         visible: root.has-games;
         text <=> root.search-text;
         show-keycap: root.show-keycap;
-        placeholder: "Search games  (\{root.search-key})";
+        placeholder: Tr.library-search-games-with-key(root.search-key);
         escaped => {
             root.escaped();
         }
@@ -172,7 +173,7 @@ export component DesktopBar inherits Rectangle {
                 add-label := Text {
                     x: 32px;
                     height: parent.height;
-                    text: "Add Game";
+                    text: Tr.library-add-game;
                     color: Pal.on-primary;
                     font-size: 13px;
                     font-weight: 400;
@@ -241,7 +242,7 @@ export component Sidebar inherits Rectangle {
         spacing: 2px;
         alignment: start;
         all := SidebarEntry {
-            text: "All";
+            text: Tr.library-all;
             count: root.all-count;
             chosen: root.section == 0;
             clicked => {
@@ -249,7 +250,7 @@ export component Sidebar inherits Rectangle {
             }
         }
         recent := SidebarEntry {
-            text: "Recent";
+            text: Tr.library-recent;
             count: root.recent-count;
             chosen: root.section == 1;
             clicked => {
@@ -257,7 +258,7 @@ export component Sidebar inherits Rectangle {
             }
         }
         favorites := SidebarEntry {
-            text: "Favorites";
+            text: Tr.library-favorites;
             count: root.favorite-count;
             chosen: root.section == 2;
             clicked => {
@@ -317,7 +318,7 @@ export component SelectionBar inherits Rectangle {
                 }
             }
             Text {
-                text: root.game.is-installable ? "Install" : "Play";
+                text: root.game.is-installable ? Tr.library-install : Tr.library-play;
                 color: Pal.on-primary;
                 font-size: 13px;
                 font-weight: 600;
@@ -388,7 +389,7 @@ export component ListHeader inherits Rectangle {
         height: 1px;
         background: Pal.outline;
     }
-    for title[column] in ["Name", "Last played", "Saves", "Engine", "Location"]: HeaderCell {
+    for title[column] in [Tr.library-name, Tr.library-last-played, Tr.library-saves, Tr.library-engine, Tr.library-location]: HeaderCell {
         x: Columns.x(column, root.width);
         width: Columns.w(column, root.width);
         height: root.height;

@@ -4,6 +4,7 @@ import { UserText } from "../../user_text.slint";
 import { LabelView } from "../../widgets.slint";
 import { SheetControl, SheetKeys } from "keys.slint";
 import { GlyphButton, Glyphs, Hit, SheetSize, SheetSwitch } from "parts.slint";
+import { Tr } from "tr.slint";
 
 component PatchRow inherits Rectangle {
     in property <PatchItem> patch;
@@ -42,7 +43,7 @@ component PatchRow inherits Rectangle {
                 weight: root.cards ? 600 : 400;
             }
             Text {
-                text: root.patch.enabled ? "On" : "Off";
+                text: root.patch.enabled ? Tr.game-on : Tr.game-off;
                 color: root.patch.enabled ? Pal.secondary : Pal.faint;
                 font-size: 12px;
             }
@@ -82,19 +83,19 @@ export component PatchList inherits VerticalLayout {
         padding-top: root.cards ? 4px : 0px;
         spacing: 6px;
         Text {
-            text: "No patches yet";
+            text: Tr.game-no-patches-yet;
             color: Pal.text;
             font-size: 14px;
         }
         Text {
-            text: "Add a translation or a fix from a folder or a .zip, .7z or .rar file.";
+            text: Tr.game-add-a-translation-or-a;
             color: Pal.faint;
             font-size: 12px;
             wrap: word-wrap;
         }
     }
     if root.patches.length > 1 && root.cards: Text {
-        text: "If two patches change the same file, the top one is used.";
+        text: Tr.game-if-two-patches-change-the;
         color: Pal.faint;
         font-size: 12px;
         wrap: word-wrap;
@@ -107,7 +108,7 @@ export component PatchList inherits VerticalLayout {
     if root.patches.length > 1 && !root.cards: VerticalLayout {
         padding-top: 8px;
         Text {
-            text: "If two patches change the same file, the top one is used.";
+            text: Tr.game-if-two-patches-change-the;
             color: Pal.faint;
             font-size: 12px;
             wrap: word-wrap;
@@ -162,19 +163,19 @@ export component PatchMenu inherits Rectangle {
             MenuItem {
                 control: SheetControl.move-up;
                 at: root.at;
-                text: "Move up";
+                text: Tr.game-move-up;
                 enabled: root.at > 0;
             }
             MenuItem {
                 control: SheetControl.move-down;
                 at: root.at;
-                text: "Move down";
+                text: Tr.game-move-down;
                 enabled: root.at + 1 < root.count;
             }
             MenuItem {
                 control: SheetControl.remove-patch;
                 at: root.at;
-                text: "Remove";
+                text: Tr.game-remove;
                 fg: Pal.danger;
             }
         }

@@ -13,6 +13,7 @@ import { SystemTab } from "system_tab.slint";
 import { TabBar, TabEntry } from "nav.slint";
 import { TouchTab } from "touch_tab.slint";
 import { CloseButton, ModalButton } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component SettingsModal inherits Window {
     // The menu face of `fonts/`, the same on every build machine.
@@ -28,11 +29,11 @@ export component SettingsModal inherits Window {
     out property <int> tab-count: root.tab-entries.length;
     // The tabs of the bar: the ones that hold something.
     in property <[TabEntry]> tab-entries: [
-        { title: "Controls", id: 0 },
-        { title: "Touch", id: 1 },
-        { title: "Display", id: 2 },
-        { title: "Audio", id: 3 },
-        { title: "System", id: 4 },
+        { title: Tr.settings-controls, id: 0 },
+        { title: Tr.settings-touch, id: 1 },
+        { title: Tr.settings-display, id: 2 },
+        { title: Tr.settings-audio, id: 3 },
+        { title: Tr.settings-system, id: 4 },
     ];
     // One flat "Settings" sheet with no tab bar: the pages that hold something, one under the
     // other. `focus-tab` is then the page `focused-row` counts in.
@@ -93,7 +94,7 @@ export component SettingsModal inherits Window {
     in-out property <float> se-volume: 1.0;
     // The engine's own interface sounds (a game's sound effects are not affected).
     in-out property <bool> ui-sounds: true;
-    in property <[string]> soundfont-names: ["Built-in"];
+    in property <[string]> soundfont-names: [Tr.settings-built-in];
     in-out property <int> soundfont-index: 0;
 
     // About (the end of the Display tab, shown only when the host sets it up)
@@ -155,11 +156,11 @@ export component SettingsModal inherits Window {
 
     // What the modal is about: the app's own settings, or one game's overrides. The host sets
     // these; the labels read the same on every screen size.
-    in property <string> context-eyebrow: "EASYWOLF SYSTEM";
-    in property <string> context-title: "System Settings";
-    in property <string> context-subtitle: "Global defaults applied to all games";
+    in property <string> context-eyebrow: Tr.settings-easywolf-system-caps;
+    in property <string> context-title: Tr.settings-system-settings;
+    in property <string> context-subtitle: Tr.settings-global-defaults-applied-to-all;
     // The bottom-left button: "Close", "Return to Launcher" or "Reset to Defaults".
-    in property <string> return-button-text: "Close";
+    in property <string> return-button-text: Tr.settings-close;
     in property <bool> show-return-button: true;
 
     out property <Spot> left-handed-spot <=> controls-tab.left-handed-spot;
@@ -324,7 +325,7 @@ export component SettingsModal inherits Window {
             y: (root.header - self.height) / 2;
             width: back-badge.x - 8px - self.x;
             height: 24px;
-            text: root.single-page ? "Settings" : root.context-title;
+            text: root.single-page ? Tr.settings-settings : root.context-title;
             font-size: 18px;
             font-weight: 600;
             color: Pal.text;
@@ -352,7 +353,7 @@ export component SettingsModal inherits Window {
                     vertical-alignment: center;
                 }
                 Text {
-                    text: "BACK";
+                    text: Tr.settings-back-caps;
                     color: Pal.muted;
                     font-size: 10.5px;
                     font-weight: 400;
@@ -657,7 +658,7 @@ export component SettingsModal inherits Window {
         // The footer: "Reset Tab" at the left, the return button ("Close", "Return to Launcher" or
         // "Reset to Defaults") after it, and "Done" at the right.
         reset-button := ModalButton {
-            text: root.single-page ? "Reset" : "Reset Tab";
+            text: root.single-page ? Tr.settings-reset : Tr.settings-reset-tab;
             reset-icon: true;
             x: 12px;
             y: parent.height - root.footer + (root.footer - self.height) / 2;
@@ -679,7 +680,7 @@ export component SettingsModal inherits Window {
             }
         }
         close-button := ModalButton {
-            text: "Done";
+            text: Tr.settings-done;
             primary: true;
             x: parent.width - 12px - self.width;
             y: parent.height - root.footer + (root.footer - self.height) / 2;
