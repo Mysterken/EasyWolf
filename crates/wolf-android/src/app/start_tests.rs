@@ -198,8 +198,37 @@ fn operations_of_a_start(games: usize, remembered: bool) -> Option<u64> {
     Some(made)
 }
 
+/// Runs the test `name` of this module again in a process of its own, where no other test's
+/// file operations are counted with its, and passes on whether it passed. `false` in that
+/// process, which has the test itself to run.
+fn run_alone(name: &str) -> bool {
+    const ALONE: &str = "EASYWOLF_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("a module of the crate");
+    let output = std::process::Command::new(std::env::current_exe().expect("the test program"))
+        .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
+        .env(ALONE, "1")
+        .output()
+        .expect("the test program runs");
+    let said = String::from_utf8_lossy(&output.stdout);
+    // A name that matches nothing would pass with no test run.
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn the_first_picture_takes_no_more_file_operations_with_more_games() {
+    if run_alone("the_first_picture_takes_no_more_file_operations_with_more_games") {
+        return;
+    }
     let (Some(few), Some(many)) = (
         operations_of_a_start(2, true),
         operations_of_a_start(60, true),
