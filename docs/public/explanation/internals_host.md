@@ -131,6 +131,12 @@ High-level management of user data and title catalogs:
 - **SaveStore (`saves.rs`):** Manages `Save*.sav` files with atomic directory rollback backups (`backup_dir` with atomic `fs::rename`), ZIP export/import packaging, integrity marker verification (`easywolf-saves.txt`), and undo rollback.
 - **PatchStore (`patches.rs`):** Reads `patches.txt` to apply layered directory and asset overlays (e.g., fan translations, high-res portraits, alternative music) without modifying original game files.
 
+## Save Anywhere & Message History
+
+- **Moments (`moments.rs`, `engine/moments.rs`):** A moment is a savestate with a header and a picture, in a folder beside the game's saves (the browser's cache on the web). It records a fingerprint of the game files it was made from, and a changed game refuses it. A capture is refused while the game loads, changes the screen or takes text.
+- **History (`history.rs`):** The messages and choices of the running session, bounded in number and size, never written to disk.
+- **Panels (`wolf-host-ui`):** `settings_session` draws both over a frozen game; each front end only maps its keys and buttons to `toggle_panel`.
+
 ## Simulation Schedulers (`FixedTimestep`, `VsyncSteps` & Presentation Motion)
 
 - **`FixedTimestep` & `TickSource::Auto`:** `wolf_host::timestep::FixedTimestep` provides monotonic wall-clock tick scheduling clamped to `MAX_CATCH_UP_TICKS = 5` (83.33 ms) plus `alpha(now)` sub-tick queries; `wolf_desktop::tick_source` adds `TickSource::Auto` and `VsyncWatchdog` to choose between VSync-locked stepping and precision timer waking (`TimerMode::Precise`).

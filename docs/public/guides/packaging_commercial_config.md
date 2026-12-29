@@ -48,6 +48,8 @@ Under `[ui]`, you can control which host overlays and rows players see:
 [ui]
 settings_menu = true           # false disables Settings everywhere (and Android Back opening it)
 quick_bar = true               # false hides the edge pill completely
+save_anywhere = false          # true offers "Save anywhere"; on by default in the full preset only
+message_history = true         # false hides the message history; off by default in kiosk
 dev_hud = false                # false locks hud_mode = "off" and disables F3 / Diagnostic Panel
 show_return_to_library = false # false hides "Return to Library"
 show_update_check = false      # false hides "Check for Updates" & auto-update toggle

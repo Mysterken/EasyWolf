@@ -116,6 +116,7 @@ Default desktop controls:
 - **Sub / Dash:** `C` or `Shift`
 - **Click-to-Move:** Click any walkable tile on screen
 - **F2:** Open or close Settings (audio, display, controls)
+- **Page Up / Page Down:** Message history / Save anywhere (keep this exact moment and come back to it)
 - **F4 / F11:** Cycle window scale / toggle fullscreen
 - **F5 (or `` ` ``):** Hold or toggle fast-forward
 - **F1 / F3 / F7 / F8 / F9:** Diagnostics HUD (requires **Developer Mode** under `Settings → System`)

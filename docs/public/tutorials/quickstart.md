@@ -55,7 +55,9 @@ See the [Android Player & Handhelds Quickstart](quickstart_android.md) for all t
 | **Open Settings** | `F2` | `Start` (or Android Back / 3-finger swipe down) |
 | **Fast-Forward** | `F5` or `` ` `` | Remappable in Settings |
 | **Fullscreen (Desktop / Web)** | `F11` | - |
-| **Return to Title** | `F12` | `Select` + `Start` (Android) / `F12` (Desktop & Web) |
+| **Message history** | `Page Up` | `Select` |
+| **Save anywhere** | `Page Down` | Right stick press |
+| **Return to Title** | `F12` | - |
 
 > [!NOTE]
 > Desktop and Android saves (`SaveData01.sav`, `System.sav`, etc.) use the same file format as Windows `Game.exe`, so you can move them between devices. For some games, mostly v3, a save from a game you started in EasyWolf opens only in EasyWolf. Keep a copy of the originals before you move them.

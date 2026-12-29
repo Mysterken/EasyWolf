@@ -4,6 +4,17 @@ The game library now behaves like a computer program on Windows, Linux and
 macOS, and games made with WOLF RPG Editor 3.740 play with its changes on every
 system.
 
+## Save anywhere
+
+- Keep the exact moment you are in, without a save point, and come back to it.
+  Your 10 newest moments are kept, plus the last 3 kept automatically.
+- **Message history** shows what was said and which choices you took.
+- Open them with **Page Down** and **Page Up**, the right stick and **Select**
+  on a controller, the mouse's side buttons, the **Save** and **Messages**
+  buttons of the Quick Actions strip, or **Settings → System**.
+- Makers of packaged games can turn each off with `save_anywhere` and
+  `message_history` under `[ui]`.
+
 ## Lighter
 
 - On computers the player takes much less graphics memory, and a screen where

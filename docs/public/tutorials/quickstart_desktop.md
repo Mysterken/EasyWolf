@@ -138,11 +138,25 @@ Controllers (Xbox, PlayStation, Switch Pro, and Steam Deck built-in controls) wo
 | `F2` (or `Start` on gamepad) | Open or close the Settings window |
 | `F4` | Cycle window scale (`1x`, `2x`, `3x`) |
 | `F5` or `` ` `` | Hold or toggle fast-forward |
+| `Page Up` | Message history (`Select` on a controller, the mouse's back button) |
+| `Page Down` | Save anywhere (right stick press on a controller, the mouse's forward button) |
 | `F11` | Toggle fullscreen |
 | `F12` | Soft reset back to the title screen |
 | `F1`, `F3`, or `F8` | Open the Engine Telemetry HUD (requires **Developer Mode** in **Settings → System**) |
 | `F7` / `F9` | Open the Pictures HUD / Variables HUD (`Tab` cycles tabs; requires **Developer Mode**) |
 | `Esc` | Close Settings or active overlay |
+
+### Save Anywhere and Message History
+
+**Save anywhere** keeps the exact moment you are in, in the middle of a message, a fight or a cutscene, without a save point. **Message history** shows what was said and which choices you took. The game stands still while either is open.
+
+- **Save this moment** keeps it with a picture, the time and how long you have played. **Continue here** takes you back to it.
+- Your 10 newest moments are kept, plus the last 3 kept automatically: EasyWolf keeps the point you are leaving each time you go back.
+- Moments are apart from the game's own saves and do not replace them. A moment can stop opening after the game is updated or patched, so keep saving in the game too.
+- Music starts its track again after you go back.
+- The history holds the messages since you opened the game and is not written to disk. Some games draw their text as pictures, and it cannot be listed.
+
+The **Settings → System** page opens both too. Moments are stored beside the game's `Save` folder, in `Save.easywolf-moments/`.
 
 ### Adjusting Settings (`F2`)
 

@@ -24,6 +24,7 @@ WOLF RPG Editor stores project metadata, database records, tile properties, and 
 | `Save*.sav` | Saved game states (variable store & state) | Obfuscated, versioned container |
 | `.wolf` | Package container (`DXArchive` v3, v6, or v8) | `b"DX\x08\x00"` (v8 plaintext); XOR-masked `DX\x03\x00` / `DX\x06\x00` on disk (v3/v6) |
 | `.ewstate` | EasyWolf's own savestate: the whole running engine, mid-tick | `b"EWSTZ\0\x01\0"` (deflated) or `b"EWSTATE\0"` |
+| `.ewmoment` | A moment of "Save anywhere": a savestate with a small picture, when it was made and what it was made from | `b"EWMOMENT"` |
 | `.ewbug.zip` | EasyWolf bug bundle: savestates, the input between them, a screenshot, the report and a copy of the save the game was loaded from | ZIP (`b"PK\x03\x04"`) |
 
 </div>

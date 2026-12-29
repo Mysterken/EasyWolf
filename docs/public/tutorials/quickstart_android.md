@@ -116,9 +116,26 @@ USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir,
 | **X (West)** | Sub / Dash (`C` / `Shift`) |
 | **L1 / R1** | Page Up / Page Down in menus |
 | **Start** | Open or close Settings |
-| **Select + Start** | Soft reset to title screen |
+| **Select** | Message history |
+| **Right stick press** | Save anywhere |
+
+A button you rebound keeps the job you gave it.
 
 **Per-Game Gamepad Remapping:** Open **Settings → Controls → Gamepad Remapping** while playing to rebind any controller button to game-detected keys, core actions, any keyboard key (`A–Z`, `0–9`, `F1–F12`, `Space`, `Tab`, `LCtrl`, etc.), WOLF RPG virtual pad buttons (`P1–P15`, used by games that check extra controller slots), **Fast-Forward**, or **Settings**. Tap **`+ Add Key`** to pick or type/press a key, then press the controller button you want to assign, with optional **Hold / Toggle** latching.
+
+### Save Anywhere and Message History
+
+Tap **Save** or **Messages** on the Quick Actions strip, or open **Settings → System**. Back closes the panel.
+
+**Save anywhere** keeps the exact moment you are in, in the middle of a message, a fight or a cutscene, without a save point. **Message history** shows what was said and which choices you took. The game stands still while either is open.
+
+- **Save this moment** keeps it with a picture, the time and how long you have played. **Continue here** takes you back to it.
+- Your 10 newest moments are kept, plus the last 3 kept automatically: EasyWolf keeps the point you are leaving each time you go back.
+- Moments are apart from the game's own saves and do not replace them. A moment can stop opening after the game is updated or patched, so keep saving in the game too.
+- Music starts its track again after you go back.
+- The history holds the messages since you opened the game and is not written to disk. Some games draw their text as pictures, and it cannot be listed.
+
+Moments stay in the app's private storage and are not part of **Export ZIP**.
 
 ## Step 4: Backing Up and Moving Saves
 
