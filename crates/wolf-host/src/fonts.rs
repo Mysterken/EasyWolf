@@ -28,6 +28,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
+#[cfg(target_arch = "wasm32")]
+use std::sync::{Arc, OnceLock};
 
 use reader::font_reader;
 use wolf_core::{ANSI_FACE_FALLBACK, CompatProfile};
@@ -540,6 +542,19 @@ impl FontLibrary {
             .get_or_init(|| {
                 let candidates: Vec<&Path> = UI_FONT_FILES.iter().map(Path::new).collect();
                 load_ui_font(&candidates)
+            })
+            .clone()
+    }
+
+    /// The browser's UI face: the menus' own font, which the player carries as Segoe UI's
+    /// stand-in. A page has no fonts of the device to read.
+    #[cfg(target_arch = "wasm32")]
+    pub fn system_ui_font() -> Option<Arc<wolf_render::FontFace>> {
+        static UI_FONT: OnceLock<Option<Arc<wolf_render::FontFace>>> = OnceLock::new();
+        UI_FONT
+            .get_or_init(|| {
+                let bytes = segoe_ui_stand_in()?.to_vec();
+                wolf_render::FontFace::from_vec(bytes, 0).ok().map(Arc::new)
             })
             .clone()
     }

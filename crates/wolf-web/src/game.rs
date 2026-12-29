@@ -252,6 +252,7 @@ fn web_settings(
     let settings = load_settings_with(storage.map(|storage| storage as &dyn SaveStore), &policy);
     let mut session = SettingsSession::with_policy(settings, policy);
     session.set_show_key_hints(true);
+    session.set_font(wolf_host::FontLibrary::system_ui_font());
     session.set_system_light(
         web_sys::window()
             .and_then(|window| window.match_media("(prefers-color-scheme: light)").ok())
