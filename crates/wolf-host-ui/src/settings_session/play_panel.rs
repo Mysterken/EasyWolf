@@ -2,6 +2,7 @@
 //! They stop the game as the Settings window does. What they ask of the game is done in
 //! [`SettingsSession::sync_host`], between two ticks.
 
+use wolf_text::tr;
 use std::thread::JoinHandle;
 
 use wolf_host::EngineHost;
@@ -33,12 +34,12 @@ enum Question {
 }
 
 impl Question {
-    const fn words(&self) -> (&'static str, &'static str) {
+    fn words(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Remove(_) => ("Remove this moment? It cannot be brought back.", "Remove"),
+            Self::Remove(_) => (tr::panels_remove_this_moment_it_cannot(), tr::panels_remove()),
             Self::GoBackUnkept(_) => (
-                "The place where you are now could not be saved and will be lost. Go back anyway?",
-                "Go back",
+                tr::panels_the_place_where_you_are(),
+                tr::panels_go_back(),
             ),
         }
     }
@@ -149,10 +150,10 @@ impl PlayPanels {
         let written = (!bytes.is_empty())
             .then(|| moments::add(&**files, saving.created_ms, MomentKind::Player, &bytes));
         let notice = match written {
-            Some(Ok(_)) => "Saved.",
+            Some(Ok(_)) => tr::panels_saved(),
             failed => {
                 log::warn!("a moment is not saved: {failed:?}");
-                "This moment could not be saved. Check the free space."
+                tr::panels_this_moment_could_not_be()
             }
         };
         notice.clone_into(&mut self.notice);
@@ -214,9 +215,9 @@ impl<T: MomentFiles + std::fmt::Debug> MomentFilesDebug for T {}
 fn played(ms: u64) -> String {
     let minutes = ms / 60_000;
     if minutes < 60 {
-        format!("{minutes} min played")
+        tr::panels_minutes_played(minutes)
     } else {
-        format!("{} h {} min played", minutes / 60, minutes % 60)
+        tr::panels_hours_played(minutes / 60, minutes % 60)
     }
 }
 
@@ -227,9 +228,9 @@ fn when(then_ms: u64, (now_ms, offset): (u64, i32)) -> String {
     let time = then.date_and_minute();
     let clock = time.rsplit(' ').next().unwrap_or_default();
     if then.date() == at(now_ms).date() {
-        format!("Today {clock}")
+        tr::panels_today_at(clock)
     } else if then.date() == at(now_ms.saturating_sub(86_400_000)).date() {
-        format!("Yesterday {clock}")
+        tr::panels_yesterday_at(clock)
     } else {
         time
     }
@@ -511,7 +512,7 @@ impl SettingsSession {
                             && let Err(error) = files.remove(&name)
                         {
                             log::warn!("a moment is not removed: {error}");
-                            "This moment could not be removed.".clone_into(&mut self.panels.notice);
+                            tr::panels_this_moment_could_not_be_2().clone_into(&mut self.panels.notice);
                         }
                         self.panels.stale = true;
                     }
@@ -536,7 +537,7 @@ impl SettingsSession {
             created_ms: now,
             encoding: Encoding::start(taken),
         });
-        "Saving...".clone_into(&mut self.panels.notice);
+        tr::panels_saving().clone_into(&mut self.panels.notice);
     }
 
     fn go_back(&mut self, host: &mut EngineHost, name: String, even_unkept: bool) {

@@ -1,11 +1,9 @@
 //! Home screen shortcuts in the running app: making one from a game's sheet, opening the game
 //! one asks for, and keeping those on the home screen in step with the library.
 
+use wolf_text::tr;
 use super::*;
 use crate::shortcuts::{Refusal, find, shortcut_of};
-
-/// What a removed game's shortcut says when it is tapped.
-const REMOVED: &str = "This game was removed from EasyWolf. Add it again to use this icon.";
 
 impl MobileApp {
     /// Takes what a shortcut asked for and what the player answered. Called before each frame.
@@ -49,7 +47,7 @@ impl MobileApp {
     /// Starts the game of `slug` from the library screen, or says why it does not.
     fn open_from_library(&mut self, slug: &str) {
         if self.modal_job_running() {
-            self.say("Open the game again once the library has finished its work.");
+            self.say(tr::messages_open_the_game_again_once());
             return;
         }
         self.refresh_games();
@@ -59,7 +57,7 @@ impl MobileApp {
         match find(slug, scene.games()) {
             Ok(index) if scene.games()[index].is_installable => {
                 let title = scene.games()[index].title.clone();
-                self.say(format!("Tap {title} in the library to install it first."));
+                self.say(tr::messages_tap_title_in_the_library(&title));
             }
             Ok(index) => self.start_game(index),
             Err(refusal) => self.say(refusal.message()),
@@ -100,12 +98,9 @@ impl MobileApp {
         self.release_touches();
         self.audio.pause();
         picker.ask_switch_game(
-            &format!(
-                "{title} is running. Leave it and start {}? Progress since your last save will be lost.",
-                next.title
-            ),
-            "Leave and start",
-            "Keep playing",
+            &tr::messages_title_is_running_leave_it(&title, &next.title),
+            tr::messages_leave_and_start(),
+            tr::messages_keep_playing(),
         );
     }
 
@@ -124,11 +119,11 @@ impl MobileApp {
         match find(&game.slug, scene.games()) {
             Ok(_) => {
                 if !picker.pin_shortcut(&shortcut_of(game)) {
-                    self.say("The home screen did not take the shortcut.");
+                    self.say(tr::messages_the_home_screen_did_not());
                 }
             }
             Err(Refusal::Shared) => self.say(
-                "Several games have the same library name, so a shortcut could not tell them apart.",
+                tr::messages_several_games_have_the_same(),
             ),
             Err(refusal) => self.say(refusal.message()),
         }
@@ -161,7 +156,7 @@ impl MobileApp {
             .scene()
             .is_some_and(|scene| find(slug, scene.games()) == Err(Refusal::Missing));
         if gone && let Some(picker) = &self.picker {
-            picker.disable_shortcut(slug, REMOVED);
+            picker.disable_shortcut(slug, tr::messages_this_game_was_removed_from());
         }
     }
 }

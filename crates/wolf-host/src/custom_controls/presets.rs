@@ -1,6 +1,7 @@
 //! The ready-made touch layouts, the named presets a player saves, and the files they live in:
 //! a game's `controls.toml` and the preset folder.
 
+use wolf_text::tr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -52,12 +53,12 @@ impl BuiltInPreset {
     }
 
     /// A line on what the preset is for.
-    pub const fn description(self) -> &'static str {
+    pub fn description(self) -> &'static str {
         match self {
-            Self::Auto => "The game's own buttons, found by the controls scanner",
-            Self::ClassicRpg => "D-pad with Confirm, Cancel and Sub",
-            Self::ActionHorror => "D-pad with Confirm, Cancel, Sub and a toggling Dash",
-            Self::TouchFirst => "No D-pad: walk by tapping; Confirm and Cancel only",
+            Self::Auto => tr::messages_the_game_s_own_buttons(),
+            Self::ClassicRpg => tr::messages_d_pad_with_confirm_cancel_2(),
+            Self::ActionHorror => tr::messages_d_pad_with_confirm_cancel(),
+            Self::TouchFirst => tr::messages_no_d_pad_walk_by(),
         }
     }
 

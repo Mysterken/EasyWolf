@@ -1,6 +1,7 @@
 //! The launcher's actions and dialogs: the primary press, the saves and patches sheets,
 //! the confirmations, the back key, and the search text input.
 
+use wolf_text::tr;
 use super::*;
 use crate::slint_ui::{SaveRow, SheetKeys};
 use slint::{ModelRc, VecModel};
@@ -341,30 +342,30 @@ impl SlintLauncher {
     /// `name`: the answer comes as [`LauncherUiEvent::ConfirmSavesImport`] or
     /// [`LauncherUiEvent::DeclineSavesImport`].
     pub fn ask_import_saves(&mut self, files: usize, name: &str) {
-        let title = format!(
-            "Replace {} {} with the saves from {name}?",
-            files,
-            if files == 1 { "file" } else { "files" }
-        );
+        let title = if files == 1 {
+            tr::dialogs_replace_file_question(name)
+        } else {
+            tr::dialogs_replace_files_question(files, name)
+        };
         self.ask_saves_question(
             title,
-            "Your current saves are kept as a backup. Undo last import brings them back.",
-            ("Cancel", "Replace"),
+            tr::dialogs_saves_backup_note(),
+            (tr::dialogs_cancel(), tr::dialogs_replace()),
         );
     }
 
     /// Asks whether to import the `files` saves the game came with: the answer comes as
     /// [`LauncherUiEvent::ConfirmSavesImport`] or [`LauncherUiEvent::DeclineSavesImport`].
     pub fn ask_own_saves(&mut self, files: usize) {
-        let title = format!(
-            "This game came with {files} {}. Import {}?",
-            if files == 1 { "save" } else { "saves" },
-            if files == 1 { "it" } else { "them" }
-        );
+        let title = if files == 1 {
+            tr::dialogs_own_save_question().to_owned()
+        } else {
+            tr::dialogs_own_saves_question(files)
+        };
         self.ask_saves_question(
             title,
-            "They are copied; the game's own files are not changed. Import Saves stays available.",
-            ("Not now", "Import"),
+            tr::dialogs_own_saves_note(),
+            (tr::dialogs_not_now(), tr::dialogs_import()),
         );
     }
 
@@ -382,14 +383,14 @@ impl SlintLauncher {
     /// [`LauncherUiEvent::DeleteArchive`] or [`LauncherUiEvent::KeepArchive`].
     pub fn ask_delete_archive(&mut self, title: &str, archive: &str) {
         self.ui
-            .set_post_extract_heading(SharedString::from("Game Installed!"));
+            .set_post_extract_heading(SharedString::from(tr::dialogs_game_installed()));
         self.ask_delete_archive_sheet(title, archive);
     }
 
     /// [`Self::ask_delete_archive`] for a `.zip` that was unpacked in place ("Game Extracted!").
     pub fn ask_delete_zip(&mut self, title: &str, archive: &str) {
         self.ui
-            .set_post_extract_heading(SharedString::from("Game Extracted!"));
+            .set_post_extract_heading(SharedString::from(tr::dialogs_game_extracted()));
         self.ask_delete_archive_sheet(title, archive);
     }
 
@@ -422,9 +423,7 @@ impl SlintLauncher {
         if self.has_dialog() {
             return;
         }
-        self.ui.set_shared_ask_text(SharedString::from(format!(
-            "EasyWolf can keep your games in {games_dir} so you can copy and patch them with a file manager. Allow access?"
-        )));
+        self.ui.set_shared_ask_text(SharedString::from(tr::dialogs_shared_folder_question(games_dir)));
         self.ui.set_shared_ask_open(true);
     }
 
@@ -519,9 +518,8 @@ impl SlintLauncher {
         } else if ui.get_confirm_saves_open() {
             self.texts.confirm_saves_title.clone()
         } else if ui.get_post_extract_archive_open() {
-            format!(
-                "'{}' is installed and ready to play. Delete the original archive file to free storage space?",
-                self.texts.post_extract_game
+            tr::dialogs_installed_delete_archive_question(
+                &self.texts.post_extract_game
             )
         } else if ui.get_shared_ask_open() {
             ui.get_shared_ask_text().to_string()

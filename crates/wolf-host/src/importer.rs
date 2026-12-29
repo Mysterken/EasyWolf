@@ -4,6 +4,7 @@
 //! a game folder in the library: what the game needs is copied, or inflated out of the archive,
 //! once, and the game is read from disk from then on.
 
+use wolf_text::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,10 +96,10 @@ pub fn plan_for(picked: &Picked, dest_root: &Path) -> Result<Plan, String> {
             Ok(Plan::Game(unique_if_unnamed(name_slug(picked), dest_root)))
         }
         PickedKind::Rejected => {
-            Err("Pick a .zip / .7z / .rar file or a Data.wolf file.".to_owned())
+            Err(tr::messages_pick_game().to_owned())
         }
-        PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
-        PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
+        PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
+        PickedKind::Cancelled => Err(tr::messages_nothing_was_picked().to_owned()),
     }
 }
 
@@ -424,9 +425,6 @@ impl ImportJob {
     }
 }
 
-/// What the player is told for a pick that cannot be a patch.
-const NOT_A_PATCH_PICK: &str = "Pick a patch folder or a .zip / .7z / .rar file.";
-
 /// The name `picked` shows as, when it is a patch: a folder, or a `.zip`, `.7z` or `.rar` file. A
 /// `Data.wolf` or any other file cannot be one (a patch is loose files).
 ///
@@ -438,12 +436,12 @@ pub fn patch_name_for(picked: &Picked) -> Result<String, String> {
         PickedKind::Folder => Ok(display_name_for(&picked.name)),
         PickedKind::File if is_archive_pick(picked) => Ok(display_name_for(&picked.name)),
         PickedKind::File => Err(
-            "A .wolf file cannot be a patch. Pick a patch folder or a .zip / .7z / .rar file."
+            tr::messages_wolf_not_a_patch()
                 .to_owned(),
         ),
-        PickedKind::Rejected => Err(NOT_A_PATCH_PICK.to_owned()),
-        PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
-        PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
+        PickedKind::Rejected => Err(tr::messages_pick_patch().to_owned()),
+        PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
+        PickedKind::Cancelled => Err(tr::messages_nothing_was_picked().to_owned()),
     }
 }
 
@@ -579,7 +577,7 @@ impl RemoveJob {
             return None;
         }
         let outcome = self.worker.take()?.join();
-        Some(outcome.unwrap_or_else(|_| Err("The removal stopped unexpectedly.".to_owned())))
+        Some(outcome.unwrap_or_else(|_| Err(tr::messages_the_removal_stopped_unexpectedly().to_owned())))
     }
 }
 
@@ -617,7 +615,7 @@ fn remove_game_files(
     slug: &str,
     shared: &Shared,
 ) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("{title} could not be removed: {error}");
+    let failed = |error: std::io::Error| tr::messages_not_removed(title, error);
     let publish = |now: Progress| {
         *shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = now;
     };
@@ -652,7 +650,7 @@ fn remove_game_files(
     // The game's patches go with it; its saves stay.
     if let Some(root) = patches_dir {
         PatchStore::new(root).remove_game(slug).map_err(|error| {
-            format!("{title} was removed, but its patches could not be: {error}")
+            tr::messages_patches_not_removed(title, error)
         })?;
     }
     Ok(())

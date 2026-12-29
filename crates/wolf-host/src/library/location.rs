@@ -6,6 +6,7 @@
 //! [`AppFolders`] is the plain rule: the games are in `Games` below one folder. The desktop uses it
 //! as it is; the Android front end adds a shared public folder that needs a permission.
 
+use wolf_text::tr;
 use std::path::PathBuf;
 
 /// The folder inside a library root that holds the games.
@@ -86,7 +87,7 @@ impl AppFolders {
     pub fn new(root: Option<PathBuf>) -> Self {
         Self {
             root,
-            label: "App folder",
+            label: tr::messages_app_folder(),
             make_folders: false,
         }
     }

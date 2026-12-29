@@ -1,11 +1,12 @@
 //! What only a computer's library has ([`SlintLauncher::set_desktop`]): the selection a click
 //! makes, the sections of the sidebar, the card size and the sorted list.
 
+use wolf_text::tr;
 use std::cmp::Ordering;
 
 use wolf_host::calendar::Civil;
 #[cfg(not(target_arch = "wasm32"))]
-use wolf_host::library::NOT_FOUND_LABEL;
+use wolf_host::library::not_found_label;
 
 use super::*;
 
@@ -68,15 +69,15 @@ pub(super) struct View {
 /// Unix epoch.
 pub(super) fn played_text(then: Option<u64>, now: u64) -> String {
     let Some(then) = then else {
-        return "Never".to_owned();
+        return tr::library_played_never().to_owned();
     };
     let ago = now.saturating_sub(then);
     match ago {
-        0..60 => "Just now".to_owned(),
-        60..3_600 => format!("{} min ago", ago / 60),
-        3_600..86_400 => format!("{} h ago", ago / 3_600),
-        86_400..172_800 => "Yesterday".to_owned(),
-        172_800..2_592_000 => format!("{} days ago", ago / 86_400),
+        0..60 => tr::library_just_now().to_owned(),
+        60..3_600 => tr::library_minutes_ago(ago / 60),
+        3_600..86_400 => tr::library_hours_ago(ago / 3_600),
+        86_400..172_800 => tr::library_yesterday().to_owned(),
+        172_800..2_592_000 => tr::library_days_ago(ago / 86_400),
         _ => Civil::from_unix(i64::try_from(then).unwrap_or_default(), 0).date(),
     }
 }
@@ -87,18 +88,15 @@ impl SlintLauncher {
         let path = &game.path;
         // A browser keeps no folders, so no game of its library can be missing.
         #[cfg(not(target_arch = "wasm32"))]
-        if game.engine == NOT_FOUND_LABEL {
-            return format!("Folder not found  \u{2022}  {path}");
+        if game.engine == not_found_label() {
+            return format!("{}  \u{2022}  {path}", tr::library_folder_not_found());
         }
         let played = if game.last_played.is_none() {
-            "Never played".to_owned()
+            tr::library_never_played().to_owned()
         } else {
-            format!("Last played {}", played.to_lowercase())
+            tr::library_last_played_at(played.to_lowercase())
         };
-        let saves = match game.saves {
-            1 => "1 save".to_owned(),
-            n => format!("{n} saves"),
-        };
+        let saves = tr::library_details_saves(game.saves as usize);
         format!("{played}  \u{2022}  {saves}  \u{2022}  {path}")
     }
 

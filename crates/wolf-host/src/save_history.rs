@@ -5,6 +5,7 @@
 //! packager ships them. Per file they are the last [`LAST_KEPT`] and the newest of each of the
 //! last [`DAYS_KEPT`] days the file was saved on.
 
+use wolf_text::tr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -40,15 +41,15 @@ pub(crate) const SAVE_FOLDER: &str = "Save";
 #[must_use]
 pub fn save_name(file: &str) -> String {
     if let Some(number) = save_number(file) {
-        return format!("Save {number}");
+        return tr::messages_save_number(number);
     }
     let shown = file
         .split_once('/')
         .filter(|(folder, _)| folder.eq_ignore_ascii_case(SAVE_FOLDER))
         .map_or(file, |(_, rest)| rest);
     match stem_of(file).as_str() {
-        "autosave" => "Autosave".to_owned(),
-        "system" => "System data".to_owned(),
+        "autosave" => tr::messages_autosave().to_owned(),
+        "system" => tr::messages_system_data().to_owned(),
         _ => shown.to_owned(),
     }
 }

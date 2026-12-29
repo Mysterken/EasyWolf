@@ -151,7 +151,7 @@ crates/
 ├── wolf-render    # Software and WGPU 2D rasterizer, typography engine, picture blitter
 ├── wolf-video     # Ogg Theora, H.264 MP4 and AVI video decoders and player
 ├── wolf-host      # Platform traits, VFS overlay, MIDI synthesis, settings, library, custom controls
-├── wolf-text      # The text of the menus, one table per language
+├── wolf-text      # The text of menus and messages, one table per language
 ├── wolf-ui        # Compiled Slint UI components (launcher, settings modal, touch editor, DevHUD)
 ├── wolf-host-ui   # Slint host bridges connecting wolf-ui to frontends
 ├── wolf-native    # What the desktop and Android players share: the sound player
@@ -169,7 +169,7 @@ crates/
 | [`wolf-render`](crates/wolf-render/) | 2D tilemap/sprite rasterizer, typography, picture transforms | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_render.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_render/) |
 | [`wolf-video`](crates/wolf-video/) | Pure-Rust video decoders (`.ogv`, `.mp4`, `.avi`) and their player | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_video/) |
 | [`wolf-host`](crates/wolf-host/) | Platform traits, VFS overlay, SoundFont synth, settings, library | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_host/) |
-| [`wolf-text`](crates/wolf-text/) | The text of the menus, one table per language | [API](https://mysterken.github.io/EasyWolf/api/wolf_text/) |
+| [`wolf-text`](crates/wolf-text/) | The text of menus and messages, one table per language | [API](https://mysterken.github.io/EasyWolf/api/wolf_text/) |
 | [`wolf-ui`](crates/wolf-ui/) | Compiled Slint UI (`LauncherWindow`, `SettingsModal`, `DeveloperHud`) | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_ui/) |
 | [`wolf-host-ui`](crates/wolf-host-ui/) | Slint host bridges for launcher, settings, editor, and DevHUD | [Internals](https://mysterken.github.io/EasyWolf/explanation/internals_host.html) · [API](https://mysterken.github.io/EasyWolf/api/wolf_host_ui/) |
 | [`wolf-native`](crates/wolf-native/) | The sound player of the desktop and Android apps | [API](https://mysterken.github.io/EasyWolf/api/wolf_native/) |

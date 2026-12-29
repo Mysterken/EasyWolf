@@ -5,6 +5,7 @@
 //! ([`crate::importer::PatchJob`]): a name for the progress dialog, a progress to draw, a cancel,
 //! and the outcome once the thread has ended.
 
+use wolf_text::tr;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -19,12 +20,11 @@ use crate::importer::{IMPORT_WORKERS, Shared};
 use crate::picker::{Picked, PickedKind, Picker};
 
 /// What the player is told for a pick that cannot be saves.
-const NOT_SAVES_PICK: &str = "Pick the folder or the .zip file that holds the saves.";
 
 /// "1 file", "3 files".
 #[must_use]
 pub fn files_text(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "file" } else { "files" })
+    tr::messages_files(count)
 }
 
 /// The name suggested for an export of game `slug` made on the day `compact_date` (`YYYYMMDD`):
@@ -47,9 +47,9 @@ pub fn saves_pick_name(picked: &Picked) -> Result<String, String> {
     match picked.kind {
         PickedKind::Folder => Ok(name),
         PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => Ok(name),
-        PickedKind::File | PickedKind::Rejected => Err(NOT_SAVES_PICK.to_owned()),
-        PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
-        PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
+        PickedKind::File | PickedKind::Rejected => Err(tr::messages_pick_saves().to_owned()),
+        PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
+        PickedKind::Cancelled => Err(tr::messages_nothing_was_picked().to_owned()),
     }
 }
 

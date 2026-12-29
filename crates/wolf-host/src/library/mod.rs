@@ -2,6 +2,7 @@
 //! `Games` folders, described without loading them ([`scan_dirs`]), and the
 //! engine started for the one the player picks ([`DiskLibrary::start`]).
 
+use wolf_text::tr;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,7 +31,7 @@ mod state;
 
 pub use identities::copy_tree;
 use identities::{Entry, Identities};
-pub use links::{LinkedGame, LinkedGames, NOT_FOUND_LABEL, describe_source};
+pub use links::{LinkedGame, LinkedGames, describe_source, not_found_label};
 #[cfg(any(test, feature = "test-support"))]
 pub use location::test_support;
 pub use location::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
@@ -243,7 +244,7 @@ pub trait GameLibrary {
         _game: &GameDescriptor,
         _prepared: PreparedStart,
     ) -> Result<(Session, Option<Arc<dyn GameFiles>>), String> {
-        Err("This game cannot be started in the background.".to_owned())
+        Err(tr::messages_this_game_cannot_be_started().to_owned())
     }
 
     /// The registry the library reads its games with, as a seed for the thread that adds one
@@ -271,7 +272,7 @@ pub trait GameLibrary {
     /// `path` is not a `.zip`, `.7z` or `.rar` file in a games folder, or cannot be deleted; the
     /// message is for the player.
     fn delete_archive_file(&mut self, _path: &Path) -> Result<(), String> {
-        Err("This archive cannot be deleted.".to_owned())
+        Err(tr::messages_this_archive_cannot_be_deleted().to_owned())
     }
 
     /// Deletes the files of `game` from the library. Its saves are kept: adding the game again
@@ -282,7 +283,7 @@ pub trait GameLibrary {
     /// The game is not one the library holds, or its files cannot be deleted; the message is for
     /// the player.
     fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
-        Err("This game cannot be removed.".to_owned())
+        Err(tr::messages_this_game_cannot_be_removed().to_owned())
     }
 
     /// Starts deleting `game` on a worker thread, with what [`GameLibrary::remove`] deletes, so
@@ -350,7 +351,7 @@ pub trait GameLibrary {
     ///
     /// The library keeps no details, or they cannot be written; the message is for the player.
     fn save_details(&mut self, _game: &GameDescriptor, _form: &DetailsForm) -> Result<(), String> {
-        Err("The details of this game cannot be changed here.".to_owned())
+        Err(tr::messages_details_fixed().to_owned())
     }
 
     /// Where the patches of the games are kept; `None` when the library takes none, and the app
@@ -765,10 +766,7 @@ fn seed_random(host: &mut EngineHost) {
 pub fn refusal_message(refusal: crate::Refusal, key_file: Option<&Path>) -> String {
     match key_file {
         Some(file) if refusal.wants_key() => {
-            format!(
-                "{refusal} Put its game passphrase in hexadecimal in {}.",
-                file.display()
-            )
+            tr::messages_passphrase_file(refusal, file.display())
         }
         _ => refusal.to_string(),
     }
@@ -822,7 +820,7 @@ impl DiskLibrary {
         let links = self
             .location
             .linked_games()
-            .ok_or_else(|| "This library takes no games from other places.".to_owned())?;
+            .ok_or_else(|| tr::messages_this_library_takes_no_games().to_owned())?;
         // A lone `Data.wolf` is the game of the folder it is in.
         let is_data_wolf = path.is_file()
             && path
@@ -839,7 +837,7 @@ impl DiskLibrary {
         );
         let names = crate::ArchiveNames::of(&self.registry);
         let game = describe_source(&path, names)
-            .ok_or_else(|| format!("{name} is not a game EasyWolf can read."))?;
+            .ok_or_else(|| tr::messages_not_a_game(name))?;
         let listed = self.scan();
         let canonical = |path: &Path| std::fs::canonicalize(path).ok();
         let same = canonical(&path);
@@ -847,7 +845,7 @@ impl DiskLibrary {
             .iter()
             .find(|there| there.source_path == path || canonical(&there.source_path) == same)
         {
-            return Err(format!("{} is in the library already.", there.title));
+            return Err(tr::messages_in_library(&there.title));
         }
         let mut taken: HashSet<String> = listed.iter().map(|game| game.slug.clone()).collect();
         if let Some(identities) = self.identities() {
@@ -1006,11 +1004,11 @@ impl GameLibrary for DiskLibrary {
     fn save_details(&mut self, game: &GameDescriptor, form: &DetailsForm) -> Result<(), String> {
         let store = self
             .metadata_store()
-            .ok_or_else(|| "The details of this game cannot be changed here.".to_owned())?;
+            .ok_or_else(|| tr::messages_details_fixed().to_owned())?;
         let edited = edited_metadata(&store.load(&game.slug), game, form);
         store
             .save(&game.slug, edited)
-            .map_err(|error| format!("The details could not be saved: {error}"))
+            .map_err(|error| tr::messages_details_not_saved(error))
     }
 
     fn import_dir(&self) -> Option<PathBuf> {
@@ -1070,7 +1068,7 @@ impl GameLibrary for DiskLibrary {
         }
         if !self.holds(game) {
             return Some(Err(
-                "Only a game added to the app can be removed.".to_owned()
+                tr::messages_only_a_game_added_to().to_owned()
             ));
         }
         let patches = self
@@ -1097,7 +1095,7 @@ impl GameLibrary for DiskLibrary {
             return Ok(());
         }
         if !self.holds(game) {
-            return Err("Only a game added to the app can be removed.".to_owned());
+            return Err(tr::messages_only_a_game_added_to().to_owned());
         }
         let shared = self.shares_identity(game);
         let removed = if game.source_path.is_dir() {
@@ -1105,15 +1103,12 @@ impl GameLibrary for DiskLibrary {
         } else {
             std::fs::remove_file(&game.source_path)
         };
-        removed.map_err(|error| format!("{} could not be removed: {error}", game.title))?;
+        removed.map_err(|error| tr::messages_not_removed(&game.title, error))?;
         self.forget_identity(game, false);
         // The game's patches go with it; its saves stay.
         if let Some(store) = self.patches.as_ref().filter(|_| !shared) {
             store.remove_game(&game.slug).map_err(|error| {
-                format!(
-                    "{} was removed, but its patches could not be: {error}",
-                    game.title
-                )
+                tr::messages_patches_not_removed(&game.title, error)
             })?;
         }
         Ok(())
@@ -1121,7 +1116,7 @@ impl GameLibrary for DiskLibrary {
 
     fn delete_archive_file(&mut self, path: &Path) -> Result<(), String> {
         if self.is_linked(path) {
-            return Err("Only an archive copied into the games folder can be deleted.".to_owned());
+            return Err(tr::messages_only_an_archive_copied_into().to_owned());
         }
         let is_archive = path.extension().is_some_and(|extension| {
             ["zip", "7z", "rar"]
@@ -1130,11 +1125,11 @@ impl GameLibrary for DiskLibrary {
         });
         if !is_archive || !path.is_file() || !self.holds_path(path) {
             return Err(
-                "Only a .zip, .7z or .rar archive in the games folder can be deleted.".to_owned(),
+                tr::messages_only_a_zip_7z_or().to_owned(),
             );
         }
         std::fs::remove_file(path)
-            .map_err(|error| format!("The archive could not be deleted: {error}"))?;
+            .map_err(|error| tr::messages_archive_not_deleted(error))?;
         log::info!("Deleted original archive after import: {}", path.display());
         Ok(())
     }
@@ -1217,7 +1212,7 @@ impl GameLibrary for DiskLibrary {
         let names = crate::ArchiveNames::of(&self.registry);
         let found = locate_game_dir_reading(&game.source_path, names).ok_or_else(|| {
             crate::sideload::disk_refusal_reading(&game.source_path, names).map_or_else(
-                || format!("{} holds no game", game.source_path.display()),
+                || tr::messages_holds_no_game(game.source_path.display()),
                 |refusal| refusal.to_string(),
             )
         })?;

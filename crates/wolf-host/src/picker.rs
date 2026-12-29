@@ -9,6 +9,7 @@
 //! [`GameSource`] for the importer, so this module and the importer run under `cargo test` with a
 //! fake.
 
+use wolf_text::tr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -345,7 +346,7 @@ pub fn source_for<'a>(
                 name: picked.name.clone(),
             })),
         },
-        _ => Err("Nothing was picked.".to_owned()),
+        _ => Err(tr::messages_nothing_was_picked().to_owned()),
     }
 }
 
@@ -358,8 +359,8 @@ fn archive_source<'a>(
 ) -> Result<Box<dyn GameSource + 'a>, String> {
     let file = documents
         .open_document(&picked.uri)
-        .map_err(|error| format!("{} could not be opened: {error}", picked.name))?;
-    let unreadable = |error: String| format!("{} could not be read: {error}", picked.name);
+        .map_err(|error| tr::messages_not_opened(&picked.name, error))?;
+    let unreadable = |error: String| tr::messages_not_read(&picked.name, error);
     Ok(match kind {
         ArchiveKind::Zip => Box::new(ZipSource::from_file(file).map_err(unreadable)?),
         #[cfg(feature = "archive-7z")]
@@ -368,17 +369,11 @@ fn archive_source<'a>(
         ArchiveKind::Rar => Box::new(RarSource::from_file(file).map_err(unreadable)?),
         #[cfg(not(feature = "archive-7z"))]
         ArchiveKind::SevenZ => {
-            return Err(format!(
-                "{} is a .7z, which this build does not read.",
-                picked.name
-            ));
+            return Err(tr::messages_no_7z(&picked.name));
         }
         #[cfg(not(feature = "archive-rar"))]
         ArchiveKind::Rar => {
-            return Err(format!(
-                "{} is a .rar, which this build does not read.",
-                picked.name
-            ));
+            return Err(tr::messages_no_rar(&picked.name));
         }
     })
 }
@@ -432,7 +427,7 @@ impl GameSource for FileSource<'_> {
         let file = self
             .documents
             .open_document(&self.uri)
-            .map_err(|error| format!("{} could not be opened: {error}", self.name))?;
+            .map_err(|error| tr::messages_not_opened(&self.name, &error))?;
         let size = file.metadata().map_or(0, |meta| meta.len());
         Ok(vec![SourceEntry {
             path: self.name.clone(),

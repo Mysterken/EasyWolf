@@ -1,5 +1,6 @@
 //! The player's settings: reading them, applying them to the host and writing them back.
 
+use wolf_text::tr;
 use super::*;
 impl MobileApp {
     /// The player's settings as the app holds them now.
@@ -159,7 +160,7 @@ impl MobileApp {
         let result = match (self.session.context(), &self.game_scope) {
             (SettingsContext::Game { .. }, Some(scope)) => edited
                 .save_override(store.settings(), &scope.file)
-                .map_err(|error| format!("The game's settings could not be saved: {error}")),
+                .map_err(|error| tr::messages_the_game_s_settings_could(&error)),
             _ => store.save_settings(edited),
         };
         if let Err(message) = result {

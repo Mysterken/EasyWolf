@@ -1,5 +1,6 @@
 //! Where the games of the shelf are and where their saves go, on this computer.
 
+use wolf_text::tr;
 use std::path::{Path, PathBuf};
 
 use wolf_host::library::{AppFolders, LibraryLocation, LinkedGames, game_folder};
@@ -22,7 +23,7 @@ impl ShelfFolders {
     pub(super) fn new(root: &Path) -> Self {
         Self {
             games: AppFolders::new(Some(root.to_path_buf()))
-                .labeled("Games folder")
+                .labeled(tr::messages_games_folder())
                 .making_folders(),
             links: root.join(LINKS_FILE),
         }

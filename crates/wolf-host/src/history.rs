@@ -1,6 +1,7 @@
 //! The message history: what the player was told since the game was opened. It is kept in
 //! memory only, outside the game's state, so going back to a moment or to the title leaves it.
 
+use wolf_text::tr;
 use std::collections::VecDeque;
 
 use wolf_core::Said;
@@ -80,9 +81,9 @@ impl HistoryEntry {
     pub fn line(&self) -> String {
         match self {
             Self::Message { text, .. } => text.clone(),
-            Self::Choice(option) => format!("You chose: {option}"),
-            Self::WentBack => "Went back to an earlier moment".to_owned(),
-            Self::Title => "Returned to the title".to_owned(),
+            Self::Choice(option) => tr::messages_you_chose_option(&option),
+            Self::WentBack => tr::messages_went_back_to_an_earlier().to_owned(),
+            Self::Title => tr::messages_returned_to_the_title().to_owned(),
         }
     }
 

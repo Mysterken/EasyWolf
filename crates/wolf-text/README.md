@@ -2,17 +2,21 @@
 
 [![API](https://img.shields.io/badge/api-rustdoc-blue.svg)](https://mysterken.github.io/EasyWolf/api/wolf_text/)
 
-> **The text of EasyWolf's menus, one table per language.**
+> **The text of EasyWolf's menus and messages, one table per language.**
 
-The menus hold no words of their own: they read them from the Slint global `Tr`, which [`wolf-ui`](../wolf-ui/)'s build script writes from [`lang/en.toml`](lang/en.toml) with this crate. The developer HUD stays English and is not in the table, and neither is text the Rust code makes. Only English exists so far.
+EasyWolf's menus and messages hold no words of their own. They come from [`lang/en.toml`](lang/en.toml): the `.slint` menus read them from the global `Tr`, which [`wolf-ui`](../wolf-ui/)'s build script writes, and the Rust code calls the functions of `wolf_text::tr`, which this crate's build script writes. Only English exists so far.
 
-## Changing the menus' text
+Log lines, crash reports, the command line's help and output, the developer HUD and the technical cause inside an error stay English and are not in the table.
 
-- A key is its section and its name: `add-game` under `[library]` is `Tr.library-add-game`.
-- A word in braces, `{count}`, makes a function that takes it: `Tr.library-games-many(root.library-count)`.
-- Names, key caps and units are written in the `.slint` file and listed in `NOT_TRANSLATED` in [`src/tests.rs`](src/tests.rs).
+## Changing the text
 
-The tests (`just t wolf-text`) fail for a menu with text of its own, a key no menu uses, and a language whose keys or placeholders differ from English.
+- A key is its section and its name: `add-game` under `[library]` is `Tr.library-add-game` in Slint and `tr::library_add_game()` in Rust.
+- A word in braces makes a function that takes it: `tr::messages_not_removed(title, error)`.
+- Two keys that differ in `-one` and `-many` are one counted text: `tr::messages_files(count)`.
+- Each entry is a whole sentence. Do not join a sentence from pieces: another language orders its words differently.
+- Names, key caps and units are written where they are shown and listed in `NOT_TRANSLATED` in [`src/tests.rs`](src/tests.rs).
+
+The tests (`just t wolf-text`) fail for a menu with text of its own, a key nothing uses, and a language whose keys or placeholders differ from English. They do not find text of its own in Rust code, so look for it in review.
 
 ## Licensing
 

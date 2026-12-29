@@ -1,6 +1,7 @@
 //! The game list: search, labels and items, the rebuilt lists, and the theme and scale
 //! the list is drawn with.
 
+use wolf_text::tr;
 use super::*;
 
 impl SlintLauncher {
@@ -48,8 +49,8 @@ impl SlintLauncher {
             .map_or(0, |since| since.as_secs());
         let played = super::desktop::played_text(game.last_played, now);
         let last_played = match game.last_played {
-            Some(_) => format!("Last played {}", played.to_lowercase()),
-            None => "Never played".to_owned(),
+            Some(_) => tr::library_last_played_at(played.to_lowercase()),
+            None => tr::library_never_played().to_owned(),
         };
         let (played, details) = if self.desktop {
             let details = Self::details_line(game, &played);

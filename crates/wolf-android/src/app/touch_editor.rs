@@ -9,6 +9,7 @@
 //! Both orientations are held in memory for the whole session: rotating the device switches the
 //! list that is edited and loses nothing, until Save or Cancel.
 
+use wolf_text::tr;
 use std::path::PathBuf;
 
 use wolf_host::custom_controls::{
@@ -602,12 +603,12 @@ impl TouchEditor {
                 .find(|c| c.kind == TouchControlKind::Dpad)
         {
             self.selected = Some(existing.id);
-            self.notice = Some("The D-pad is already on the screen".to_owned());
+            self.notice = Some(tr::messages_the_d_pad_is_already().to_owned());
             self.update_inspector_side();
             return;
         }
         if self.controls().len() >= MAX_CONTROLS_PER_LAYOUT {
-            self.notice = Some("The layout is full".to_owned());
+            self.notice = Some(tr::messages_the_layout_is_full().to_owned());
             return;
         }
         let kind = match control {
@@ -660,7 +661,7 @@ impl TouchEditor {
                 self.custom = false;
             }
         }
-        self.notice = Some(format!("Applied {}", preset.name()));
+        self.notice = Some(tr::messages_applied(preset.name()));
     }
 
     fn apply_user(&mut self, index: usize) {
@@ -681,22 +682,22 @@ impl TouchEditor {
     /// Keeps the layout as a preset with the next free name, "Custom 1", "Custom 2"...
     fn save_preset(&mut self) {
         let Some(dir) = self.preset_dir.clone() else {
-            self.notice = Some("Presets cannot be saved here".to_owned());
+            self.notice = Some(tr::messages_presets_cannot_be_saved_here().to_owned());
             return;
         };
         let name = (1..)
             .map(|n| format!("Custom {n}"))
             .find(|name| !self.presets.iter().any(|p| p.name == *name))
-            .unwrap_or_else(|| "Custom".to_owned());
+            .unwrap_or_else(|| tr::messages_custom().to_owned());
         let profile = CustomControlsProfile {
             touch: Some(self.layout.clone().sanitized()),
             ..CustomControlsProfile::new()
         };
         self.notice = Some(match save_user_preset(&dir, &name, &profile) {
-            Ok(_) => format!("Saved preset {name}"),
+            Ok(_) => tr::messages_saved_preset_name(&name),
             Err(error) => {
                 log::warn!("The preset was not kept: {error}");
-                "The preset could not be saved".to_owned()
+                tr::messages_the_preset_could_not_be().to_owned()
             }
         });
         self.presets = list_user_presets(&dir);
@@ -714,22 +715,24 @@ impl TouchEditor {
         self.selected = None;
         self.label_editing = false;
         self.custom = self.layout != self.baseline;
-        self.notice = Some("Reset to the default layout".to_owned());
+        self.notice = Some(tr::messages_reset_to_the_default_layout().to_owned());
     }
 
     // ----- what the chrome shows -----
 
     /// What the chrome shows now.
     pub(super) fn chrome(&self) -> EditorChrome {
-        let orientation = if self.is_portrait() {
-            "Portrait"
-        } else {
-            "Landscape"
-        };
         let status = self
             .notice
             .clone()
-            .unwrap_or_else(|| format!("{orientation} layout - drag to move, tap to select"));
+            .unwrap_or_else(|| {
+                if self.is_portrait() {
+                    tr::messages_portrait_layout()
+                } else {
+                    tr::messages_landscape_layout()
+                }
+                .to_owned()
+            });
         let selected = self.selected.and_then(|id| {
             let spec = self.controls().iter().find(|spec| spec.id == id)?;
             Some((spec.clone(), self.item(id)?))
@@ -747,7 +750,7 @@ impl TouchEditor {
 
     fn inspector_of(&self, spec: &TouchControlSpec) -> EditorInspector {
         let opacity = spec.opacity.map_or_else(
-            || "Auto".to_owned(),
+            || tr::messages_auto().to_owned(),
             |o| format!("{}%", (o * 100.0).round()),
         );
         let size = format!("{:.1}x", spec.scale);
@@ -783,9 +786,9 @@ impl TouchEditor {
     fn popup_view(&self) -> Option<EditorPopup> {
         let kind = self.popup?;
         let title = match kind {
-            PopupKind::Add => "Add a control",
-            PopupKind::Presets => "Presets",
-            PopupKind::Bind => "Bind to",
+            PopupKind::Add => tr::messages_add_a_control(),
+            PopupKind::Presets => tr::messages_presets(),
+            PopupKind::Bind => tr::messages_bind_to(),
         };
         let items = self
             .popup_actions()
@@ -815,7 +818,7 @@ impl TouchEditor {
                 .presets
                 .get(index)
                 .map_or_else(String::new, |preset| preset.name.clone()),
-            PopupAction::SavePreset => "Save as Preset".to_owned(),
+            PopupAction::SavePreset => tr::messages_save_as_preset().to_owned(),
         }
     }
 }

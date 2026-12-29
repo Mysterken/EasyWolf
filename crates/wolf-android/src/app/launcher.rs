@@ -1,6 +1,7 @@
 //! The library screen: its events, the pickers it opens, favorites and details, the settings and
 //! storage rows, the SoundFont choice and the update check.
 
+use wolf_text::tr;
 use super::*;
 use wolf_host::update_check::{
     APP_VERSION, Release, UpdateStatus, is_project_link, known_release, line_release,
@@ -17,7 +18,7 @@ pub(super) fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_s
     }];
     if chosen.is_some() {
         rows.push(SettingsRow {
-            label: "Use the Default Games Folder",
+            label: tr::messages_use_the_default_games_folder(),
             value: "EasyWolf/Games".to_owned(),
             choices: Vec::new(),
             tap: Some(LauncherEvent::UseDefaultGamesFolder),
@@ -25,11 +26,6 @@ pub(super) fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_s
     }
     rows
 }
-
-/// What the launcher says where there is no system picker to add games with.
-const ADD_GAMES: &str = "Adding games is not possible here.";
-/// What the launcher says where there is no system picker to add patches with.
-const ADD_PATCHES: &str = "Adding patches is not possible here.";
 
 impl MobileApp {
     /// The app that opens on the games of `library`; picking one starts it,
@@ -221,9 +217,9 @@ impl MobileApp {
             .as_ref()
             .is_some_and(|picker| picker.share_text(crate::diagnostics::SHARE_SUBJECT, &text));
         self.session.set_export_status(if shared {
-            "Choose where to send easywolf.log"
+            tr::messages_choose_where_to_send_easywolf()
         } else {
-            "Sharing is not possible here"
+            tr::messages_sharing_is_not_possible_here()
         });
         self.overlay_dirty = true;
     }
@@ -248,7 +244,7 @@ impl MobileApp {
                     picker.pick_folder();
                     self.awaiting_pick = Some(PickPurpose::GamesFolder);
                 } else {
-                    self.say("Choosing a folder is not possible here.");
+                    self.say(tr::messages_choosing_a_folder_is_not());
                 }
             }
             Some(wolf_host_ui::StorageRequest::UseDefault) => self.use_games_dir(None),
@@ -302,10 +298,10 @@ impl MobileApp {
             LauncherEvent::Launch(index) => self.start_game(index),
             LauncherEvent::OpenDetails(index) => self.show_controls_for(index),
             LauncherEvent::PickFolder => {
-                self.pick(PickPurpose::Game, |picker| picker.pick_folder(), ADD_GAMES)
+                self.pick(PickPurpose::Game, |picker| picker.pick_folder(), tr::messages_adding_games_is_not_possible())
             }
             LauncherEvent::PickFile => {
-                self.pick(PickPurpose::Game, |picker| picker.pick_file(), ADD_GAMES)
+                self.pick(PickPurpose::Game, |picker| picker.pick_file(), tr::messages_adding_games_is_not_possible())
             }
             LauncherEvent::CancelImport => self.cancel_jobs(),
             LauncherEvent::Remove(index) => self.remove_game(index),
@@ -326,7 +322,7 @@ impl MobileApp {
             LauncherEvent::ChooseSoundFont => self.pick(
                 PickPurpose::SoundFont,
                 |picker| picker.pick_soundfont(),
-                "Choosing a SoundFont is not possible here.",
+                tr::messages_choosing_a_soundfont_is_not(),
             ),
             LauncherEvent::UseBuiltinSoundFont => self.use_builtin_soundfont(),
             LauncherEvent::OpenPatches(index) => self.open_patches(index),
@@ -334,11 +330,11 @@ impl MobileApp {
                 self.pick(
                     PickPurpose::Patch,
                     |picker| picker.pick_folder(),
-                    ADD_PATCHES,
+                    tr::messages_adding_patches_is_not_possible(),
                 );
             }
             LauncherEvent::AddPatchFile => {
-                self.pick(PickPurpose::Patch, |picker| picker.pick_file(), ADD_PATCHES);
+                self.pick(PickPurpose::Patch, |picker| picker.pick_file(), tr::messages_adding_patches_is_not_possible());
             }
             LauncherEvent::TogglePatch(at) => self.change_patch(at, PatchChange::Toggle),
             LauncherEvent::MovePatchUp(at) => self.change_patch(at, PatchChange::Move(true)),
@@ -367,13 +363,13 @@ impl MobileApp {
             LauncherEvent::ChangeIcon => self.pick(
                 PickPurpose::Icon,
                 |picker| picker.pick_image(),
-                "Choosing an image is not possible here.",
+                tr::messages_choosing_an_image_is_not(),
             ),
             LauncherEvent::SaveDetails(at) => self.save_details(at),
             LauncherEvent::ChangeSharedFolder => self.pick(
                 PickPurpose::GamesFolder,
                 |picker| picker.pick_folder(),
-                "Choosing a folder is not possible here.",
+                tr::messages_choosing_a_folder_is_not(),
             ),
             LauncherEvent::UseDefaultGamesFolder => self.use_games_dir(None),
         }
@@ -440,17 +436,17 @@ impl MobileApp {
     pub(super) fn take_games_folder(&mut self, picker: &dyn Picker, picked: &Picked) {
         match picked.kind {
             PickedKind::Cancelled => {}
-            PickedKind::Error => self.say("The folder picker could not be opened."),
+            PickedKind::Error => self.say(tr::messages_the_folder_picker_could_not()),
             PickedKind::Folder => {
                 let external = picker.external_storage_path().unwrap_or_default();
                 match crate::location::tree_uri_to_path(&picked.uri, &external) {
                     Some(dir) => self.use_games_dir(Some(dir)),
                     None => self.say(
-                        "That folder cannot be used. Pick a folder in the phone's storage or on an SD card, not the storage itself.",
+                        tr::messages_that_folder_cannot_be_used(),
                     ),
                 }
             }
-            _ => self.say("Pick a folder."),
+            _ => self.say(tr::messages_pick_a_folder()),
         }
     }
 
@@ -462,26 +458,26 @@ impl MobileApp {
         };
         if dir.is_some() && !library.can_choose_games_dir() {
             self.say(
-                "Allow All files access first: the games folder is chosen in the shared folder.",
+                tr::messages_allow_all_files_access_first(),
             );
             return;
         }
         if !library.set_custom_games_dir(dir.clone()) {
-            self.say("The games folder cannot be changed here.");
+            self.say(tr::messages_the_games_folder_cannot_be());
             return;
         }
         library.prepare();
         let text = dir.as_ref().map(|dir| dir.to_string_lossy().into_owned());
         let saved = match &mut self.settings {
             Some(store) => store.set_shared_games_dir(text.clone()),
-            None => Err("Settings cannot be kept on this device.".to_owned()),
+            None => Err(tr::messages_settings_cannot_be_kept_on().to_owned()),
         };
         self.setup_storage();
         self.refresh_games();
         match (saved, text) {
             (Err(message), _) => self.say(message),
-            (Ok(()), Some(text)) => self.tell(format!("The games are kept in {text} now.")),
-            (Ok(()), None) => self.tell("The games are kept in the default folder again."),
+            (Ok(()), Some(text)) => self.tell(tr::messages_the_games_are_kept_in_2(&text)),
+            (Ok(()), None) => self.tell(tr::messages_the_games_are_kept_in()),
         }
     }
 
@@ -496,11 +492,11 @@ impl MobileApp {
                 if scene.set_details_icon(bytes) {
                     Ok(())
                 } else {
-                    Err("That file is not an image the library can show.".to_owned())
+                    Err(tr::messages_that_file_is_not_an().to_owned())
                 }
             }),
-            PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
-            _ => Err("Pick a .png, .jpg or .ico image.".to_owned()),
+            PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
+            _ => Err(tr::messages_pick_a_png_jpg_or().to_owned()),
         };
         if let Err(message) = outcome {
             scene.set_message(Some(message));
@@ -517,7 +513,7 @@ impl MobileApp {
             return;
         };
         let Some(store) = &mut self.settings else {
-            self.say("Favorites cannot be kept on this device.");
+            self.say(tr::messages_favorites_cannot_be_kept_on());
             return;
         };
         let result = store.toggle_favorite(&slug);
@@ -647,7 +643,7 @@ impl MobileApp {
     pub(super) fn allow_shared_folder(&mut self) {
         match &self.picker {
             Some(picker) => picker.open_all_files_settings(),
-            None => self.say("The system's settings cannot be opened from here."),
+            None => self.say(tr::messages_the_system_s_settings_cannot()),
         }
         // Whatever the player does there, the question was answered.
         self.remember_shared_folder_asked();
@@ -686,7 +682,7 @@ impl MobileApp {
     pub(super) fn open_settings(&mut self) {
         if self.settings.is_none() {
             if let Mode::Launcher(scene) = &mut self.mode {
-                scene.set_message(Some("Settings cannot be kept on this device.".to_owned()));
+                scene.set_message(Some(tr::messages_settings_cannot_be_kept_on().to_owned()));
             }
             return;
         }
@@ -717,7 +713,7 @@ impl MobileApp {
             .and_then(|library| library.settings_file(&game));
         let (Some(file), Some(_)) = (file, &self.settings) else {
             scene.set_message(Some(
-                "Settings cannot be kept for a game on this device.".to_owned(),
+                tr::messages_settings_cannot_be_kept_for_2().to_owned(),
             ));
             return;
         };
@@ -763,17 +759,17 @@ impl MobileApp {
         match picked.kind {
             PickedKind::Cancelled => return,
             PickedKind::Error => {
-                scene.set_message(Some("The file picker could not be opened.".to_owned()));
+                scene.set_message(Some(tr::messages_the_file_picker_could_not().to_owned()));
                 return;
             }
             PickedKind::File if is_soundfont_name(&picked.name) => {}
             _ => {
-                scene.set_message(Some("Pick a .sf2 SoundFont file.".to_owned()));
+                scene.set_message(Some(tr::messages_pick_a_sf2_soundfont_file().to_owned()));
                 return;
             }
         }
         let Some(store) = &self.settings else {
-            scene.set_message(Some("Settings cannot be kept on this device.".to_owned()));
+            scene.set_message(Some(tr::messages_settings_cannot_be_kept_on().to_owned()));
             return;
         };
         let job = SoundFontJob::start(
@@ -820,10 +816,10 @@ impl MobileApp {
         scene.end_import();
         match outcome {
             Ok(_) => {
-                scene.set_notice(format!("Soundfont set to {}", chosen.unwrap_or_default()));
+                scene.set_notice(tr::messages_soundfont_set_to(&chosen.unwrap_or_default()));
             }
             Err(SoundFontError::Cancelled) => {
-                scene.set_notice("Adding the SoundFont was cancelled.".to_owned());
+                scene.set_notice(tr::messages_adding_the_soundfont_was_cancelled().to_owned());
             }
             Err(error) => scene.set_message(Some(error.to_string())),
         }
@@ -833,14 +829,14 @@ impl MobileApp {
     pub(super) fn use_builtin_soundfont(&mut self) {
         let result = match &mut self.settings {
             Some(store) => store.use_builtin(),
-            None => Err("Settings cannot be kept on this device.".to_owned()),
+            None => Err(tr::messages_settings_cannot_be_kept_on().to_owned()),
         };
         self.refresh_settings();
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
         match result {
-            Ok(()) => scene.set_notice("Using the built-in SoundFont.".to_owned()),
+            Ok(()) => scene.set_notice(tr::messages_using_the_built_in_soundfont().to_owned()),
             Err(why) => scene.set_message(Some(why)),
         }
     }

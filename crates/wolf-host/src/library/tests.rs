@@ -539,7 +539,7 @@ fn a_moved_game_stays_listed_as_not_found_and_can_be_forgotten() {
         .into_iter()
         .find(|game| game.slug == "my-game")
         .unwrap();
-    assert_eq!(gone.engine_version, NOT_FOUND_LABEL);
+    assert_eq!(gone.engine_version, not_found_label());
     assert_eq!(gone.title, title);
     library.remove(&gone).unwrap();
     assert!(mine.join("Renamed/Save/SaveData01.sav").is_file());

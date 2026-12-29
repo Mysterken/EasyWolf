@@ -14,6 +14,7 @@ wolf-plugin = { path = "../wolf-plugin" }
 wolf-core = { path = "../wolf-core" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
+wolf-text = { path = "../wolf-text" }
 wolf-host = { path = "../wolf-host" }
 wolf-host-ui = { path = "../wolf-host-ui" }
 # Ogg Vorbis, MP3 and WAVE decoding through one pure-Rust pipeline, so it builds for wasm32 with no

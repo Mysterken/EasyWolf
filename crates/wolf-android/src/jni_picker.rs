@@ -8,6 +8,7 @@
 //! way (`openOutputDocument`). The same object tells the external storage folder
 //! (`externalStoragePath`) and opens the system's All files access page (`openAllFilesSettings`).
 
+use wolf_text::tr;
 use std::fs::File;
 use std::io;
 use std::os::fd::FromRawFd;
@@ -559,7 +560,7 @@ impl Documents for JniPicker {
                 .l()?;
             Self::string_result(env, listing)
         })?
-        .ok_or_else(|| "The folder could not be read.".to_owned())
+        .ok_or_else(|| tr::messages_the_folder_could_not_be().to_owned())
     }
 
     fn open_tree_document(&self, tree_uri: &str, id: &str) -> io::Result<File> {

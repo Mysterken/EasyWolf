@@ -22,6 +22,7 @@
 //! check): nothing leaves the save folder.
 
 #[cfg(not(target_arch = "wasm32"))]
+use wolf_text::tr;
 use crate::save_history::{CurrentSave, SaveHistory};
 use std::fmt;
 use std::fs;
@@ -74,10 +75,6 @@ fn mebibytes(bytes: u64) -> String {
     format!("{} MiB", bytes / (1024 * 1024))
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
 // ----- errors -----
 
 /// Why saves were not exported, imported or brought back. `Display` is for the player.
@@ -122,42 +119,24 @@ pub enum SaveError {
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoSaves => f.write_str("There are no saves in it."),
-            Self::UnsafeName(name) => write!(
-                f,
-                "The saves were refused: \"{name}\" points outside the save folder. Nothing was changed."
-            ),
-            Self::TooManyFiles { found, .. } if *found > MAX_ENTRIES => write!(
-                f,
-                "That holds more than {MAX_ENTRIES} files. Pick the saves' own folder or .zip."
-            ),
-            Self::TooManyFiles { limit, .. } => write!(
-                f,
-                "That holds more than {limit} files of saves. It does not look like a set of saves."
-            ),
-            Self::TooLarge => write!(
-                f,
-                "Those saves are larger than {}. It does not look like a set of saves.",
-                mebibytes(MAX_RESTORE_BYTES)
-            ),
+            Self::NoSaves => f.write_str(tr::messages_there_are_no_saves_in()),
+            Self::UnsafeName(name) => f.write_str(&tr::messages_saves_outside(name)),
+            Self::TooManyFiles { found, .. } if *found > MAX_ENTRIES => f.write_str(&tr::messages_saves_pick_own_folder(MAX_ENTRIES)),
+            Self::TooManyFiles { limit, .. } => f.write_str(&tr::messages_saves_too_many(limit)),
+            Self::TooLarge => f.write_str(&tr::messages_saves_too_large(mebibytes(MAX_RESTORE_BYTES))),
             Self::ManySaveFolders => f.write_str(
-                "There is more than one Save folder in it. Pick the game's own folder or .zip.",
+                tr::messages_there_is_more_than_one(),
             ),
-            Self::NewerFormat(format) => write!(
-                f,
-                "These saves were exported by a newer version of the app (format {format}). Update the app to bring them in."
-            ),
-            Self::NoSpace { needed, free } => write!(
-                f,
-                "Not enough free space: the saves need {} and {} is free.",
+            Self::NewerFormat(format) => f.write_str(&tr::messages_saves_newer_format(format)),
+            Self::NoSpace { needed, free } => f.write_str(&tr::messages_saves_no_space(
                 size_text(*needed),
-                size_text(*free)
-            ),
-            Self::NoBackup => f.write_str("There is no import to undo."),
-            Self::NothingToExport => f.write_str("There are no saves to export yet."),
-            Self::Cancelled => f.write_str("Cancelled."),
-            Self::ExportFailed(why) => write!(f, "The saves could not be exported: {why}"),
-            Self::Failed(why) => write!(f, "The saves could not be restored: {why}"),
+                size_text(*free),
+            )),
+            Self::NoBackup => f.write_str(tr::messages_there_is_no_import_to()),
+            Self::NothingToExport => f.write_str(tr::messages_there_are_no_saves_to()),
+            Self::Cancelled => f.write_str(tr::messages_cancelled()),
+            Self::ExportFailed(why) => f.write_str(&tr::messages_saves_not_exported(why)),
+            Self::Failed(why) => f.write_str(&tr::messages_saves_not_restored(why)),
         }
     }
 }
@@ -262,15 +241,18 @@ impl SaveSummary {
     /// the device's local time zone, in seconds east of UTC.
     pub fn text(&self, utc_offset: i32) -> String {
         if self.files == 0 {
-            return "No saves yet".to_owned();
+            return tr::messages_no_saves_yet().to_owned();
         }
-        let count = plural(self.files, "save", "saves");
         match self.newest {
-            Some(unix) => format!(
-                "{count}, newest {}",
-                Civil::from_unix(unix, utc_offset).date_and_minute()
-            ),
-            None => count,
+            Some(unix) => {
+                let date = Civil::from_unix(unix, utc_offset).date_and_minute();
+                if self.files == 1 {
+                    tr::messages_save_newest(date)
+                } else {
+                    tr::messages_saves_newest(self.files, date)
+                }
+            }
+            None => tr::messages_saves(self.files),
         }
     }
 }
@@ -798,10 +780,7 @@ pub struct ImportedSaves {
 impl ImportedSaves {
     /// What the player is told.
     pub fn summary(&self) -> String {
-        format!(
-            "{} restored, your previous saves are kept (Undo last import).",
-            plural(self.files, "file", "files")
-        )
+        tr::messages_saves_restored(self.files)
     }
 }
 

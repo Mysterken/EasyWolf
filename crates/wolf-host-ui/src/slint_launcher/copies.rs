@@ -1,6 +1,7 @@
 //! What the game sheet lists of a game's saves and their earlier copies, and what it says when a
 //! copy was put back. The same words on every front end.
 
+use wolf_text::tr;
 use std::io;
 
 use wolf_host::calendar::Civil;
@@ -34,8 +35,8 @@ pub fn saves_shown(
         let name = save_name(file);
         let group = match (save_number(file), name.as_str()) {
             (Some(_), _) => 0,
-            (None, "Autosave") => 1,
-            (None, "System data") => 3,
+            (None, name) if name == tr::messages_autosave() => 1,
+            (None, name) if name == tr::messages_system_data() => 3,
             (None, _) => 2,
         };
         (group, save_number(file).unwrap_or_default(), name)
@@ -48,7 +49,7 @@ pub fn saves_shown(
             .map(|save| save.saved_millis)
     };
     // The system data is written without the player saving: it is no save of theirs.
-    let is_system = |file: &str| save_name(file) == "System data";
+    let is_system = |file: &str| save_name(file) == tr::messages_system_data();
     let newest = current
         .iter()
         .filter(|save| !is_system(&save.file))
@@ -69,7 +70,7 @@ pub fn saves_shown(
             SaveRowData {
                 name: save_name(file),
                 when: now_of(file).map_or_else(
-                    || "Not there now".to_owned(),
+                    || tr::game_not_there_now().to_owned(),
                     |millis| when_text(millis, utc_offset, now),
                 ),
                 newest: newest.is_some_and(|newest| newest.eq_ignore_ascii_case(file)),
@@ -77,7 +78,7 @@ pub fn saves_shown(
             }
         })
         // The system data shows only to put a copy of it back.
-        .filter(|row| row.name != "System data" || !row.copies.is_empty())
+        .filter(|row| row.name != tr::messages_system_data() || !row.copies.is_empty())
         .collect();
     SavesShown {
         rows,
@@ -88,8 +89,19 @@ pub fn saves_shown(
 /// "Today 02:51", "Yesterday 22:40", "26 Dec", or "26 Dec 2025" for another year.
 #[must_use]
 pub fn when_text(millis: u64, utc_offset: i32, now: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    let months: [fn() -> &'static str; 12] = [
+        tr::game_month_1,
+        tr::game_month_2,
+        tr::game_month_3,
+        tr::game_month_4,
+        tr::game_month_5,
+        tr::game_month_6,
+        tr::game_month_7,
+        tr::game_month_8,
+        tr::game_month_9,
+        tr::game_month_10,
+        tr::game_month_11,
+        tr::game_month_12,
     ];
     let unix = i64::try_from(millis / 1000).unwrap_or(i64::MAX);
     let (then, today) = (
@@ -104,14 +116,13 @@ pub fn when_text(millis: u64, utc_offset: i32, now: i64) -> String {
     let time = format!("{:02}:{:02}", then.hour, then.minute);
     let month = usize::try_from(then.month.saturating_sub(1))
         .ok()
-        .and_then(|at| MONTHS.get(at))
-        .copied()
-        .unwrap_or_default();
+        .and_then(|at| months.get(at))
+        .map_or("", |month| month());
     match day(now) - day(unix) {
-        0 => format!("Today {time}"),
-        1 => format!("Yesterday {time}"),
-        _ if then.year == today.year => format!("{} {month}", then.day),
-        _ => format!("{} {month} {}", then.day, then.year),
+        0 => tr::game_today_at(time),
+        1 => tr::game_yesterday_at(time),
+        _ if then.year == today.year => tr::game_day_month(then.day, month),
+        _ => tr::game_day_month_year(then.day, month, then.year),
     }
 }
 
@@ -127,11 +138,8 @@ pub fn restore_text(
 ) -> Result<String, String> {
     let name = copy.name();
     match restored {
-        Ok(()) => Ok(format!(
-            "{name} is back as saved {}. The save it replaced is kept as a copy.",
-            copy.date_text(utc_offset)
-        )),
-        Err(error) => Err(format!("{name} could not be restored: {error}")),
+        Ok(()) => Ok(tr::game_save_restored(name, copy.date_text(utc_offset))),
+        Err(error) => Err(tr::game_restore_failed(name, error)),
     }
 }
 

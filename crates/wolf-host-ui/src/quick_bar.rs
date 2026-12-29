@@ -12,6 +12,7 @@
 //! it shows changes ([`QuickBarStamp`]). The [`crate::settings_session::SettingsSession`] owns
 //! one and routes the touches and the drawing.
 
+use wolf_text::tr;
 use std::borrow::Cow;
 
 use wolf_core::{InputSnapshot, QuickKey};
@@ -96,12 +97,12 @@ impl QuickButton {
     /// The action's name; a key without an icon is written with its letters.
     pub fn label(self) -> Cow<'static, str> {
         match self {
-            Self::Settings => "Settings".into(),
-            Self::Save => "Save".into(),
-            Self::Messages => "Messages".into(),
-            Self::FastForward => "Fast".into(),
+            Self::Settings => tr::common_settings().into(),
+            Self::Save => tr::common_save().into(),
+            Self::Messages => tr::common_messages().into(),
+            Self::FastForward => tr::common_fast().into(),
             // Holding Ctrl runs through messages.
-            Self::Key(QuickKey::Ctrl) => "Skip".into(),
+            Self::Key(QuickKey::Ctrl) => tr::common_skip().into(),
             Self::Key(key) => key.label().to_uppercase().into(),
         }
     }

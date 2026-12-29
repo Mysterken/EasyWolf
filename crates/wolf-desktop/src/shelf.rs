@@ -15,6 +15,7 @@
 //! when the sheet opens, saved back into the game's folder on "Save easywolf.toml", and handed to
 //! the builds as it stands when "Package" is pressed.
 
+use wolf_text::tr;
 use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -269,7 +270,7 @@ impl Shelf {
                 self.show_package(0, &info);
             }
             Err(error) => {
-                let message = format!("Cannot package {}: {error}", path.display());
+                let message = tr::messages_cannot_package_display_error(&path.display(), &error);
                 self.screen.set_message(Some(&message), false);
             }
         }
@@ -287,7 +288,7 @@ impl Shelf {
                 self.show_package(at, &info);
             }
             Err(error) => {
-                let message = format!("Cannot package {}: {error}", game.title);
+                let message = tr::messages_cannot_package_title_error(&game.title, &error);
                 self.screen.set_message(Some(&message), false);
             }
         }
@@ -366,20 +367,20 @@ impl Shelf {
             })
             .collect();
         if targets.is_empty() {
-            return Err("Choose at least one platform.".to_owned());
+            return Err(tr::messages_choose_at_least_one_platform().to_owned());
         }
         let game = match &self.pack_path {
             Some(path) => path.clone(),
             None => self
                 .games
                 .get(form.game)
-                .ok_or("That game is not on the shelf any more.")?
+                .ok_or(tr::messages_that_game_is_not_on())?
                 .source_path
                 .clone(),
         };
         let out = form.out_dir.trim();
         if out.is_empty() {
-            return Err("Name a folder for the builds.".to_owned());
+            return Err(tr::messages_name_a_folder_for_the().to_owned());
         }
         let profile = self.screen.export_profile();
         check_profile(&profile)?;
@@ -472,14 +473,11 @@ impl Shelf {
             .iter()
             .map(|game| {
                 if self.library.is_linked(&game.source_path) {
-                    "Only takes it off the list. Its folder, saves and their earlier copies are \
-                     not touched."
+                    tr::messages_only_takes_it_off_the()
                 } else if game.is_archive {
-                    "Deletes the archive from the Games folder. Saves and their earlier copies \
-                     kept beside it stay."
+                    tr::messages_deletes_the_archive_from_the()
                 } else {
-                    "Deletes its copy in the Games folder, with any saves inside it and their \
-                     earlier copies."
+                    tr::messages_deletes_its_copy_in_the()
                 }
                 .to_owned()
             })
@@ -569,7 +567,7 @@ impl Shelf {
             | LauncherUiEvent::Option(_) => {
                 log::warn!("the shelf has no action for {event:?}");
                 self.screen
-                    .set_message(Some("That is not available on this computer."), false);
+                    .set_message(Some(tr::messages_that_is_not_available_on()), false);
             }
         }
         None
@@ -583,19 +581,13 @@ impl Shelf {
             return None;
         }
         if game.is_installable {
-            let message = format!(
-                "{} is an archive: unpack it into the Games folder to play it.",
-                game.title
-            );
+            let message = tr::messages_title_is_an_archive_unpack(&game.title);
             self.screen.set_message(Some(&message), false);
             return None;
         }
         if !self.can_save(&game) && self.warned.as_deref() != Some(&*game.source_path) {
             self.warned = Some(game.source_path.clone());
-            let message = format!(
-                "{} is in a folder that cannot be written to, so it cannot keep a save. Press Play again to play without saving.",
-                game.title
-            );
+            let message = tr::messages_title_is_in_a_folder(&game.title);
             self.screen.set_message(Some(&message), false);
             return None;
         }
@@ -629,10 +621,7 @@ impl Shelf {
     }
 
     fn say_not_found(&mut self, game: &GameDescriptor) {
-        let message = format!(
-            "Cannot find {}. It may have been moved or renamed, or its drive is not plugged in. Nothing was deleted: add it again from its new place.",
-            game.source_path.display()
-        );
+        let message = tr::messages_cannot_find_display_it_may(&game.source_path.display());
         self.screen.set_message(Some(&message), false);
     }
 
@@ -654,7 +643,7 @@ impl Shelf {
         self.refresh();
         if !ran_well {
             self.screen
-                .set_message(Some("The game closed with an error."), false);
+                .set_message(Some(tr::messages_the_game_closed_with_an()), false);
         }
     }
 
@@ -684,7 +673,7 @@ impl Shelf {
         {
             Some(folder) => self.open_folder(&folder),
             None => {
-                let message = format!("{} has no saves yet.", game.title);
+                let message = tr::messages_title_has_no_saves_yet(&game.title);
                 self.screen.set_message(Some(&message), true);
             }
         }
@@ -705,10 +694,7 @@ impl Shelf {
             Ok(()) => {
                 self.refresh();
                 let message = if linked {
-                    format!(
-                        "Removed {} from the library. Its files were not touched.",
-                        game.title
-                    )
+                    tr::messages_removed_title_from_the_library(&game.title)
                 } else {
                     format!("Removed {}.", game.title)
                 };

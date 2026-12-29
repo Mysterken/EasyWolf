@@ -36,6 +36,7 @@ winit = { version = "0.30.13", default-features = false, optional = true }
 rodio = { version = "0.23", default-features = false, features = ["playback", "lewton", "hound", "symphonia-mp3"], optional = true }
 rustysynth = { version = "1.3.8", optional = true }
 wolf-core = { path = "../wolf-core" }
+wolf-text = { path = "../wolf-text" }
 wolf-parsers = { path = "../wolf-parsers" }
 wolf-render = { path = "../wolf-render" }
 # The video decoders and player behind video pictures.

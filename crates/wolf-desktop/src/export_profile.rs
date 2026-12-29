@@ -9,6 +9,7 @@
 //! switch left as the preset has it writes nothing, so an untouched profile of a preset is the
 //! manifest `--pack --preset <name>` makes.
 
+use wolf_text::tr;
 use std::path::{Path, PathBuf};
 
 use wolf_host::pack_config::{
@@ -325,17 +326,17 @@ impl ProfileSheet {
             None => match game_manifest {
                 Some(text) => (
                     Some(text.to_owned()),
-                    format!("From the game's {PACK_CONFIG_FILE}."),
+                    tr::messages_from_pack_config(PACK_CONFIG_FILE),
                     false,
                 ),
-                None => (None, format!("No {PACK_CONFIG_FILE} yet."), false),
+                None => (None, tr::messages_no_pack_config(PACK_CONFIG_FILE), false),
             },
         };
         let mut base = text.map(|text| PackConfig::parse(&text));
         if let Some(preset) = command.preset {
             base.get_or_insert_default().preset = preset;
             if !failed {
-                status = format!("{status} Preset {}.", preset.name());
+                status = format!("{status} {}", tr::messages_preset_named(preset.name()));
             }
         }
         let embed_config = command.embed_config;
@@ -377,8 +378,8 @@ impl ProfileSheet {
     pub fn save(&mut self, profile: &ExportProfile) -> Result<PathBuf, String> {
         check_profile(profile)?;
         let Some(dir) = &self.dir else {
-            return Err(format!(
-                "An archive keeps no {PACK_CONFIG_FILE}: unpack the game into a folder first."
+            return Err(tr::messages_archive_no_pack_config(
+                PACK_CONFIG_FILE,
             ));
         };
         let config = config_of(&self.base(), profile);
@@ -390,7 +391,7 @@ impl ProfileSheet {
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(path, text).map_err(|error| format!("Cannot save {}: {error}", path.display()))
+    std::fs::write(path, text).map_err(|error| tr::messages_not_written(path.display(), error))
 }
 
 #[cfg(test)]

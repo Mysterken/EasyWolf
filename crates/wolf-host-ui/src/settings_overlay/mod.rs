@@ -6,6 +6,7 @@
 //! hit-tested against the same `Layout` the drawing uses, so what is drawn is what is clickable.
 //! A closed overlay draws and allocates nothing.
 
+use wolf_text::tr;
 use wolf_host::pack_config::{PackPreset, SettingsPolicy, TargetPlatform};
 use wolf_render::Color;
 use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon, text_width, ui_scale};
@@ -66,13 +67,6 @@ const GEAR_BACKGROUND_BOTTOM: Color = Color::rgba(15, 23, 42, 215);
 /// How many tabs the modal has.
 const TAB_COUNT: usize = SettingsTab::ORDER.len();
 
-const RESET_LABEL: &str = "Reset Tab";
-/// The reset button of a flat page, which has no tab to name.
-const FLAT_RESET_LABEL: &str = "Reset";
-const RETURN_TO_LAUNCHER_LABEL: &str = "Return to Launcher";
-const CLOSE_LABEL: &str = "Close";
-const DIAGNOSTIC_PANEL_LABEL: &str = "Diagnostic Panel";
-const OPEN_LABEL: &str = "Open";
 
 /// Rows every tab reserves room for, so the card keeps its size from tab to tab.
 const MAX_ROWS: u32 = 6;
@@ -200,11 +194,11 @@ impl SettingsTab {
     /// The tab's header text.
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Controls => "Controls",
-            Self::Touch => "Touch",
-            Self::Display => "Display",
-            Self::Audio => "Audio",
-            Self::System => "System",
+            Self::Controls => tr::settings_controls(),
+            Self::Touch => tr::settings_touch(),
+            Self::Display => tr::settings_display(),
+            Self::Audio => tr::settings_audio(),
+            Self::System => tr::settings_system(),
         }
     }
 
@@ -402,9 +396,9 @@ impl SettingsOverlay {
     /// The label of the reset button.
     fn reset_label(&self) -> &'static str {
         if self.pages.is_flat() {
-            FLAT_RESET_LABEL
+            tr::settings_reset()
         } else {
-            RESET_LABEL
+            tr::settings_reset_tab()
         }
     }
 

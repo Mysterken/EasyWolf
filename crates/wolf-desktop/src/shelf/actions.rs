@@ -1,6 +1,7 @@
 //! What the shelf does with a game of its library: its details and icon, its star, its own
 //! settings, and adding games through a file dialog or a drop.
 
+use wolf_text::tr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -60,41 +61,41 @@ pub(super) fn system_picker(window: std::sync::Arc<winit::window::Window>) -> Fi
             Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>,
         > = match kind {
             PickKind::GameFolder => {
-                Box::pin(dialog.set_title("Choose a game folder").pick_folder())
+                Box::pin(dialog.set_title(tr::messages_choose_a_game_folder()).pick_folder())
             }
             PickKind::GameFile => Box::pin(
                 dialog
-                    .set_title("Choose a game archive or Data.wolf")
-                    .add_filter("Games", &["zip", "7z", "rar", "wolf"])
-                    .add_filter("All files", &["*"])
+                    .set_title(tr::messages_choose_a_game_archive_or())
+                    .add_filter(tr::messages_games(), &[tr::messages_zip(), "7z", tr::messages_rar(), tr::messages_wolf()])
+                    .add_filter(tr::messages_all_files(), &["*"])
                     .pick_file(),
             ),
             PickKind::Image => Box::pin(
                 dialog
-                    .set_title("Choose an icon")
-                    .add_filter("Images", &["png", "jpg", "jpeg", "ico", "bmp"])
+                    .set_title(tr::messages_choose_an_icon())
+                    .add_filter(tr::messages_images(), &[tr::messages_png(), tr::messages_jpg(), tr::messages_jpeg(), tr::messages_ico(), tr::messages_bmp()])
                     .pick_file(),
             ),
             PickKind::SavesFolder => {
-                Box::pin(dialog.set_title("Choose a folder of saves").pick_folder())
+                Box::pin(dialog.set_title(tr::messages_choose_a_folder_of_saves()).pick_folder())
             }
             PickKind::SavesFile => Box::pin(
                 dialog
-                    .set_title("Choose a .zip of saves")
-                    .add_filter("Zip archives", &["zip"])
+                    .set_title(tr::messages_choose_a_zip_of_saves())
+                    .add_filter(tr::messages_zip_archives(), &[tr::messages_zip()])
                     .pick_file(),
             ),
             PickKind::SavesExport(name) => Box::pin(
                 dialog
-                    .set_title("Export saves")
+                    .set_title(tr::messages_export_saves())
                     .set_file_name(name)
-                    .add_filter("Zip archives", &["zip"])
+                    .add_filter(tr::messages_zip_archives(), &[tr::messages_zip()])
                     .save_file(),
             ),
             PickKind::PatchFolder => {
-                Box::pin(dialog.set_title("Choose a patch folder").pick_folder())
+                Box::pin(dialog.set_title(tr::messages_choose_a_patch_folder()).pick_folder())
             }
-            PickKind::PatchFile => Box::pin(dialog.set_title("Choose a patch file").pick_file()),
+            PickKind::PatchFile => Box::pin(dialog.set_title(tr::messages_choose_a_patch_file()).pick_file()),
         };
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
@@ -176,7 +177,7 @@ impl Shelf {
             .and_then(|_| std::fs::read(path).ok());
         if !bytes.is_some_and(|bytes| self.screen.set_details_icon(bytes)) {
             self.screen.set_message(
-                Some("That file is not an image the library can show."),
+                Some(tr::messages_that_file_is_not_an()),
                 false,
             );
         }
@@ -213,10 +214,7 @@ impl Shelf {
         }) else {
             return;
         };
-        let text = format!(
-            "{} is on the shelf. Play it now, or build Windows, Linux, macOS, Android and Web versions of it.",
-            self.games[at].title
-        );
+        let text = tr::messages_title_is_on_the_shelf(&self.games[at].title);
         self.screen.show_drop_offer(at, &text);
     }
 
@@ -267,7 +265,7 @@ impl Shelf {
                 self.refresh();
             }
             Err(error) => self.screen.set_message(
-                Some(&format!("The favorite could not be kept: {error}")),
+                Some(&tr::messages_the_favorite_could_not_be(&error)),
                 false,
             ),
         }
@@ -280,7 +278,7 @@ impl Shelf {
         };
         let Some(file) = self.library.settings_file(game) else {
             self.screen
-                .set_message(Some("Settings cannot be kept for this game."), false);
+                .set_message(Some(tr::messages_settings_cannot_be_kept_for()), false);
             return;
         };
         if self.session.is_open() {
@@ -318,7 +316,7 @@ impl Shelf {
                         .save_override(&self.store.load(), &scope.file)
                     {
                         self.screen.set_message(
-                            Some(&format!("The game's settings could not be saved: {error}")),
+                            Some(&tr::messages_the_game_s_settings_could(&error)),
                             false,
                         );
                     }

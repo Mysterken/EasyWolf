@@ -1,6 +1,7 @@
 //! The Saves Manager and the Patch Manager of the shelf: the sheets every front end shows, over
 //! the stores and jobs they share, with plain paths for what the player picks.
 
+use wolf_text::tr;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use wolf_host::picker::{Documents, Picked, PickedKind, Picker, source_for};
 use wolf_host::save_history::KeptSave;
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::saves_jobs::{
-    ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, files_text,
+    ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name,
     saves_pick_name,
 };
 use wolf_host::sideload::GameDescriptor;
@@ -42,7 +43,7 @@ impl Documents for Paths {
         let mut count = 0;
         while let Some(folder) = folders.pop() {
             let entries = std::fs::read_dir(&folder)
-                .map_err(|error| format!("{} could not be read: {error}", folder.display()))?;
+                .map_err(|error| tr::messages_display_could_not_be_read(&folder.display(), &error))?;
             for entry in entries.flatten() {
                 // A link is left alone: it may lead anywhere, or back to where it is.
                 let Ok(kind) = entry.file_type() else {
@@ -56,7 +57,7 @@ impl Documents for Paths {
                 }
             }
             if count > MAX_LISTED {
-                return Err("That folder holds too many files.".to_owned());
+                return Err(tr::messages_that_folder_holds_too_many().to_owned());
             }
         }
         Ok(lines)
@@ -282,7 +283,7 @@ impl Shelf {
 
     fn open_saves(&mut self, at: usize) {
         let Some((store, game)) = self.store_at(at) else {
-            self.say("The saves of this game cannot be reached: its folder was not found.");
+            self.say(tr::messages_the_saves_of_this_game());
             return;
         };
         let can_undo = store.has_backup(&game.slug);
@@ -334,7 +335,7 @@ impl Shelf {
 
     fn ask_saves_export(&mut self) {
         let Some((store, game)) = self.saves_target() else {
-            self.say("The saves of this game cannot be reached: its folder was not found.");
+            self.say(tr::messages_the_saves_of_this_game());
             return;
         };
         if !store.has_save_files(&game.slug) {
@@ -348,7 +349,7 @@ impl Shelf {
 
     pub(super) fn export_saves_to(&mut self, path: &Path) {
         let Some((store, game)) = self.saves_target() else {
-            self.say("The saves to export are no longer on the screen.");
+            self.say(tr::messages_the_saves_to_export_are());
             return;
         };
         let now = unix_now();
@@ -364,7 +365,7 @@ impl Shelf {
         let job = SavesExportJob::start(Arc::new(Paths), document, store, details, name);
         self.start(
             Job::Export(job, path.to_path_buf()),
-            "Exporting saves".to_owned(),
+            tr::messages_exporting_saves().to_owned(),
         );
     }
 
@@ -378,7 +379,7 @@ impl Shelf {
             }
         };
         let Some((_, game)) = self.saves_target() else {
-            self.say("The saves of this game cannot be reached: its folder was not found.");
+            self.say(tr::messages_the_saves_of_this_game());
             return;
         };
         self.work.managing.pending = Some((pick.clone(), game.slug));
@@ -425,14 +426,14 @@ impl Shelf {
         let Some(store) =
             target.and_then(|game| store_of(game, names, launch::data_home().as_deref()))
         else {
-            self.say("The saves of this game cannot be reached: its folder was not found.");
+            self.say(tr::messages_the_saves_of_this_game());
             return;
         };
         let name = "the game's saves".to_owned();
         let job =
             SavesImportJob::start_from(Arc::new(Paths), found.source, store, slug.clone(), name);
         self.work.managing.start_after = Some(slug);
-        self.start(Job::Import(job), "Importing saves".to_owned());
+        self.start(Job::Import(job), tr::messages_importing_saves().to_owned());
     }
 
     fn start_saves_import(&mut self) {
@@ -445,12 +446,12 @@ impl Shelf {
         };
         let target = self.saves_target();
         let Some((store, game)) = target.filter(|(_, game)| game.slug == slug) else {
-            self.say("The saves to replace are no longer on the screen.");
+            self.say(tr::messages_the_saves_to_replace_are());
             return;
         };
         let name = pick.name.clone();
         let job = SavesImportJob::start(Arc::new(Paths), pick, store, game.slug, name);
-        self.start(Job::Import(job), "Restoring saves".to_owned());
+        self.start(Job::Import(job), tr::messages_restoring_saves().to_owned());
     }
 
     fn decline_saves_import(&mut self) {
@@ -460,16 +461,13 @@ impl Shelf {
     /// Brings back the saves the last import replaced.
     fn undo_saves(&mut self) {
         let Some((store, game)) = self.saves_target() else {
-            self.say("The saves of this game cannot be reached: its folder was not found.");
+            self.say(tr::messages_the_saves_of_this_game());
             return;
         };
         let outcome = store.undo(&game.slug);
         self.refresh_saves();
         match outcome {
-            Ok(files) => self.tell(&format!(
-                "Your previous saves are back ({}).",
-                files_text(files)
-            )),
+            Ok(files) => self.tell(&tr::messages_back(files)),
             Err(error) => self.say(&error.to_string()),
         }
     }
@@ -508,8 +506,8 @@ impl Shelf {
         };
         self.refresh_patches();
         match (done, change) {
-            (Err(error), _) => self.say(&format!("The patch could not be changed: {error}")),
-            (Ok(()), PatchChange::Remove) => self.tell(&format!("Removed patch {}.", entry.name)),
+            (Err(error), _) => self.say(&tr::messages_the_patch_could_not_be(&error)),
+            (Ok(()), PatchChange::Remove) => self.tell(&tr::messages_removed_patch_name(&entry.name)),
             (Ok(()), _) => {}
         }
     }
@@ -522,17 +520,14 @@ impl Shelf {
         let done = store.reset(&game.slug);
         self.refresh_patches();
         match done {
-            Ok(_) => self.tell(&format!(
-                "{} is back to its original files. The patches are kept.",
-                game.title
-            )),
-            Err(error) => self.say(&format!("The patches could not be reset: {error}")),
+            Ok(_) => self.tell(&tr::messages_title_is_back_to_its(&game.title)),
+            Err(error) => self.say(&tr::messages_the_patches_could_not_be(&error)),
         }
     }
 
     pub(super) fn add_patch(&mut self, path: &Path, folder: bool) {
         let Some((store, game)) = self.patch_target() else {
-            self.say("The patches of this game are no longer on the screen.");
+            self.say(tr::messages_the_patches_of_this_game());
             return;
         };
         let pick = picked(path, folder);
@@ -603,7 +598,7 @@ impl Shelf {
             End::Planned(Err(error)) => {
                 self.work.managing.pending = None;
                 match error {
-                    SaveError::Cancelled => self.tell("Nothing was changed."),
+                    SaveError::Cancelled => self.tell(tr::messages_nothing_was_changed()),
                     error => self.say(&error.to_string()),
                 }
             }
@@ -620,7 +615,7 @@ impl Shelf {
                 match outcome {
                     Ok(done) => self.tell(&done.summary()),
                     Err(SaveError::Cancelled) => {
-                        self.tell("Restoring the saves was cancelled. Nothing was changed.");
+                        self.tell(tr::messages_restoring_the_saves_was_cancelled());
                     }
                     Err(error) => self.say(&error.to_string()),
                 }
@@ -635,9 +630,9 @@ impl Shelf {
                 }
                 match outcome {
                     Ok(done) => {
-                        self.tell(&format!("Saves exported ({}).", files_text(done.files)));
+                        self.tell(&tr::messages_exported(done.files));
                     }
-                    Err(SaveError::Cancelled) => self.tell("Exporting the saves was cancelled."),
+                    Err(SaveError::Cancelled) => self.tell(tr::messages_exporting_the_saves_was_cancelled()),
                     Err(error) => self.say(&error.to_string()),
                 }
             }
@@ -645,7 +640,7 @@ impl Shelf {
                 self.refresh_patches();
                 match outcome {
                     Ok(added) => self.tell(&added.summary()),
-                    Err(PatchError::Cancelled) => self.tell("Adding the patch was cancelled."),
+                    Err(PatchError::Cancelled) => self.tell(tr::messages_adding_the_patch_was_cancelled()),
                     Err(error) => self.say(&error.to_string()),
                 }
             }

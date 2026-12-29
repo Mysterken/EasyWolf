@@ -6,6 +6,7 @@
 //! The refusal is recognised from the outcome of the plain reading, never by
 //! decoding what is locked.
 
+use wolf_text::tr;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -47,8 +48,8 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::Protected => PROTECTED_MESSAGE,
             Self::UnsupportedVersion => "unsupported archive version",
-            Self::NeedsKey => "This game is locked with a passphrase chosen by its creator. Give the game passphrase to play it.",
-            Self::WrongKey => "The game passphrase given does not open this game.",
+            Self::NeedsKey => tr::messages_needs_passphrase(),
+            Self::WrongKey => tr::messages_wrong_passphrase(),
             Self::OptedOut => OPT_OUT_MESSAGE,
         })
     }

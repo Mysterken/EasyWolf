@@ -1,5 +1,6 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Literals a `.slint` file may hold itself: names, key caps and units that read the same in
@@ -202,6 +203,29 @@ fn the_global_holds_a_property_or_a_function_for_every_entry() {
     );
 }
 
+/// The functions the workspace's Rust calls: the names after `tr::`.
+fn called(folder: &Path, names: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(folder).expect("a source folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            called(&path, names);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = std::fs::read_to_string(&path).expect("a source");
+            for (at, _) in source.match_indices("tr::") {
+                // `str::from` is not a call of ours.
+                if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let rest = &source[at + "tr::".len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                names.insert(rest[..end].to_owned());
+            }
+        }
+    }
+}
+
 #[test]
 fn every_key_is_used_by_a_menu() {
     let sources = menu_sources();
@@ -215,9 +239,26 @@ fn every_key_is_used_by_a_menu() {
             &rest[..end]
         })
         .collect();
+    let mut names = BTreeSet::new();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for entry in std::fs::read_dir(crates).expect("the crates") {
+        let entry = entry.expect("a crate");
+        let source = entry.path().join("src");
+        if entry.file_name() != "wolf-text" && source.is_dir() {
+            called(&source, &mut names);
+        }
+    }
+    let in_rust = |key: &str| {
+        // A counted pair is called by the name the two share.
+        let shared = key
+            .strip_suffix("-one")
+            .or_else(|| key.strip_suffix("-many"))
+            .unwrap_or(key);
+        names.contains(&key.replace('-', "_")) || names.contains(&shared.replace('-', "_"))
+    };
     let unused: Vec<String> = english()
         .keys()
-        .filter(|key| !used.contains(key))
+        .filter(|key| !used.contains(key) && !in_rust(key))
         .map(str::to_owned)
         .collect();
     assert_eq!(unused, Vec::<String>::new());

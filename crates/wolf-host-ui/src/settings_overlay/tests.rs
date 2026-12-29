@@ -1,3 +1,4 @@
+use wolf_text::tr;
 use super::*;
 use pretty_assertions::assert_eq;
 
@@ -1359,11 +1360,11 @@ fn the_extend_map_row_toggles_on_the_display_tab_and_resets() {
 #[test]
 fn no_bracketed_labels_remain() {
     for label in [
-        RESET_LABEL,
-        RETURN_TO_LAUNCHER_LABEL,
-        CLOSE_LABEL,
-        OPEN_LABEL,
-        DIAGNOSTIC_PANEL_LABEL,
+        tr::settings_reset_tab(),
+        tr::settings_return_to_launcher(),
+        tr::settings_close(),
+        tr::settings_open(),
+        tr::settings_diagnostic_panel(),
     ] {
         assert!(!label.contains(['[', ']']), "{label}");
     }
@@ -1515,7 +1516,7 @@ fn the_footer_buttons_carry_their_icons() {
 fn a_cramped_footer_drops_the_icons_and_keeps_the_labels_apart() {
     let layout = Layout::new(320, 240);
     assert!(!layout.stacked);
-    let widest = text_width(RETURN_TO_LAUNCHER_LABEL, layout.scale) + layout.m(8);
+    let widest = text_width(tr::settings_return_to_launcher(), layout.scale) + layout.m(8);
     assert_eq!(layout.launcher.width, widest, "no icon slot");
 }
 

@@ -1,5 +1,6 @@
 //! What the modal's header says and what its bottom-left button does.
 
+use wolf_text::tr;
 use super::SettingsContext;
 
 /// What the modal's bottom-left button does.
@@ -29,11 +30,11 @@ impl SettingsContext {
     pub(super) fn header(&self) -> (&str, &str, &str) {
         match self {
             Self::System => (
-                "EASYWOLF SYSTEM",
-                "System Settings",
-                "Global defaults applied to all games",
+                tr::settings_easywolf_system_caps(),
+                tr::settings_system_settings(),
+                tr::settings_global_defaults_applied_to_all(),
             ),
-            Self::Game { title, .. } => ("GAME OVERRIDE", "Game Settings", title),
+            Self::Game { title, .. } => (tr::settings_game_override_caps(), tr::settings_game_settings(), title),
         }
     }
 }
@@ -41,10 +42,10 @@ impl SettingsContext {
 impl Footer {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Close => "Close",
-            Self::ReturnToLauncher => "Return to Launcher",
-            Self::QuitGame => "Quit Game",
-            Self::ResetToDefaults => "Reset to Defaults",
+            Self::Close => tr::settings_close(),
+            Self::ReturnToLauncher => tr::settings_return_to_launcher(),
+            Self::QuitGame => tr::settings_quit_game(),
+            Self::ResetToDefaults => tr::settings_reset_to_defaults(),
         }
     }
 }

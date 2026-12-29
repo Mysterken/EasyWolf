@@ -2,6 +2,7 @@
 //! the settings file and builds the rows the settings screen shows ([`SettingsRow`]). A new
 //! setting is a new field of [`Settings`] and a new row here.
 
+use wolf_text::tr;
 use std::path::{Path, PathBuf};
 
 use wolf_host::pack_config::SettingsPolicy;
@@ -110,7 +111,7 @@ impl SettingsStore {
         settings.keep_update_state_from(&self.settings);
         let saved = settings
             .save(&self.file)
-            .map_err(|error| format!("The settings could not be saved: {error}"));
+            .map_err(|error| tr::messages_the_settings_could_not_be(&error));
         self.settings = settings;
         saved
     }
@@ -133,7 +134,7 @@ impl SettingsStore {
         settings.shared_folder_asked = true;
         settings
             .save(&self.file)
-            .map_err(|error| format!("The shared folder answer could not be saved: {error}"))?;
+            .map_err(|error| tr::messages_the_shared_folder_answer_could(&error))?;
         self.settings = settings;
         Ok(())
     }
@@ -151,7 +152,7 @@ impl SettingsStore {
         settings.set_favorite(slug, starred);
         let saved = settings
             .save(&self.file)
-            .map_err(|error| format!("The favorite could not be saved: {error}"));
+            .map_err(|error| tr::messages_the_favorite_could_not_be_2(&error));
         self.settings = settings;
         saved.map(|()| starred)
     }
@@ -167,7 +168,7 @@ impl SettingsStore {
         settings.last_update_check_epoch = epoch;
         let saved = settings
             .save(&self.file)
-            .map_err(|error| format!("The update check time could not be saved: {error}"));
+            .map_err(|error| tr::messages_the_update_check_time_could(&error));
         self.settings = settings;
         saved
     }
@@ -197,7 +198,7 @@ impl SettingsStore {
     fn keep(&mut self, settings: Settings) -> Result<(), String> {
         let saved = settings
             .save(&self.file)
-            .map_err(|error| format!("The settings could not be saved: {error}"));
+            .map_err(|error| tr::messages_the_settings_could_not_be(&error));
         self.settings = settings;
         saved
     }
@@ -213,7 +214,7 @@ impl SettingsStore {
         settings.shared_games_dir = dir;
         let saved = settings
             .save(&self.file)
-            .map_err(|error| format!("The folder could not be saved: {error}"));
+            .map_err(|error| tr::messages_the_folder_could_not_be_2(&error));
         self.settings = settings;
         saved
     }
@@ -239,13 +240,13 @@ impl SettingsStore {
     pub fn rows(&self) -> Vec<SettingsRow> {
         let chosen = self.chosen_soundfont();
         let mut choices = vec![RowChoice {
-            label: "Choose a file",
+            label: tr::messages_choose_a_file(),
             event: LauncherEvent::ChooseSoundFont,
             detail: None,
         }];
         if chosen.is_some() {
             choices.push(RowChoice {
-                label: "Use the built-in one",
+                label: tr::messages_use_the_built_in_one(),
                 event: LauncherEvent::UseBuiltinSoundFont,
                 detail: Some("Soundfont: Built-in (microGM)"),
             });
@@ -255,7 +256,7 @@ impl SettingsStore {
             |chosen| format!("{} ({})", chosen.name, size_label(chosen.bytes)),
         );
         vec![SettingsRow {
-            label: "Soundfont",
+            label: tr::messages_soundfont(),
             value,
             choices,
             tap: None,
@@ -273,7 +274,7 @@ impl SettingsStore {
         let previous = std::mem::replace(&mut settings.soundfont, SoundFontChoice::Builtin);
         settings
             .save(&self.file)
-            .map_err(|error| format!("The setting could not be saved: {error}"))?;
+            .map_err(|error| tr::messages_the_setting_could_not_be(&error))?;
         self.settings = settings;
         if let SoundFontChoice::File(name) = previous {
             delete_copy(&self.soundfonts_dir, &name);
@@ -282,28 +283,21 @@ impl SettingsStore {
     }
 }
 
-/// What the Shared folder row says while the shared folder is off.
-pub const SHARED_OFF_VALUE: &str = "Off, tap to allow";
-/// What it says on a device older than Android 11.
-pub const SHARED_OLD_ANDROID_VALUE: &str = "Needs Android 11 or newer";
-/// What it says when the system names no external storage.
-pub const SHARED_UNAVAILABLE_VALUE: &str = "Not available on this device";
-
 /// The Shared folder row for `state`, or `None` where the build has no shared folder. Off is the
 /// only state a tap does something in: it opens the system's page where access is allowed.
 pub fn shared_folder_row(state: &SharedFolderState) -> Option<SettingsRow> {
     let (value, tap) = match state {
         SharedFolderState::Hidden => return None,
-        SharedFolderState::NeedsAndroid11 => (SHARED_OLD_ANDROID_VALUE.to_owned(), None),
-        SharedFolderState::Unavailable => (SHARED_UNAVAILABLE_VALUE.to_owned(), None),
+        SharedFolderState::NeedsAndroid11 => (tr::messages_needs_android_11_or_newer().to_owned(), None),
+        SharedFolderState::Unavailable => (tr::messages_not_available_on_this_device().to_owned(), None),
         SharedFolderState::Off(_) => (
-            SHARED_OFF_VALUE.to_owned(),
+            tr::messages_off_tap_to_allow().to_owned(),
             Some(LauncherEvent::AllowSharedFolder),
         ),
         SharedFolderState::On(games) => (format!("On: {}", games.display()), None),
     };
     Some(SettingsRow {
-        label: "Shared folder",
+        label: tr::messages_shared_folder(),
         value,
         choices: Vec::new(),
         tap,

@@ -2,6 +2,7 @@
 //! global, the tab bar, where a ring lands on a flat sheet, and the lists the key rows and
 //! the `SoundFont` chips offer.
 
+use wolf_text::tr;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use wolf_host::pack_config::SettingsPolicy;
 use wolf_host::settings::PlayerSettings;
@@ -120,7 +121,7 @@ pub(super) fn set_key_model(ui: &SettingsModal, codes: &[u32]) {
     let model: Vec<SharedString> = codes
         .iter()
         .map(|&code| match key_name(code) {
-            "" => SharedString::from(format!("Key {code}")),
+            "" => SharedString::from(tr::settings_key_number(code)),
             name => SharedString::from(name),
         })
         .collect();

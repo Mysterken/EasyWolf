@@ -12,6 +12,7 @@
 //! text is rasterized here, in the UI face the front end gave ([`SlintLauncher::set_font`]) or the
 //! built-in 8x8 font, and shown as an image.
 
+use wolf_text::tr;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -897,7 +898,7 @@ impl SlintLauncher {
     /// Says that `release` is out on a line below the shelf, or takes the line away.
     pub fn set_update(&mut self, release: Option<&wolf_host::update_check::Release>) {
         let text = release.map_or_else(String::new, |release| {
-            format!("EasyWolf {} is available", release.version())
+            tr::library_update_available(release.version())
         });
         if self.ui.get_update_text() != text.as_str() {
             self.ui.set_update_text(text.into());

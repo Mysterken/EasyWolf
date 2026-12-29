@@ -11,6 +11,7 @@
 //! The older screen of this module drew itself into the frame pixel by pixel; the Slint launcher
 //! replaced it, and the scene only asks it for the frame ([`LauncherScene::draw`]).
 
+use wolf_text::tr;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,9 +26,6 @@ use wolf_host::library::{CardCounts, Shelved};
 use wolf_host::sideload::GameDescriptor;
 use wolf_host_ui::slint_launcher::{DetailsForm, ImportShown, PatchData};
 use wolf_host_ui::{InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher};
-
-/// What removing a game does, said in its confirmation.
-pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves and their earlier copies are kept: adding the game again finds them.";
 
 /// What the player chose on the screen, for the app to carry out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,10 +439,7 @@ impl LauncherScene {
     pub fn ask_duplicate(&mut self, found: &DuplicateMatch) {
         let exact = found.kind == DuplicateKind::Exact;
         let sentence = if exact {
-            format!(
-                "This exact game is already in your library as '{}' ({}).",
-                found.existing_title, found.existing_label
-            )
+            tr::messages_this_exact_game_is_already(&found.existing_title, &found.existing_label)
         } else {
             format!(
                 "'{}' is already in your library as a {} (saves & patches use slug '{}'). Replacing it keeps them.",
@@ -470,12 +465,15 @@ impl LauncherScene {
     /// in the shared folder.
     fn remove_note(&self, game: Option<&GameDescriptor>) -> String {
         match (game, &self.shared_games_dir) {
-            (Some(game), Some(shared)) if game.source_path.starts_with(shared) => format!(
-                "This deletes the game's {} {} from shared storage. Its saves and their earlier copies are kept: adding the game again finds them.",
-                if game.is_archive { "file" } else { "folder" },
-                game.source_path.display()
-            ),
-            _ => REMOVE_NOTE.to_owned(),
+            (Some(game), Some(shared)) if game.source_path.starts_with(shared) => {
+                let path = game.source_path.display();
+                if game.is_archive {
+                    tr::messages_delete_shared_file(path)
+                } else {
+                    tr::messages_delete_shared_folder(path)
+                }
+            }
+            _ => tr::messages_this_deletes_the_game_s().to_owned(),
         }
     }
 
@@ -1434,7 +1432,7 @@ mod tests {
                 .remove_note(Some(&game))
                 .contains("from shared storage")
         );
-        assert_eq!(scene.remove_note(Some(&descriptor("Own"))), REMOVE_NOTE);
+        assert_eq!(scene.remove_note(Some(&descriptor("Own"))), tr::messages_this_deletes_the_game_s());
     }
 
     #[test]

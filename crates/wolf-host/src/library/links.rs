@@ -3,12 +3,15 @@
 //! only takes its line out of the list. Nothing of the player's is ever deleted, moved or changed
 //! from here.
 
+use wolf_text::tr;
 use std::path::{Path, PathBuf};
 
 use crate::sideload::{ArchiveKind, GameDescriptor};
 
 /// What the card of a game that cannot be found says in place of its engine version.
-pub const NOT_FOUND_LABEL: &str = "Not found";
+pub fn not_found_label() -> &'static str {
+    tr::messages_not_found()
+}
 
 /// One game used where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +43,7 @@ impl LinkedGame {
             icon: None,
             source_path: self.path.clone(),
             is_archive: false,
-            engine_version: NOT_FOUND_LABEL.to_owned(),
+            engine_version: not_found_label().to_owned(),
             game_version: None,
             is_installable: false,
             is_favorite: false,
@@ -101,7 +104,7 @@ impl LinkedGames {
     /// A message for the player: the path cannot be written down, or the list cannot be saved.
     pub fn add(&self, game: LinkedGame) -> Result<(), String> {
         let Some(path) = game.path.to_str().filter(|path| is_one_field(path)) else {
-            return Err("The path of this game has characters that cannot be kept.".to_owned());
+            return Err(tr::messages_the_path_of_this_game().to_owned());
         };
         let title: String = game
             .title
@@ -147,7 +150,7 @@ impl LinkedGames {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&temporary, text))
             .and_then(|()| std::fs::rename(&temporary, &self.file))
-            .map_err(|error| format!("The list of games could not be saved: {error}"))
+            .map_err(|error| tr::messages_list_not_saved(error))
     }
 }
 

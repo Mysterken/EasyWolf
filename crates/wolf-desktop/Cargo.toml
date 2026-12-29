@@ -28,6 +28,7 @@ wolf-packer = { path = "../wolf-packer" }
 wolf-parsers = { path = "../wolf-parsers" }
 # `gpu`: the wgpu scene renderer, built with the presenter's own wgpu.
 wolf-render = { path = "../wolf-render", features = ["gpu"] }
+wolf-text = { path = "../wolf-text" }
 wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "gpu", "native-audio", "winit-keys"] }
 wolf-host-ui = { path = "../wolf-host-ui" }
 # The sound player the native front ends share.

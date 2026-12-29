@@ -10,6 +10,7 @@
 //! archives). The playing thread mounts the files again over those (a folder, the archive files
 //! opened once more), which reads no asset and no archive table a second time.
 
+use wolf_text::tr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -93,7 +94,7 @@ impl StartJob {
             .spawn(move || prepare(request));
         let worker = match spawned {
             Ok(handle) => Worker::Running(handle),
-            Err(error) => Worker::Failed(format!("The game could not start: {error}")),
+            Err(error) => Worker::Failed(tr::messages_the_game_could_not_start(&error)),
         };
         Self { title, worker }
     }
@@ -135,7 +136,7 @@ impl StartJob {
             Worker::Running(handle) => Some(
                 handle
                     .join()
-                    .unwrap_or_else(|_| Err("The game stopped while it started.".to_owned())),
+                    .unwrap_or_else(|_| Err(tr::messages_the_game_stopped_while_it().to_owned())),
             ),
             Worker::Failed(message) => Some(Err(message)),
             Worker::Done => None,
@@ -146,7 +147,7 @@ impl StartJob {
 /// The error for a folder that holds no game.
 fn no_game(source_path: &std::path::Path, names: ArchiveNames<'_>) -> String {
     crate::sideload::disk_refusal_reading(source_path, names).map_or_else(
-        || format!("{} holds no game", source_path.display()),
+        || tr::messages_holds_no_game(source_path.display()),
         |refusal| refusal.to_string(),
     )
 }

@@ -1,5 +1,6 @@
 //! Opening a game's Saves Manager and putting an earlier copy of a save back.
 
+use wolf_text::tr;
 use super::*;
 use wolf_host_ui::slint_launcher::restore_text;
 
@@ -58,7 +59,7 @@ impl MobileApp {
     /// Shows the Saves screen of game `index` of the list.
     pub(super) fn open_saves(&mut self, index: usize) {
         let Some(store) = self.library.as_ref().and_then(|library| library.saves()) else {
-            self.say("The app cannot keep saves here.");
+            self.say(tr::messages_the_app_cannot_keep_saves());
             return;
         };
         let Mode::Launcher(scene) = &self.mode else {

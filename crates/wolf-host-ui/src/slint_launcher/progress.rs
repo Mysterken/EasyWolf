@@ -1,5 +1,6 @@
 //! What the progress bar of a running job says, on every front end that has one.
 
+use wolf_text::tr;
 use wolf_host::import::Progress;
 
 use super::ImportShown;
@@ -39,10 +40,10 @@ impl ImportShown {
 /// "142 / 320 files (44%)" while no bytes are counted (a removal).
 fn progress_text(progress: &Progress) -> String {
     if progress.files_total == 0 {
-        return "Reading the game's files...".to_owned();
+        return tr::library_reading_the_game_s_files().to_owned();
     }
     let percent = (progress_fraction(progress) * 100.0).round();
-    let files = format!("{} / {} files", progress.files_done, progress.files_total);
+    let files = tr::library_files_progress(progress.files_done, progress.files_total);
     if progress.bytes_total == 0 {
         return format!("{files} ({percent:.0}%)");
     }

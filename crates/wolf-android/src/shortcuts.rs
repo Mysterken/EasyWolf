@@ -2,6 +2,7 @@
 //! shows. What a shortcut sends arrives in an intent, which any app can send, so it names a
 //! game of the library by its slug or it names nothing: it is never a path, a file or an option.
 
+use wolf_text::tr;
 use wolf_host::picker::HomeShortcut;
 use wolf_host::sideload::GameDescriptor;
 use wolf_render::Texture;
@@ -28,12 +29,12 @@ impl Refusal {
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
-            Self::Invalid => "That shortcut does not name a game.",
+            Self::Invalid => tr::messages_that_shortcut_does_not_name(),
             Self::Missing => {
-                "This game is no longer in the library. It was removed, moved or renamed."
+                tr::messages_this_game_is_no_longer()
             }
             Self::Shared => {
-                "Several games have the same library name. Open the one you want from the library."
+                tr::messages_several_games_have_the_same_2()
             }
         }
     }

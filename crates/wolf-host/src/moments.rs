@@ -13,6 +13,7 @@
 //! | 4 + n | the picture, a PNG |
 //! | rest | the savestate (`.ewstate`, deflated) |
 
+use wolf_text::tr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -125,11 +126,11 @@ pub enum MomentProblem {
 
 impl MomentProblem {
     /// What the moment's row tells the player.
-    pub const fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
-            Self::OtherVersion => "Saved by a different version of EasyWolf. It cannot be opened.",
-            Self::Unreadable => "This moment cannot be read.",
-            Self::GameChanged => "The game has changed since this moment. It cannot be opened.",
+            Self::OtherVersion => tr::messages_moment_other_version(),
+            Self::Unreadable => tr::messages_this_moment_cannot_be_read(),
+            Self::GameChanged => tr::messages_moment_game_changed(),
         }
     }
 }
