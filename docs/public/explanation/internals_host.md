@@ -127,7 +127,7 @@ The declarative Slint bridges (`slint_launcher`, `slint_overlay`, `slint_hud`, `
 ## Game Library, Save Manager & Patch Store
 
 High-level management of user data and title catalogs:
-- **DiskLibrary (`library/`):** Scans game collections (title headers, icons, aspect ratios) for the visual launcher shelf, and provides `prepare_start` / `finish_start` (`StartJob`, `EnginePrep`) so archive mounting, `.dat` decoding, window skin / shadow textures, and font indexing run on a worker thread before assembling the `Session` on the event-loop thread.
+- **DiskLibrary (`library/`):** Scans game collections (title headers, icons, aspect ratios) for the visual launcher shelf, and provides `prepare_start` / `finish_start` (`StartJob`, `EnginePrep`) so archive mounting, `.dat` decoding, window skin / shadow textures, and font indexing run on a worker thread before assembling the `Session` on the event-loop thread. The list it last showed is kept (`library/remembered.rs`), so a front end can show it without opening any game and then check it on a worker thread (`begin_check` / `finish_check`).
 - **SaveStore (`saves.rs`):** Manages `Save*.sav` files with atomic directory rollback backups (`backup_dir` with atomic `fs::rename`), ZIP export/import packaging, integrity marker verification (`easywolf-saves.txt`), and undo rollback.
 - **PatchStore (`patches.rs`):** Reads `patches.txt` to apply layered directory and asset overlays (e.g., fan translations, high-res portraits, alternative music) without modifying original game files.
 

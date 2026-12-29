@@ -76,6 +76,7 @@ impl MobileApp {
     /// Shows the counts, the summary and the Undo row again, as the saves changed.
     pub(super) fn refresh_saves(&mut self) {
         self.sync_saves();
+        self.counts_changed();
         if let Some((store, game)) = self.saves_target() {
             let view = self.saves_view(&store, &game.slug);
             if let Mode::Launcher(scene) = &mut self.mode {

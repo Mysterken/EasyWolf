@@ -273,7 +273,18 @@ impl MobileApp {
         let Some(library) = &mut self.library else {
             return;
         };
-        let games = library.scan();
+        let remembered = library.remembered();
+        let games = match &remembered {
+            Some(_) => Vec::new(),
+            None => library.scan(),
+        };
+        self.forget_check();
+        if remembered.is_some() {
+            self.check = self
+                .library
+                .as_mut()
+                .and_then(|library| library.begin_check());
+        }
         self.flush_settings();
         self.session.close();
         // The game's settings are a drawer; the library's are one too when the window is wide
@@ -308,6 +319,10 @@ impl MobileApp {
         scene.set_font(self.ui_font.clone());
         scene.set_ui_scale(self.session.settings().ui_scale);
         scene.set_theme(self.session.settings().theme_mode, self.system_light);
+        let known = remembered.is_some();
+        if let Some(list) = remembered {
+            scene.show_shelved(list);
+        }
         self.mode = Mode::Launcher(Box::new(scene));
         self.sync_orientation();
         self.sync_keep_screen_on();
@@ -317,11 +332,16 @@ impl MobileApp {
         // whatever pace the game it replaces ran at.
         self.timestep = FixedTimestep::new(LIBRARY_HZ, Instant::now());
         self.last_render = None;
-        self.sync_favorites();
-        self.sync_patches();
-        self.sync_saves();
-        self.sync_shortcuts();
-        self.sync_location();
+        if known {
+            self.sync_after_list();
+        } else {
+            self.sync_favorites();
+            self.sync_patches();
+            self.sync_saves();
+            self.sync_shortcuts();
+            self.sync_location();
+            self.remember_games();
+        }
         self.refresh_settings();
         self.clear_seen_notifications();
         self.request_redraw();
@@ -424,6 +444,9 @@ impl MobileApp {
     /// `Resumed`, and no lift events will arrive for the fingers down.
     pub fn suspend(&mut self) {
         self.window_focused = false;
+        // What it reads may be changed while the app is away.
+        self.forget_check();
+        self.just_listed = false;
         self.flush_settings();
         self.presenter = None;
         self.modal_fingers.clear();
@@ -450,9 +473,7 @@ impl MobileApp {
         }
         // The picker or the system's settings may have run meanwhile, and files may have come or
         // gone: list them again.
-        self.sync_shared_folder();
-        self.refresh_games();
-        self.refresh_settings();
+        self.list_after_return();
         presenter.window.request_redraw();
         presenter
             .window

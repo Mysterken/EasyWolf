@@ -59,7 +59,7 @@ use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::speech::SharedSpeech;
 use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
-use wolf_host::library::{AudioHandle, NoAudioHandle};
+use wolf_host::library::{AudioHandle, CheckJob, NoAudioHandle, Shelved};
 use wolf_host::pacing::{PacingStats, PresentTimes, TickBatch};
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::scaler::Viewport;
@@ -77,10 +77,13 @@ mod lifecycle;
 mod orientation;
 #[cfg(test)]
 mod policy_tests;
+mod recheck;
 mod render;
 mod saves;
 mod settings;
 mod shortcuts;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -170,6 +173,12 @@ pub struct MobileApp {
     mode: Mode,
     /// The games to pick from, when the app has a library.
     library: Option<Box<dyn GameLibrary>>,
+    /// The check of the library running in the background.
+    check: Option<CheckJob>,
+    /// What a finished check found, until the screen can take it.
+    checked: Option<Shelved>,
+    /// The games were read while the app was being built: nothing to check yet.
+    just_listed: bool,
     /// The system's file picker, which adds games to the library.
     picker: Option<Arc<dyn Picker>>,
     /// The picker is open for this purpose: its answer is polled for.
@@ -421,6 +430,9 @@ impl MobileApp {
             settings: None,
             soundfont_job: None,
             shared_state: SharedFolderState::Hidden,
+            check: None,
+            checked: None,
+            just_listed: false,
             game_fingers: HashSet::new(),
             map_stick: None,
             long_press_ticks: 0,

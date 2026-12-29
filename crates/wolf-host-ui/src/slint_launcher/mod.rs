@@ -1172,6 +1172,20 @@ impl SlintLauncher {
         }
     }
 
+    /// Puts the focus back on the card of game `at` of the library after the list changed,
+    /// without a cue and without scrolling.
+    pub fn keep_focus_on(&mut self, at: usize) {
+        let games = self.ui.get_games();
+        let row = (0..slint::Model::row_count(&games)).find(|row| {
+            slint::Model::row_data(&games, *row).and_then(|game| place(game.id)) == Some(at)
+        });
+        if let Some(row) = row {
+            self.focused = index(row);
+            self.ui.set_focused_index(self.focused);
+            self.fresh = true;
+        }
+    }
+
     /// The focus moves to the next card.
     pub fn focus_next(&mut self) {
         if self.sheet_up() {

@@ -84,6 +84,7 @@ impl MobileApp {
         self.poll_saves_import();
         self.poll_saves_export();
         self.poll_soundfont();
+        self.poll_check();
     }
 
     pub(super) fn request_redraw(&self) {

@@ -35,14 +35,35 @@ impl MobileApp {
     /// The app that opens on the games of `library`; picking one starts it,
     /// and it returns to the list from the game's title.
     pub fn launcher(mut library: Box<dyn GameLibrary>) -> Self {
-        let games = library.scan();
+        // The list of the last time, where there is one: the screen does not wait for the
+        // games to be read, which a check in the background does.
+        let remembered = library.remembered();
         let mut app = Self::new(idle_host(), 60);
-        app.mode = Mode::Launcher(Box::new(LauncherScene::new(games, 0, 0)));
+        let games = match &remembered {
+            Some(_) => Vec::new(),
+            None => library.scan(),
+        };
+        let mut scene = LauncherScene::new(games, 0, 0);
+        let known = remembered.is_some();
+        if let Some(list) = remembered {
+            scene.show_shelved(list);
+        }
+        app.mode = Mode::Launcher(Box::new(scene));
         app.sync_quick_bar();
         app.shared_state = library.shared_folder();
         app.library = Some(library);
-        app.sync_patches();
-        app.sync_saves();
+        if known {
+            app.sync_available();
+            app.check = app
+                .library
+                .as_mut()
+                .and_then(|library| library.begin_check());
+        } else {
+            app.sync_patches();
+            app.sync_saves();
+            app.remember_games();
+            app.just_listed = true;
+        }
         app.sync_location();
         app
     }
@@ -824,8 +845,10 @@ impl MobileApp {
         }
     }
 
-    /// Lists the library again.
+    /// Lists the library again, reading every game before returning: after the player changed
+    /// what is in it.
     pub(super) fn refresh_games(&mut self) {
+        self.forget_check();
         let (Some(library), Mode::Launcher(_)) = (&mut self.library, &self.mode) else {
             return;
         };
@@ -839,5 +862,6 @@ impl MobileApp {
         self.sync_shortcuts();
         self.sync_location();
         self.refresh_settings();
+        self.remember_games();
     }
 }

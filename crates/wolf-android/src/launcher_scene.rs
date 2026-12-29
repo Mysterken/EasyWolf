@@ -21,6 +21,7 @@ use winit::event::TouchPhase;
 use wolf_host::ThemeMode;
 use wolf_host::import::Progress;
 use wolf_host::importer::{DuplicateKind, DuplicateMatch};
+use wolf_host::library::{CardCounts, Shelved};
 use wolf_host::sideload::GameDescriptor;
 use wolf_host_ui::slint_launcher::{DetailsForm, ImportShown, PatchData};
 use wolf_host_ui::{InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher};
@@ -330,6 +331,61 @@ impl LauncherScene {
             game.is_new = is_new;
             self.push_games();
         }
+    }
+
+    /// The list on the screen with what each card counts.
+    pub fn shelved(&self) -> Shelved {
+        let counts = (0..self.games.len())
+            .map(|at| CardCounts {
+                saves: self.save_counts.get(at).copied().unwrap_or(0),
+                patches: self.patch_counts.get(at).copied().unwrap_or(0),
+            })
+            .collect();
+        Shelved {
+            games: self.games.clone(),
+            counts,
+        }
+    }
+
+    /// Lists `list` instead, unless it is what the screen lists already (the marks of the
+    /// favorites aside, which are not part of it). The focus stays on its game and the screen
+    /// where it was scrolled to.
+    pub fn show_shelved(&mut self, mut list: Shelved) {
+        for game in &mut list.games {
+            game.is_favorite = self
+                .games
+                .iter()
+                .any(|shown| shown.is_favorite && shown.slug == game.slug);
+        }
+        if self.shelved() == list {
+            return;
+        }
+        let focused = self
+            .screen
+            .selected_game()
+            .and_then(|at| self.games.get(at))
+            .map(|game| game.source_path.clone());
+        self.games = list.games;
+        self.save_counts = list.counts.iter().map(|counts| counts.saves).collect();
+        self.patch_counts = list.counts.iter().map(|counts| counts.patches).collect();
+        self.push_games();
+        if let Some(at) =
+            focused.and_then(|path| self.games.iter().position(|game| game.source_path == path))
+        {
+            self.screen.keep_focus_on(at);
+        }
+    }
+
+    /// The place in the list of the game whose card has the focus.
+    #[cfg(test)]
+    pub fn focused_game(&self) -> Option<usize> {
+        self.screen.selected_game()
+    }
+
+    /// Whether a finger is down or a sheet or question is up: what is on the screen points at
+    /// the list as it is.
+    pub fn is_engaged(&self) -> bool {
+        self.finger.is_some() || self.screen.has_dialog()
     }
 
     /// Returns the games listed in the library.

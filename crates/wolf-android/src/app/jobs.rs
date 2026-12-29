@@ -244,6 +244,7 @@ impl MobileApp {
             scene.set_patch_rows(patch_rows(&store, &game.slug));
         }
         self.sync_patches();
+        self.counts_changed();
     }
 
     /// Carries out `change` on patch `at` of the screen.
