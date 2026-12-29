@@ -343,8 +343,15 @@
        --pad-alpha and --pad-scale on the root element, 1 each at the defaults, and the
        data-pad-layout and data-left-handed attributes. Only the gamepad reads them. */
     #touch-pad {
-      /* Frosted acrylic, as the Android gamepad draws it: dark glass with a light pane over
-         it, a rim and a faint specular edge; lit glass and a halo while held. */
+      /* The round pad and the buttons, as the Android gamepad draws them: one fill that is a
+         faint pane on the black beside the game and dark glass over it, a thin ring, and amber
+         for what is held. The cross and the joystick keep their frosted acrylic. */
+      --pad-disc: rgb(32 32 32 / calc(0.4 * var(--pad-alpha, 1)));
+      --pad-ring: rgb(255 255 255 / calc(0.28 * var(--pad-alpha, 1)));
+      --pad-ink: rgb(248 250 252 / var(--pad-alpha, 1));
+      --pad-amber: rgb(245 185 66 / var(--pad-alpha, 1));
+      --pad-amber-fill: rgb(245 185 66 / calc(0.28 * var(--pad-alpha, 1)));
+      --pad-amber-glow: rgb(245 185 66 / calc(0.24 * var(--pad-alpha, 1)));
       --pad-fill: rgb(20 20 26 / calc(0.255 * var(--pad-alpha, 1)));
       --pad-pane: rgb(255 255 255 / calc(0.11 * var(--pad-alpha, 1)));
       --pad-edge: rgb(255 255 255 / calc(0.37 * var(--pad-alpha, 1)));
@@ -352,10 +359,45 @@
       --pad-label: rgb(255 255 255 / calc(0.76 * var(--pad-alpha, 1)));
       --pad-held: rgb(255 255 255 / calc(0.57 * var(--pad-alpha, 1)));
       --pad-glow: rgb(255 255 255 / calc(0.22 * var(--pad-alpha, 1)));
-      --pad-size: calc(min(38vmin, 176px) * var(--pad-scale, 1));
+      /* The design's sizes on a phone 390 pixels across: a 140 pixel pad and 52 pixel buttons,
+         its edges 11 and 9 pixels from the screen's. */
+      --pad-size: calc(min(35.9vmin, 176px) * var(--pad-scale, 1));
+      --btn: calc(var(--pad-size) * 0.371);
+      --pad-left: 2.8vmin;
+      --pad-right: 2.3vmin;
+      --dpad-foot: 3.1vmin;
+      --buttons-foot: 2.6vmin;
       /* What the pack's touch-layout offsets are fractions of. */
       --pad-unit: min(100vmin, 1080px);
       --pad-glass: linear-gradient(var(--pad-pane), var(--pad-pane)), var(--pad-fill);
+    }
+
+    /* Upright both clusters are a size up and share a middle line 120 of 390 pixels above the
+       bottom edge; never so wide that they would meet. */
+    @media (orientation: portrait) {
+      #touch-pad {
+        --pad-size: min(calc(min(38.5vmin, 190px) * var(--pad-scale, 1)), 43vw);
+        --btn: calc(var(--pad-size) * 0.4);
+        --pad-left: 4.4vmin;
+        --pad-right: 3.1vmin;
+        --dpad-foot: calc(30.8vmin - var(--pad-size) / 2);
+        --buttons-foot: calc(30.8vmin - var(--btn) * 1.385);
+      }
+
+      :root[data-pad-arrangement="arc"] #touch-pad,
+      :root[data-pad-arrangement="row"] #touch-pad {
+        --buttons-foot: 2.6vmin;
+      }
+    }
+
+    #safe-top {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: env(safe-area-inset-top);
+      visibility: hidden;
+      pointer-events: none;
     }
 
     /* The off layout leaves every finger to the game, and the open settings
@@ -388,9 +430,10 @@
       --cluster-w: var(--pad-size);
       --cluster-h: var(--pad-size);
       --cluster-dy: 0;
+      --cluster-foot: var(--dpad-foot);
       bottom: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-bottom) + var(--cluster-dy) * var(--pad-unit)),
+        calc(var(--cluster-foot) + env(safe-area-inset-bottom) + var(--cluster-dy) * var(--pad-unit)),
         calc(100% - var(--cluster-h))
       );
     }
@@ -404,17 +447,68 @@
       --cluster-dy: var(--pad-dpad-dy, 0);
       left: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-left) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-left) + env(safe-area-inset-left) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
       display: grid;
       grid-template: repeat(3, 1fr) / repeat(3, 1fr);
     }
 
+    /* The round pad (automatic and octagon_8way): a disc with a thin ring, four chevrons, the
+       dots of the diagonals where the hero may walk them, and the held quarter in amber. */
+    .dpad-disc {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 1.5;
+    }
+
+    .dpad-base { fill: var(--pad-disc); stroke: var(--pad-ring); }
+    .dpad-lit { display: none; transform: rotate(var(--toward, 0deg)); }
+    .dpad:not([data-dir=""])[data-dir] .dpad-lit { display: inline; }
+    .dpad-wedge { fill: rgb(245 185 66 / calc(0.1 * var(--pad-alpha, 1))); }
+    .dpad-glow { stroke: var(--pad-amber-glow); stroke-width: 7; }
+    .dpad-arc { stroke: var(--pad-amber); stroke-width: 3; }
+    .dpad-chevron { stroke: rgb(248 250 252 / calc(0.55 * var(--pad-alpha, 1))); }
+    .dpad-dot { display: none; fill: rgb(248 250 252 / calc(0.35 * var(--pad-alpha, 1))); }
+
+    :root[data-dpad-style="octagon_8way"] .dpad-dot { display: inline; }
+
+    .dpad[data-dir~="up"] .dpad-chevron[data-toward="up"],
+    .dpad[data-dir~="down"] .dpad-chevron[data-toward="down"],
+    .dpad[data-dir~="left"] .dpad-chevron[data-toward="left"],
+    .dpad[data-dir~="right"] .dpad-chevron[data-toward="right"] {
+      stroke: rgb(248 250 252 / calc(0.72 * var(--pad-alpha, 1)));
+    }
+
+    .dpad[data-dir~="up"][data-dir~="left"] [data-dot="up left"],
+    .dpad[data-dir~="up"][data-dir~="right"] [data-dot="up right"],
+    .dpad[data-dir~="down"][data-dir~="left"] [data-dot="down left"],
+    .dpad[data-dir~="down"][data-dir~="right"] [data-dot="down right"] {
+      fill: var(--pad-amber);
+    }
+
+    /* The cross, when the player chose it. */
     .dpad-arm,
-    .dpad-corner,
     .dpad-hub,
-    .buttons button {
+    .dpad-knob {
+      display: none;
+    }
+
+    :root[data-dpad-style="cross_4way"] .dpad-disc,
+    :root[data-dpad-style="joystick"] .dpad-disc {
+      display: none;
+    }
+
+    .dpad-arm,
+    .dpad-hub,
+    .dpad-knob {
       background: var(--pad-glass);
       border: 1px solid var(--pad-edge);
       box-shadow: inset 0 1px 0 var(--pad-spec);
@@ -423,16 +517,14 @@
 
     @supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
       .dpad-arm,
-      .dpad-corner,
       .dpad-hub,
-      .dpad-knob,
-      .buttons button {
+      .dpad-knob {
         -webkit-backdrop-filter: blur(8px);
         backdrop-filter: blur(8px);
       }
     }
 
-    .dpad-arm {
+    :root[data-dpad-style="cross_4way"] .dpad-arm {
       display: grid;
       place-items: center;
       color: var(--pad-label);
@@ -444,34 +536,10 @@
     .dpad-arm[data-arm="right"] { grid-area: 2 / 3; border-radius: 0 8px 8px 0; }
     .dpad-arm[data-arm="down"] { grid-area: 3 / 2; border-radius: 0 0 8px 8px; }
 
-    .dpad-hub {
+    :root[data-dpad-style="cross_4way"] .dpad-hub {
+      display: block;
       grid-area: 2 / 2;
       border-radius: 50%;
-    }
-
-    /* The diagonal facets of the octagon, and the joystick's knob: only those styles show them. */
-    .dpad-corner,
-    .dpad-knob {
-      display: none;
-    }
-
-    .dpad-corner {
-      place-items: center;
-      color: var(--pad-label);
-      font: 600 calc(var(--pad-size) / 22) / 1 system-ui, sans-serif;
-    }
-
-    .dpad-corner[data-corner="up left"] { grid-area: 1 / 1; clip-path: polygon(34% 0, 100% 0, 100% 100%, 0 100%, 0 34%); }
-    .dpad-corner[data-corner="up right"] { grid-area: 1 / 3; clip-path: polygon(0 0, 66% 0, 100% 34%, 100% 100%, 0 100%); }
-    .dpad-corner[data-corner="down left"] { grid-area: 3 / 1; clip-path: polygon(0 0, 100% 0, 100% 100%, 34% 100%, 0 66%); }
-    .dpad-corner[data-corner="down right"] { grid-area: 3 / 3; clip-path: polygon(0 0, 100% 0, 100% 66%, 66% 100%, 0 100%); }
-
-    :root[data-dpad-style="octagon_8way"] .dpad-corner {
-      display: grid;
-    }
-
-    :root[data-dpad-style="octagon_8way"] .dpad-arm {
-      border-radius: 0;
     }
 
     /* The joystick: a round glass base with a ring at the dead zone, and a thumb knob that
@@ -489,11 +557,6 @@
       inset: 35%;
       border-radius: 50%;
       border: 1px solid var(--pad-spec);
-    }
-
-    :root[data-dpad-style="joystick"] .dpad-arm,
-    :root[data-dpad-style="joystick"] .dpad-hub {
-      display: none;
     }
 
     :root[data-dpad-style="joystick"] .dpad-knob {
@@ -520,44 +583,28 @@
       display: none !important;
     }
 
-    /* Held glass lights up, sinks a little and glows. */
+    /* Held glass of the cross lights up, sinks a little and glows. */
     .dpad[data-dir~="up"] [data-arm="up"],
     .dpad[data-dir~="down"] [data-arm="down"],
     .dpad[data-dir~="left"] [data-arm="left"],
-    .dpad[data-dir~="right"] [data-arm="right"],
-    .dpad[data-dir~="up"][data-dir~="left"] [data-corner="up left"],
-    .dpad[data-dir~="up"][data-dir~="right"] [data-corner="up right"],
-    .dpad[data-dir~="down"][data-dir~="left"] [data-corner="down left"],
-    .dpad[data-dir~="down"][data-dir~="right"] [data-corner="down right"],
-    .buttons button[data-held],
-    .buttons button:active {
+    .dpad[data-dir~="right"] [data-arm="right"] {
       background: var(--pad-held);
       transform: scale(0.94);
     }
 
     .buttons button[data-held],
     .buttons button:active {
-      box-shadow: 0 0 0 calc(var(--pad-size) / 36) var(--pad-glow), inset 0 1px 0 var(--pad-spec);
-    }
-
-    /* The octagon lights a diagonal as one wedge: its cardinal neighbours stay dark. */
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="left"] [data-arm="up"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="left"] [data-arm="left"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="right"] [data-arm="up"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="right"] [data-arm="right"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="left"] [data-arm="down"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="left"] [data-arm="left"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="right"] [data-arm="down"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="right"] [data-arm="right"] {
-      background: var(--pad-glass);
-      transform: none;
+      background: var(--pad-amber-fill);
+      border-color: var(--pad-amber);
+      box-shadow: 0 0 0 calc(var(--btn) / 12) var(--pad-amber-glow);
+      transform: scale(0.94);
     }
 
     :root[data-left-handed] .dpad {
       left: auto;
       right: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-right) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-left) + env(safe-area-inset-right) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
     }
@@ -566,23 +613,37 @@
       right: auto;
       left: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-left) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-right) + env(safe-area-inset-left) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
     }
 
+    /* As on a controller: Z below, X to the right, C to the left, Shift above, all the same
+       distance from the middle. */
     .buttons {
-      --btn: calc(var(--pad-size) * 0.45);
       --cluster-dy: var(--pad-buttons-dy, 0);
+      --cluster-foot: var(--buttons-foot);
+      --arm: calc(var(--btn) * 0.885);
+      --cluster-w: calc(var(--arm) * 2 + var(--btn));
+      --cluster-h: var(--cluster-w);
+      width: var(--cluster-w);
       right: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-right) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-right) + env(safe-area-inset-right) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
-      display: grid;
-      grid-template: repeat(2, 1fr) / repeat(2, 1fr);
-      gap: 10%;
     }
+
+    .buttons button {
+      position: absolute;
+      width: var(--btn);
+      height: var(--btn);
+    }
+
+    .buttons button[data-button="confirm"] { left: var(--arm); bottom: 0; }
+    .buttons button[data-button="cancel"] { right: 0; bottom: var(--arm); }
+    .buttons button[data-button="sub"] { left: 0; bottom: var(--arm); }
+    .buttons button[data-button="dash"] { left: var(--arm); top: 0; }
 
     /* A row along the bottom edge: Confirm nearest the corner, then Cancel, Sub and Dash going
        inward (the order flips with the hand, as the corner does). */
@@ -594,6 +655,10 @@
       aspect-ratio: auto;
       display: flex;
       gap: calc(var(--btn) * 0.1);
+    }
+
+    :root[data-pad-arrangement="row"] .buttons button[data-button] {
+      position: static;
     }
 
     :root[data-pad-arrangement="row"] .buttons button {
@@ -624,10 +689,9 @@
       display: block;
     }
 
-    :root[data-pad-arrangement="arc"] .buttons button {
-      position: absolute;
-      width: var(--btn);
-      height: var(--btn);
+    :root[data-pad-arrangement="arc"] .buttons button[data-button] {
+      left: auto;
+      top: auto;
     }
 
     :root[data-pad-arrangement="arc"] .buttons button[data-button="cancel"] { right: var(--arm); bottom: 0; }
@@ -665,9 +729,12 @@
     .buttons button {
       margin: 0;
       padding: 0;
+      border: 1.5px solid var(--pad-ring);
       border-radius: 50%;
-      color: var(--pad-label);
-      font: 600 calc(var(--pad-size) / 8) / 1 system-ui, sans-serif;
+      background: var(--pad-disc);
+      color: var(--pad-ink);
+      font: 600 calc(var(--btn) * 0.33) / 1 system-ui, sans-serif;
+      transition: transform 60ms ease-out, background-color 60ms ease-out;
     }
 
     /* The game's input box takes the keyboard through this hidden input,
@@ -897,17 +964,33 @@
 
   <!-- Touch alternatives to the keyboard keys; out of the tab order and
        hidden from assistive technology, which use the keyboard. -->
+  <!-- As tall as the screen's unsafe top (a camera cutout): the game hangs its quick bar below
+       it. -->
+  <div id="safe-top" aria-hidden="true"></div>
+
   <div id="touch-pad" aria-hidden="true">
     <div class="pad-cluster dpad" data-dpad>
-      <span class="dpad-corner" data-corner="up left">◆</span>
+      <svg class="dpad-disc" viewBox="-70 -70 140 140" focusable="false">
+        <circle class="dpad-base" r="69.25"/>
+        <g class="dpad-lit">
+          <path class="dpad-wedge" d="M0 0 L49.5 -49.5 A70 70 0 0 1 49.5 49.5 Z"/>
+          <path class="dpad-glow" d="M48.4 -48.4 A68.5 68.5 0 0 1 48.4 48.4"/>
+          <path class="dpad-arc" d="M48.4 -48.4 A68.5 68.5 0 0 1 48.4 48.4"/>
+        </g>
+        <polyline class="dpad-chevron" data-toward="up" points="-6,-54 0,-60 6,-54"/>
+        <polyline class="dpad-chevron" data-toward="right" points="54,-6 60,0 54,6"/>
+        <polyline class="dpad-chevron" data-toward="down" points="-6,54 0,60 6,54"/>
+        <polyline class="dpad-chevron" data-toward="left" points="-54,-6 -60,0 -54,6"/>
+        <circle class="dpad-dot" data-dot="up right" cx="38.2" cy="-38.2" r="2"/>
+        <circle class="dpad-dot" data-dot="down right" cx="38.2" cy="38.2" r="2"/>
+        <circle class="dpad-dot" data-dot="down left" cx="-38.2" cy="38.2" r="2"/>
+        <circle class="dpad-dot" data-dot="up left" cx="-38.2" cy="-38.2" r="2"/>
+      </svg>
       <span class="dpad-arm" data-arm="up">▲</span>
-      <span class="dpad-corner" data-corner="up right">◆</span>
       <span class="dpad-arm" data-arm="left">◀</span>
       <span class="dpad-hub"></span>
       <span class="dpad-arm" data-arm="right">▶</span>
-      <span class="dpad-corner" data-corner="down left">◆</span>
       <span class="dpad-arm" data-arm="down">▼</span>
-      <span class="dpad-corner" data-corner="down right">◆</span>
       <span class="dpad-knob"></span>
     </div>
     <div class="pad-cluster buttons">
@@ -1287,6 +1370,9 @@
         for (const name of directions) if (!held.includes(name)) current?.touch(name, true);
         held = directions;
         dpad.dataset.dir = directions.join(" ");
+        const across = Number(directions.includes("right")) - Number(directions.includes("left"));
+        const down = Number(directions.includes("down")) - Number(directions.includes("up"));
+        dpad.style.setProperty("--toward", `${Math.atan2(down, across)}rad`);
       };
       /** The eight sectors of 45 degrees, clockwise from the right (the y axis points down). */
       const EIGHT_WAY = [

@@ -652,8 +652,13 @@ impl MaskStore for PadTextures<'_> {
 
     fn create(&mut self, rect: PixelRect, mask: &[u8]) -> PadImage {
         let size = (rect.width, rect.height);
-        let texture = create_texture(self.device, "hud mask", size, wgpu::TextureFormat::Rg8Unorm);
-        write_texture(self.queue, &texture, size, 2, mask);
+        let texture = create_texture(
+            self.device,
+            "hud mask",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        write_texture(self.queue, &texture, size, 4, mask);
         let uniforms = uniform_buffer(self.device, "hud uniforms", size_of::<HudUniforms>());
         #[allow(clippy::cast_precision_loss)]
         let data = HudUniforms {
@@ -686,7 +691,7 @@ impl MaskStore for PadTextures<'_> {
             width: area.width,
             height: area.height,
         };
-        write_region(self.queue, texture, rect, 2, mask);
+        write_region(self.queue, texture, rect, 4, mask);
     }
 
     fn stick(&mut self, stick: &Stick) -> PadImage {

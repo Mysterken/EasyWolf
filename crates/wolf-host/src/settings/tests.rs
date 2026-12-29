@@ -1245,7 +1245,7 @@ fn the_automatic_style_follows_the_directions_of_the_hero() {
     assert_eq!(PlayerSettings::default().dpad_style, auto);
     assert_eq!(auto.for_hero_directions(8), DpadStyle::Octagon8Way);
     for other in [0, 4, 6] {
-        assert_eq!(auto.for_hero_directions(other), DpadStyle::Cross4Way);
+        assert_eq!(auto.for_hero_directions(other), DpadStyle::Automatic);
     }
     assert_eq!(
         DpadStyle::Joystick.for_hero_directions(8),

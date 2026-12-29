@@ -148,13 +148,13 @@ impl SettingText for PadLayout {
 /// The directional control presented on touch screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DpadStyle {
-    /// The cross or the octagon, as the running game moves its hero
+    /// The round pad, with diagonals or without, as the running game moves its hero
     /// ([`Self::for_hero_directions`]).
     #[default]
     Automatic,
     /// Classic 4-directional cross (Up, Down, Left, Right).
     Cross4Way,
-    /// 8-directional faceted D-pad supporting true diagonal hero movement.
+    /// The round pad read in eight directions, for true diagonal hero movement.
     Octagon8Way,
     /// Virtual analog joystick with a thumb knob and a dead zone.
     Joystick,
@@ -172,13 +172,13 @@ text_enum!(DpadStyle {
 
 impl DpadStyle {
     /// The control to draw and read for a game whose hero moves in `directions` directions
-    /// (Game.dat's "Character Movement Direction"; 4 with no game): [`Self::Automatic`] is the
-    /// octagon at 8 and the cross otherwise, every other style itself.
+    /// (Game.dat's "Character Movement Direction"; 4 with no game): [`Self::Automatic`] reads
+    /// eight directions ([`Self::Octagon8Way`]) at 8 and four ([`Self::Automatic`] itself, the
+    /// round pad without its diagonals) otherwise, every other style is itself.
     #[must_use]
     pub fn for_hero_directions(self, directions: u8) -> Self {
         match self {
             Self::Automatic if directions == 8 => Self::Octagon8Way,
-            Self::Automatic => Self::Cross4Way,
             style => style,
         }
     }

@@ -402,14 +402,14 @@ fn a_finger_on_a_control_of_the_gamepad_is_not_the_mouse() {
     let mut app = rendered();
     app.on_resize(PhysicalSize::new(1280, 720));
     let dpad = app.tracker().layout().dpad;
-    let (x, y) = (dpad.x, dpad.y - dpad.radius * 0.5);
+    let (x, y) = (dpad.x + dpad.radius * 0.5, dpad.y);
     assert!(
         app.map_point(x, y).is_some_and(|at| at.inside),
         "over the game"
     );
     app.on_touch(1, TouchPhase::Started, x, y);
     hold(&mut app);
-    assert!(app.host().input.up);
+    assert!(app.host().input.right);
     assert!(!app.host().input.mouse.left);
     // Sliding onto the rest of the game does not make it one.
     let (gx, gy) = screen_of(&app, GAME);
@@ -5811,11 +5811,11 @@ mod automatic_control {
     fn the_pad_follows_the_directions_of_the_game() {
         let mut app = app();
         app.apply_settings();
-        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker.options().style, DpadStyle::Automatic);
         moves_in(&mut app, 8);
         assert_eq!(app.tracker.options().style, DpadStyle::Octagon8Way);
         moves_in(&mut app, 4);
-        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker.options().style, DpadStyle::Automatic);
     }
 
     #[test]
@@ -5826,7 +5826,7 @@ mod automatic_control {
         app.on_touch(1, TouchPhase::Started, dpad.x + dpad.radius * 0.6, dpad.y);
         assert!(app.tracker.holds_dpad());
         moves_in(&mut app, 8);
-        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker.options().style, DpadStyle::Automatic);
         app.on_touch(1, TouchPhase::Ended, dpad.x, dpad.y);
         app.apply_settings();
         assert_eq!(app.tracker.options().style, DpadStyle::Octagon8Way);
@@ -6051,8 +6051,9 @@ mod settings_wiring {
     fn the_directional_style_follows_the_settings() {
         use wolf_host::DpadStyle;
         let (app, _kept) = app_with(None);
-        assert_eq!(app.tracker().options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker().options().style, DpadStyle::Automatic);
         for (text, style) in [
+            ("cross_4way", DpadStyle::Cross4Way),
             ("octagon_8way", DpadStyle::Octagon8Way),
             ("8way", DpadStyle::Octagon8Way),
             ("joystick", DpadStyle::Joystick),

@@ -188,13 +188,19 @@ fn controls_stop_growing_past_the_thumb_limit() {
 #[test]
 fn buttons_form_a_diamond() {
     let l = HudLayout::new(W, H);
-    // Confirm below, Sub above, Cancel left, Dash right of the middle.
-    assert_eq!(l.confirm.x, l.sub.x);
-    assert_eq!(l.cancel.y, l.dash.y);
-    assert!(l.sub.y < l.cancel.y && l.cancel.y < l.confirm.y);
-    assert!(l.cancel.x < l.sub.x && l.sub.x < l.dash.x);
-    let spacing = l.confirm.y - l.cancel.y;
-    assert!((l.dash.x - l.sub.x - spacing).abs() < 1e-9);
+    // As on a controller: Confirm below, Cancel right, Sub left, Dash above, one distance apart.
+    assert_eq!(l.confirm.x, l.dash.x);
+    assert_eq!(l.cancel.y, l.sub.y);
+    assert!(l.dash.y < l.cancel.y && l.cancel.y < l.confirm.y);
+    assert!(l.sub.x < l.dash.x && l.dash.x < l.cancel.x);
+    let arm = l.confirm.y - l.cancel.y;
+    for reach in [
+        l.cancel.x - l.confirm.x,
+        l.confirm.x - l.sub.x,
+        l.cancel.y - l.dash.y,
+    ] {
+        assert!((reach - arm).abs() < 1e-9);
+    }
 }
 
 #[test]
@@ -668,9 +674,9 @@ fn left_handed_swaps_the_clusters_and_keeps_each_whole() {
     assert!((left.confirm.x - (f64::from(W) - right.confirm.x)).abs() < 1e-9);
     assert_eq!(left.dpad.y, right.dpad.y);
     assert_eq!(left.dpad.radius, right.dpad.radius);
-    // The diamond keeps its shape: Cancel left of Confirm's column, Dash right of it.
-    assert!(left.cancel.x < left.confirm.x && left.confirm.x < left.dash.x);
-    assert_eq!(left.sub.x, left.confirm.x);
+    // The diamond keeps its shape: Sub left of Confirm's column, Cancel right of it.
+    assert!(left.sub.x < left.confirm.x && left.confirm.x < left.cancel.x);
+    assert_eq!(left.dash.x, left.confirm.x);
     // The same margins from the edges, on the other side.
     assert!(
         (left.dpad.x + left.dpad.radius - (f64::from(W) - (right.dpad.x - right.dpad.radius)))

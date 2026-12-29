@@ -1,9 +1,10 @@
 //! The on-screen gamepad drawn over the game, straight into softbuffer's
-//! `0x00RRGGBB` pixels: a glassmorphic directional control (a cross, an octagon or a joystick,
-//! by the player's [`DpadStyle`]) and four round buttons with vector glyphs. Controls are frosted
-//! acrylic when idle and illuminated glass, pressed in a little, when held.
+//! `0x00RRGGBB` pixels: the directional control (a round pad with a thin ring by default, a cross
+//! or a joystick by the player's [`DpadStyle`]) and four equal round buttons with vector glyphs.
+//! What is held lights in amber. One fill reads as a faint pane on the black beside the game and
+//! as dark glass over it.
 
-use std::f64::consts::{FRAC_PI_4, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use wolf_core::Direction;
 use wolf_host::DpadStyle;
@@ -13,8 +14,29 @@ use crate::input::{Circle, DpadDirections, HudLayout, PadMode, TouchControl, Tou
 
 pub(crate) mod custom;
 
-/// Idle control fills: subtle frosted acrylic.
-const IDLE_FILL: [u8; 4] = [20, 20, 26, 65];
+/// The round pad and the buttons at rest: black and white mixed, so the disc is a faint light
+/// pane on black and see-through dark glass over the game.
+const DISC_FILL: [u8; 4] = [32, 32, 32, 102];
+/// The thin ring around the round pad and the buttons.
+const DISC_RIM: [u8; 4] = [255, 255, 255, 71];
+/// The lettering of a button.
+const INK: [u8; 4] = [248, 250, 252, 255];
+/// A chevron of the round pad beside no held direction, and beside one.
+const CHEVRON: [u8; 4] = [248, 250, 252, 140];
+const CHEVRON_NEAR: [u8; 4] = [248, 250, 252, 184];
+/// A diagonal's dot at rest.
+const DOT: [u8; 4] = [248, 250, 252, 89];
+/// What is held: the arc and the held dot, the wedge under them, their glow, a held button.
+const AMBER: [u8; 4] = [245, 185, 66, 255];
+const AMBER_WEDGE: [u8; 4] = [245, 185, 66, 26];
+const AMBER_GLOW: [u8; 4] = [245, 185, 66, 60];
+const AMBER_FILL: [u8; 4] = [245, 185, 66, 72];
+/// The width of a thin line of the round pad and the buttons, as a fraction of its radius: the
+/// 1.5 logical pixels of a 70 pixel pad.
+const LINE: f64 = 0.0214;
+
+/// Idle control fills of the cross and the joystick: subtle frosted acrylic.
+const IDLE_FILL: [u8; 4] = [20, 20, 20, 65];
 /// The lighter pane inside an idle control.
 const IDLE_INNER_FILL: [u8; 4] = [255, 255, 255, 28];
 /// One-pixel rim of an idle control.
@@ -246,6 +268,50 @@ impl Canvas<'_> {
         }
     }
 
+    /// Fills the part of the disc of `radius` around `centre` within `half` of the angle `toward`.
+    fn wedge(&mut self, (cx, cy): (f64, f64), radius: f64, toward: f64, half: f64, rgba: [u8; 4]) {
+        let reach = px(radius.ceil()) + 1;
+        for y in px(cy) - reach..=px(cy) + reach {
+            for x in px(cx) - reach..=px(cx) + reach {
+                let (dx, dy) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
+                let d = dx.hypot(dy);
+                let inside = (radius - d + 0.5).clamp(0.0, 1.0);
+                let across = (0.5 - (turn(dy.atan2(dx), toward) - half) * d).clamp(0.0, 1.0);
+                self.paint(x, y, rgba, inside * across);
+            }
+        }
+    }
+
+    /// Strokes the arc of `radius` around `centre` within `half` of the angle `toward`, `width`
+    /// pixels wide with round ends.
+    fn arc(
+        &mut self,
+        (cx, cy): (f64, f64),
+        radius: f64,
+        toward: f64,
+        half: f64,
+        width: f64,
+        rgba: [u8; 4],
+    ) {
+        let end = |angle: f64| (cx + angle.cos() * radius, cy + angle.sin() * radius);
+        let ends = [end(toward - half), end(toward + half)];
+        let reach = px((radius + width).ceil()) + 1;
+        for y in px(cy) - reach..=px(cy) + reach {
+            for x in px(cx) - reach..=px(cx) + reach {
+                let (fx, fy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let (dx, dy) = (fx - cx, fy - cy);
+                let d = if turn(dy.atan2(dx), toward) <= half {
+                    (dx.hypot(dy) - radius).abs()
+                } else {
+                    ends.iter()
+                        .map(|&(ex, ey)| (fx - ex).hypot(fy - ey))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                self.paint(x, y, rgba, width / 2.0 + 0.5 - d);
+            }
+        }
+    }
+
     /// Fills the rounded rectangle `[x0, x1) x [y0, y1)` whose ends are half circles (a capsule
     /// when it is longer than wide), with a `border` one pixel wide when given. The edge is
     /// anti-aliased.
@@ -289,56 +355,6 @@ impl Canvas<'_> {
                 };
                 let d = (sx - t * dx).hypot(sy - t * dy);
                 self.paint(x, y, rgba, width / 2.0 + 0.5 - d);
-            }
-        }
-    }
-
-    /// Fills the convex polygon `points` (in either winding), with a `border` one pixel wide when
-    /// given. The edge is anti-aliased.
-    fn polygon(&mut self, points: &[(f64, f64)], fill: [u8; 4], border: Option<[u8; 4]>) {
-        if points.len() < 3 {
-            return;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let count = points.len() as f64;
-        let middle = (
-            points.iter().map(|p| p.0).sum::<f64>() / count,
-            points.iter().map(|p| p.1).sum::<f64>() / count,
-        );
-        // Each edge as an outward unit normal and the offset of the line along it.
-        let edges: Vec<(f64, f64, f64)> = points
-            .iter()
-            .zip(points.iter().cycle().skip(1))
-            .filter_map(|(a, b)| {
-                let (ex, ey) = (b.0 - a.0, b.1 - a.1);
-                let length = ex.hypot(ey);
-                if length <= f64::EPSILON {
-                    return None;
-                }
-                let (mut nx, mut ny) = (ey / length, -ex / length);
-                if nx * (a.0 - middle.0) + ny * (a.1 - middle.1) < 0.0 {
-                    (nx, ny) = (-nx, -ny);
-                }
-                Some((nx, ny, nx * a.0 + ny * a.1))
-            })
-            .collect();
-        let reach = 1.0;
-        let x0 = px(points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min) - reach);
-        let x1 = px(points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) + reach);
-        let y0 = px(points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min) - reach);
-        let y1 = px(points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) + reach);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let (fx, fy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-                let sd = edges
-                    .iter()
-                    .map(|&(nx, ny, c)| nx * fx + ny * fy - c)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let coverage = (0.5 - sd).clamp(0.0, 1.0);
-                match border {
-                    Some(color) if sd > -1.0 => self.paint(x, y, color, coverage),
-                    _ => self.paint(x, y, fill, coverage),
-                }
             }
         }
     }
@@ -539,10 +555,9 @@ fn draw_dpad(canvas: &mut Canvas, layout: &HudLayout, view: &DpadView) {
 /// Draws the directional control of `style` on the circle `dpad`, as `view` holds it.
 pub(crate) fn draw_dpad_at(canvas: &mut Canvas, dpad: &Circle, style: DpadStyle, view: &DpadView) {
     match style {
-        DpadStyle::Automatic | DpadStyle::Cross4Way => {
-            draw_dpad_cross(canvas, dpad, view.directions);
-        }
-        DpadStyle::Octagon8Way => draw_dpad_octagon(canvas, dpad, view.directions),
+        DpadStyle::Automatic => draw_dpad_disc(canvas, dpad, view.directions, false),
+        DpadStyle::Octagon8Way => draw_dpad_disc(canvas, dpad, view.directions, true),
+        DpadStyle::Cross4Way => draw_dpad_cross(canvas, dpad, view.directions),
         DpadStyle::Joystick | DpadStyle::DynamicJoystick => {
             draw_shapes(canvas, &joystick_shapes(dpad, view.knob));
         }
@@ -610,86 +625,66 @@ fn draw_dpad_cross(canvas: &mut Canvas, dpad: &Circle, held: DpadDirections) {
     draw_hub(canvas, dpad);
 }
 
-/// The corner of the octagon between sector `k` and sector `k + 1`, `fraction` of the pad's
-/// radius from the middle. Sector 0 is centered on the right, and they run clockwise on the
-/// screen, 45 degrees each.
-fn octagon_corner(dpad: &Circle, k: i32, fraction: f64) -> (f64, f64) {
-    let angle = (f64::from(k) + 0.5) * FRAC_PI_4;
-    (
-        dpad.x + angle.cos() * dpad.radius * fraction,
-        dpad.y + angle.sin() * dpad.radius * fraction,
-    )
+/// The angle of the held directions on the screen, clockwise from the right; `None` for none.
+fn held_angle(held: DpadDirections) -> Option<f64> {
+    let across = i8::from(held.right) - i8::from(held.left);
+    let down = i8::from(held.down) - i8::from(held.up);
+    (across != 0 || down != 0).then(|| f64::from(down).atan2(f64::from(across)))
 }
 
-/// The sector a set of arrows lights: the cardinal or the diagonal; `None` for nothing.
-fn lit_sector(held: DpadDirections) -> Option<i32> {
-    match (held.up, held.down, held.left, held.right) {
-        (false, false, false, true) => Some(0),
-        (false, true, false, true) => Some(1),
-        (false, true, false, false) => Some(2),
-        (false, true, true, false) => Some(3),
-        (false, false, true, false) => Some(4),
-        (true, false, true, false) => Some(5),
-        (true, false, false, false) => Some(6),
-        (true, false, false, true) => Some(7),
-        _ => None,
-    }
+/// How far the angle `a` is from `b`, in `0..=PI`.
+fn turn(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(TAU);
+    d.min(TAU - d)
 }
 
-/// The faceted octagon: eight sectors of 45 degrees between etched dividers, a chevron on each
-/// cardinal facet and a diamond pip on each diagonal one. The sector that is held lights up, a
-/// whole wedge for a diagonal.
-fn draw_dpad_octagon(canvas: &mut Canvas, dpad: &Circle, held: DpadDirections) {
-    let outline: Vec<(f64, f64)> = (0..8).map(|k| octagon_corner(dpad, k, 1.0)).collect();
-    canvas.polygon(&outline, IDLE_FILL, Some(IDLE_RIM));
-    let inner: Vec<(f64, f64)> = (0..8).map(|k| octagon_corner(dpad, k, 0.9)).collect();
-    canvas.polygon(&inner, IDLE_INNER_FILL, None);
-
-    let lit = lit_sector(held);
-    if let Some(sector) = lit {
-        // The wedge between two dividers, from the hub to the rim.
-        let wedge = [
-            octagon_corner(dpad, sector - 1, HUB),
-            octagon_corner(dpad, sector - 1, 1.0),
-            octagon_corner(dpad, sector, 1.0),
-            octagon_corner(dpad, sector, HUB),
-        ];
-        canvas.polygon(&wedge, HELD_FILL, Some(HELD_RIM));
+/// The round pad: one disc with a thin ring, four chevrons and, where the hero may walk
+/// diagonally (`diagonals`), four dots between them. The held direction is a quarter of the ring
+/// in amber over a soft wedge.
+fn draw_dpad_disc(canvas: &mut Canvas, dpad: &Circle, held: DpadDirections, diagonals: bool) {
+    let (cx, cy, r) = (dpad.x, dpad.y, dpad.radius);
+    let line = (r * LINE).max(1.0);
+    canvas.disc(cx, cy, r, DISC_FILL, None);
+    canvas.ring(cx, cy, r - line / 2.0, line, DISC_RIM);
+    let lit = held_angle(held);
+    if let Some(angle) = lit {
+        canvas.wedge((cx, cy), r, angle, FRAC_PI_4, AMBER_WEDGE);
+        canvas.arc((cx, cy), r - line, angle, FRAC_PI_4, r * 0.1, AMBER_GLOW);
+        canvas.arc((cx, cy), r - line, angle, FRAC_PI_4, r * 0.043, AMBER);
     }
-    // Etched dividers between the sectors.
-    for k in 0..8 {
-        canvas.line(
-            octagon_corner(dpad, k, HUB),
-            octagon_corner(dpad, k, 0.97),
-            1.0,
-            IDLE_SPECULAR,
+    for quarter in 0..4 {
+        let angle = f64::from(quarter) * FRAC_PI_2;
+        let near = lit.is_some_and(|held| turn(held, angle) <= FRAC_PI_4 + 1e-9);
+        let ink = if near { CHEVRON_NEAR } else { CHEVRON };
+        let (ox, oy) = (angle.cos(), angle.sin());
+        let at = |out: f64, side: f64| {
+            (
+                cx + (ox * out - oy * side) * r,
+                cy + (oy * out + ox * side) * r,
+            )
+        };
+        let tip = at(0.857, 0.0);
+        canvas.strokes(
+            &[(at(0.771, 0.0857), tip), (tip, at(0.771, -0.0857))],
+            line,
+            ink,
         );
     }
-    for sector in 0..8 {
-        let angle = f64::from(sector) * FRAC_PI_4;
-        let toward = (angle.cos(), angle.sin());
-        let ink = if lit == Some(sector) {
-            HELD_LABEL
-        } else {
-            IDLE_LABEL
-        };
-        if sector % 2 == 0 {
-            draw_chevron(canvas, dpad, toward, 0.78, ink);
-        } else {
-            // A diamond pip.
-            let r = dpad.radius * 0.72;
-            let (px_, py_) = (dpad.x + toward.0 * r, dpad.y + toward.1 * r);
-            let k = dpad.radius * 0.045;
-            let diamond = [
-                (px_, py_ - k),
-                (px_ + k, py_),
-                (px_, py_ + k),
-                (px_ - k, py_),
-            ];
-            canvas.polygon(&diamond, ink, None);
-        }
+    if !diagonals {
+        return;
     }
-    draw_hub(canvas, dpad);
+    for quarter in 0..4 {
+        let angle = (f64::from(quarter) + 0.5) * FRAC_PI_2;
+        let on = lit.is_some_and(|held| turn(held, angle) < 1e-9);
+        let (size, ink) = if on { (0.0314, AMBER) } else { (0.0286, DOT) };
+        canvas.disc(
+            cx + angle.cos() * r * 0.771,
+            cy + angle.sin() * r * 0.771,
+            r * size,
+            ink,
+            None,
+        );
+    }
 }
 
 /// One disc or circle of the virtual joystick.
@@ -780,34 +775,35 @@ pub(crate) fn draw_shapes(canvas: &mut Canvas, shapes: &[StickShape]) {
 }
 
 pub(crate) fn draw_button(canvas: &mut Canvas, circle: Circle, glyph: Option<Glyph>, held: bool) {
-    let (radius, ink) = if held {
-        // The button sinks a little and its glass lights up.
-        canvas.disc(circle.x, circle.y, circle.radius * HALO, HELD_GLOW, None);
-        let radius = circle.radius * PRESS_DEPTH;
-        canvas.disc(circle.x, circle.y, radius, HELD_FILL, Some(HELD_RIM));
-        canvas.ring(circle.x, circle.y, radius * 0.82, 1.2, HELD_SPECULAR);
-        (radius, HELD_LABEL)
+    let line = (circle.radius * 0.058).max(1.0);
+    // A held button sinks a little and lights in amber.
+    let radius = if held {
+        canvas.disc(circle.x, circle.y, circle.radius * HALO, AMBER_GLOW, None);
+        circle.radius * PRESS_DEPTH
     } else {
-        canvas.disc(circle.x, circle.y, circle.radius, IDLE_FILL, Some(IDLE_RIM));
-        canvas.disc(
-            circle.x,
-            circle.y,
-            circle.radius * 0.9,
-            IDLE_INNER_FILL,
-            None,
-        );
-        canvas.ring(circle.x, circle.y, circle.radius * 0.85, 1.0, IDLE_SPECULAR);
-        (circle.radius, IDLE_LABEL)
+        circle.radius
     };
+    let (fill, rim) = if held {
+        (AMBER_FILL, AMBER)
+    } else {
+        (DISC_FILL, DISC_RIM)
+    };
+    canvas.disc(circle.x, circle.y, radius, fill, None);
+    canvas.ring(circle.x, circle.y, radius - line / 2.0, line, rim);
     if let Some(glyph) = glyph {
-        draw_glyph(canvas, (circle.x, circle.y), radius, glyph, ink);
+        draw_glyph(canvas, (circle.x, circle.y), radius, glyph);
     }
 }
 
 /// Prints `glyph` on a button of `radius` around `middle`.
-fn draw_glyph(canvas: &mut Canvas, middle: (f64, f64), radius: f64, glyph: Glyph, ink: [u8; 4]) {
-    let width = (radius * 0.12).max(1.5);
-    canvas.glyph(middle, glyph, radius * 0.9, width, ink);
+fn draw_glyph(canvas: &mut Canvas, middle: (f64, f64), radius: f64, glyph: Glyph) {
+    // The arrow is taller and drawn finer than the letters.
+    let (size, width) = if glyph == Glyph::Shift {
+        (0.71, 0.06)
+    } else {
+        (0.58, 0.08)
+    };
+    canvas.glyph(middle, glyph, radius * size, (radius * width).max(1.5), INK);
 }
 
 /// The distance from `point` to the segment from `from` to `to`.

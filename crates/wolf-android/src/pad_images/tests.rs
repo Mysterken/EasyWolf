@@ -54,7 +54,7 @@ impl MaskStore for Store {
     type Image = Image;
 
     fn create(&mut self, rect: PixelRect, mask: &[u8]) -> Image {
-        assert_eq!(mask.len(), rect.area() * 2);
+        assert_eq!(mask.len(), rect.area() * 4);
         self.created += 1;
         Image {
             rect,
@@ -65,12 +65,12 @@ impl MaskStore for Store {
     }
 
     fn write(&mut self, image: &Image, area: PixelRect, mask: &[u8]) {
-        assert_eq!(mask.len(), area.area() * 2);
+        assert_eq!(mask.len(), area.area() * 4);
         self.written += area.area();
         let mut texels = image.texels.borrow_mut();
-        let row = image.rect.width as usize * 2;
-        for (y, line) in mask.chunks_exact(area.width as usize * 2).enumerate() {
-            let at = (area.y as usize + y) * row + area.x as usize * 2;
+        let row = image.rect.width as usize * 4;
+        for (y, line) in mask.chunks_exact(area.width as usize * 4).enumerate() {
+            let at = (area.y as usize + y) * row + area.x as usize * 4;
             texels[at..at + line.len()].copy_from_slice(line);
         }
     }
@@ -122,27 +122,29 @@ fn composed<'a>(
     quads: impl Iterator<Item = Drawn<'a, Image>>,
     region: PixelRect,
 ) -> (Vec<u8>, Vec<bool>) {
-    let mut all = vec![0_u8; region.area() * 2];
+    let mut all = vec![0_u8; region.area() * 4];
     let mut painted = vec![0_u8; region.area()];
     for quad in quads {
         let texels = quad.image.texels.borrow();
         let r = quad.rect;
         for y in 0..r.height {
             for x in 0..r.width {
-                let from = (y * r.width + x) as usize * 2;
-                let (gray, coverage) = (texels[from], texels[from + 1]);
+                let from = (y * r.width + x) as usize * 4;
+                let texel = &texels[from..from + 4];
                 let (sx, sy) = (r.x + x, r.y + y);
-                if (gray, coverage) == (0, 0) || quad.cut.is_some_and(|c| !c.contains(sx, sy)) {
+                if texel == [0; 4] || quad.cut.is_some_and(|c| !c.contains(sx, sy)) {
                     continue;
                 }
                 assert!(region.contains(sx, sy), "painted outside the cluster");
                 let to = ((sy - region.y) * region.width + sx - region.x) as usize;
+                let coverage = texel[3];
                 let under = |below: u8| {
                     let value = (u32::from(below) * u32::from(255 - coverage) + 127) / 255;
                     u8::try_from(value).unwrap_or(u8::MAX)
                 };
-                all[to * 2] = gray.saturating_add(under(all[to * 2]));
-                all[to * 2 + 1] = coverage.saturating_add(under(all[to * 2 + 1]));
+                for (below, &above) in all[to * 4..to * 4 + 4].iter_mut().zip(texel) {
+                    *below = above.saturating_add(under(*below));
+                }
                 painted[to] = painted[to].saturating_add(1);
             }
         }
@@ -162,10 +164,10 @@ fn assert_composes<'a>(
     let (all, several) = composed(quads, region);
     for (at, several) in several.into_iter().enumerate() {
         assert!(layered || !several, "{what}: two images paint texel {at}");
-        let (got, want) = (&all[at * 2..at * 2 + 2], &mask[at * 2..at * 2 + 2]);
+        let (got, want) = (&all[at * 4..at * 4 + 4], &mask[at * 4..at * 4 + 4]);
         let slack = if several { 2 } else { 0 };
         assert!(
-            got[0].abs_diff(want[0]) <= slack && got[1].abs_diff(want[1]) <= slack,
+            got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= slack),
             "{what}: texel {at} is {got:?}, not {want:?}"
         );
     }

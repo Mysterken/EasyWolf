@@ -217,11 +217,11 @@ thread_local! {
 
 /// The texels of `area` in a mask `width` texels wide.
 fn cut(mask: &[u8], width: u32, area: PixelRect) -> Vec<u8> {
-    let row = width as usize * 2;
-    let line = area.width as usize * 2;
-    let mut out = Vec::with_capacity(area.area() * 2);
+    let row = width as usize * 4;
+    let line = area.width as usize * 4;
+    let mut out = Vec::with_capacity(area.area() * 4);
     for y in area.y as usize..(area.y + area.height) as usize {
-        let start = y * row + area.x as usize * 2;
+        let start = y * row + area.x as usize * 4;
         out.extend_from_slice(&mask[start..start + line]);
     }
     out
@@ -232,10 +232,10 @@ fn cut(mask: &[u8], width: u32, area: PixelRect) -> Vec<u8> {
 fn differing(a: &[u8], b: &[u8], width: u32) -> Option<PixelRect> {
     let mut bounds: Option<(u32, u32, u32, u32)> = None;
     for (at, (a, b)) in a
-        .as_chunks::<2>()
+        .as_chunks::<4>()
         .0
         .iter()
-        .zip(b.as_chunks::<2>().0)
+        .zip(b.as_chunks::<4>().0)
         .enumerate()
     {
         if a != b {
@@ -369,7 +369,7 @@ impl<T> Patch<T> {
 
     /// Whether there is room to keep one more look without dropping another.
     fn has_room(&self) -> bool {
-        let next = self.spec.rect.area() * 2;
+        let next = self.spec.rect.area() * 4;
         self.shared
             .as_ref()
             .is_none_or(|shared| shared.kept() + next <= KEPT_BUDGET)
@@ -815,7 +815,7 @@ impl<T> PadImages<T> {
                 .shared
                 .as_ref()
                 .map_or(0, |shared| shared.base.len() + shared.kept());
-            (gpu + images * patch.spec.rect.area() * 2, cpu + kept)
+            (gpu + images * patch.spec.rect.area() * 4, cpu + kept)
         })
     }
 }

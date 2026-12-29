@@ -5,6 +5,8 @@
 
 use wolf_host::pack_config::{ButtonArrangement, TouchLayoutConfig};
 
+use super::{BUTTON_RADIUS, DIAMOND_ARM, DPAD_RADIUS, MAX_UNIT};
+
 /// The action buttons' centres, in the order of `TouchControl::BUTTONS`: Confirm, Cancel, Sub,
 /// Dash.
 pub(super) type ButtonCentres = [(f64, f64); 4];
@@ -17,6 +19,65 @@ const ARC_DEGREES: [f64; 4] = [30.0, 0.0, 60.0, 90.0];
 /// The distance between neighbours of a row, in button spacings (a little over touching).
 const ROW_PITCH: f64 = 1.1;
 
+/// Where the pad and the diamond rest before a pack's offsets, for a right-handed player: the
+/// design's places on a phone of 390 logical pixels across.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Places {
+    /// The length the fractions below are of: the shorter side, up to [`MAX_UNIT`].
+    pub unit: f64,
+    /// The D-pad's middle.
+    pub dpad: (f64, f64),
+    /// The diamond's middle.
+    pub buttons: (f64, f64),
+    pub dpad_radius: f64,
+    pub button_radius: f64,
+    /// The gap between an arc or a row and the screen's edges.
+    pub margin: f64,
+}
+
+impl Places {
+    /// The places in a `width` x `height` window at `size` times the standard size. Controls too
+    /// wide to stand side by side are made as small as it takes.
+    pub(super) fn of(width: f64, height: f64, size: f64) -> Self {
+        let unit = width.min(height).min(MAX_UNIT);
+        let upright = height > width;
+        let of = |(wide, tall): (f64, f64)| if upright { tall } else { wide } * unit;
+        // From the edges to the D-pad's and the diamond's outer rim, and how high their middles
+        // sit upright.
+        let (left, right) = (
+            of((11.0 / 390.0, 17.0 / 390.0)),
+            of((9.0 / 390.0, 12.0 / 390.0)),
+        );
+        let (dpad, button) = (of(DPAD_RADIUS), of(BUTTON_RADIUS));
+        let reach = button * (DIAMOND_ARM + 1.0);
+        let shrink = ((width - left - right) / (2.0 * (dpad + reach) * size)).min(1.0);
+        let size = size * shrink;
+        let (dpad_radius, button_radius) = (dpad * size, button * size);
+        let reach = button_radius * (DIAMOND_ARM + 1.0);
+        let (dpad_y, buttons_y) = if upright {
+            // Lower on a short screen, so a 4:3 game in its middle stays clear.
+            let under_game = height / 2.0 - width * 3.0 / 8.0 - reach;
+            let lift = under_game
+                .max(reach + unit * 12.0 / 390.0)
+                .min(unit * 120.0 / 390.0);
+            (height - lift, height - lift)
+        } else {
+            (
+                height - unit * 12.0 / 390.0 - dpad_radius,
+                height - unit * 10.0 / 390.0 - reach,
+            )
+        };
+        Self {
+            unit,
+            dpad: (left + dpad_radius, dpad_y.min(height - dpad_radius)),
+            buttons: (width - right - reach, buttons_y.min(height - reach)),
+            dpad_radius,
+            button_radius,
+            margin: unit * 11.0 / 390.0,
+        }
+    }
+}
+
 /// What the placement of the controls needs of the window and the settings.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Frame {
@@ -26,8 +87,10 @@ pub(super) struct Frame {
     pub margin: f64,
     /// The buttons' radius.
     pub radius: f64,
-    /// Twice the radius: the diamond's arm, the arc's and the row's unit.
+    /// Twice the radius: the arc's and the row's unit.
     pub spacing: f64,
+    /// From the diamond's middle to each of its buttons.
+    pub arm: f64,
     pub left_handed: bool,
 }
 
@@ -104,7 +167,11 @@ fn cluster(
     // Inward is toward the other side of the screen: left for the right-handed.
     let inward = -frame.side();
     match arrangement {
-        ButtonArrangement::Diamond => (diamond_centre, [(0.0, s), (-s, 0.0), (0.0, -s), (s, 0.0)]),
+        // As on a controller: Confirm below, Cancel to the right, Sub to the left, Dash above.
+        ButtonArrangement::Diamond => {
+            let a = frame.arm;
+            (diamond_centre, [(0.0, a), (a, 0.0), (-a, 0.0), (0.0, -a)])
+        }
         ButtonArrangement::Arc => {
             let arm = ARC_RADIUS * s;
             let at = |degrees: f64| {

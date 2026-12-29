@@ -324,7 +324,7 @@ mod tests {
         assert!(!look.left_handed);
         assert!(look.shows_controls());
         assert_eq!(look.layout_name(), "classic");
-        assert_eq!(look.style_name(), "cross_4way");
+        assert_eq!(look.style_name(), "automatic");
         assert!(look.shows_dpad());
     }
 
@@ -332,7 +332,7 @@ mod tests {
     fn the_automatic_pad_looks_like_the_way_the_game_moves() {
         let settings = PlayerSettings::default();
         assert_eq!(PadLook::for_game(&settings, 8).style_name(), "octagon_8way");
-        assert_eq!(PadLook::for_game(&settings, 4).style_name(), "cross_4way");
+        assert_eq!(PadLook::for_game(&settings, 4).style_name(), "automatic");
         let chosen = PlayerSettings {
             dpad_style: DpadStyle::Cross4Way,
             ..PlayerSettings::default()

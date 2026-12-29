@@ -125,15 +125,18 @@ fn held_within(value: f64, low: f64, high: f64) -> f64 {
 }
 
 /// How a control of `spec` sits against the window: its half extents as `(across, down)`.
-fn extent_of(spec: &TouchControlSpec, unit: f64, options: &PadOptions) -> (f64, f64) {
+fn extent_of(spec: &TouchControlSpec, screen: (u32, u32), options: &PadOptions) -> (f64, f64) {
+    let unit = unit_of(f64::from(screen.0), f64::from(screen.1));
+    let upright = screen.1 > screen.0;
+    let of = |(wide, tall): (f64, f64)| if upright { tall } else { wide };
     let size = options.size_factor() * f64::from(spec.scale);
     match &spec.kind {
         TouchControlKind::Dpad => {
-            let radius = unit * DPAD_RADIUS * size;
+            let radius = unit * of(DPAD_RADIUS) * size;
             (radius, radius)
         }
         TouchControlKind::Button { shape, .. } => {
-            let radius = unit * BUTTON_RADIUS * size;
+            let radius = unit * of(BUTTON_RADIUS) * size;
             match shape {
                 ButtonShape::Circle => (radius, radius),
                 ButtonShape::Pill => (radius * PILL_HALF_LENGTH, radius * PILL_HALF_HEIGHT),
@@ -146,7 +149,7 @@ fn extent_of(spec: &TouchControlSpec, unit: f64, options: &PadOptions) -> (f64, 
 pub fn place(spec: &TouchControlSpec, screen: (u32, u32), options: &PadOptions) -> PadItem {
     let (w, h) = (f64::from(screen.0), f64::from(screen.1));
     let unit = unit_of(w, h);
-    let (half_width, half_height) = extent_of(spec, unit, options);
+    let (half_width, half_height) = extent_of(spec, screen, options);
     let ((ax, ay), (sx, sy)) = anchor_point(spec.anchor, w, h);
     let inset = unit * MARGIN * EDGE_INSET;
     let x = held_within(

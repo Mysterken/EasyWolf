@@ -48,19 +48,22 @@ pub use custom_touch::{
 /// Fraction of the D-pad radius, from its center, where no direction is read.
 pub const DEAD_ZONE: f64 = 0.15;
 
-/// The D-pad's radius as a fraction of the shorter screen side.
-const DPAD_RADIUS: f64 = 0.20;
+/// The D-pad's radius as a fraction of the shorter screen side, on a screen wider than tall and
+/// on one taller than wide.
+const DPAD_RADIUS: (f64, f64) = (70.0 / 390.0, 75.0 / 390.0);
 /// An action button's radius, same unit.
-const BUTTON_RADIUS: f64 = 0.075;
-/// Center distance from the diamond's middle to each button, in button radii.
+const BUTTON_RADIUS: (f64, f64) = (26.0 / 390.0, 30.0 / 390.0);
+/// The distance from the diamond's middle to each button, in button radii.
+const DIAMOND_ARM: f64 = 46.0 / 26.0;
+/// The distance between neighbours of the arc and the row, in button radii.
 const BUTTON_SPACING: f64 = 2.0;
-/// Gap between a control and the screen edge, as a fraction of the shorter side.
+/// Gap between a custom control and the screen edge, as a fraction of the shorter side.
 const MARGIN: f64 = 0.04;
 /// The longest side the controls are sized from, in pixels: a thumb does not
 /// double when a foldable opens.
 const MAX_UNIT: f64 = 1080.0;
-/// A touch within this many button radii of a button's center presses it; the
-/// buttons are `BUTTON_SPACING` radii apart, so the nearest one wins.
+/// A touch within this many button radii of a button's center presses it; neighbours are
+/// farther apart than that, so the nearest one wins.
 const BUTTON_HIT: f64 = 1.3;
 
 /// The arrows a finger on the D-pad holds: one for a cardinal, two for a diagonal.
@@ -429,34 +432,28 @@ impl HudLayout {
     /// circles are laid out whatever the layout; `visible` says whether they count.
     pub fn with_options(width: u32, height: u32, options: &PadOptions) -> Self {
         let (w, h) = (f64::from(width), f64::from(height));
-        let unit = w.min(h).min(MAX_UNIT);
-        let margin = unit * MARGIN;
-        let size = options.size_factor();
-        let dpad_radius = unit * DPAD_RADIUS * size;
-        let radius = unit * BUTTON_RADIUS * size;
-        let spacing = radius * BUTTON_SPACING;
-
-        // The edge-to-middle distance of each cluster: the D-pad's radius, and the diamond's
-        // `spacing + radius`.
-        let diamond = spacing + radius;
+        let places = touch_layout::Places::of(w, h, options.size_factor());
+        let radius = places.button_radius;
+        let dpad_radius = places.dpad_radius;
         let (dpad_x, cx) = if options.left_handed {
-            (w - margin - dpad_radius, margin + diamond)
+            (w - places.dpad.0, w - places.buttons.0)
         } else {
-            (margin + dpad_radius, w - margin - diamond)
+            (places.dpad.0, places.buttons.0)
         };
         let frame = touch_layout::Frame {
             width: w,
             height: h,
-            margin,
+            margin: places.margin,
             radius,
-            spacing,
+            spacing: radius * BUTTON_SPACING,
+            arm: radius * DIAMOND_ARM,
             left_handed: options.left_handed,
         };
         let (dpad_x, dpad_y) = touch_layout::place_dpad(
             &frame,
             &options.touch_layout,
-            unit,
-            (dpad_x, h - margin - dpad_radius),
+            places.unit,
+            (dpad_x, places.dpad.1),
             dpad_radius,
         );
         let dpad = Circle {
@@ -467,8 +464,8 @@ impl HudLayout {
         let buttons = touch_layout::place_buttons(
             &frame,
             &options.touch_layout,
-            unit,
-            (cx, h - margin - diamond),
+            places.unit,
+            (cx, places.buttons.1),
         )
         .map(|(x, y)| Circle { x, y, radius });
         Self {
@@ -1266,6 +1263,8 @@ impl TouchTracker {
 
 #[cfg(test)]
 mod custom_tests;
+#[cfg(test)]
+mod design_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

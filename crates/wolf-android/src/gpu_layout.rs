@@ -366,8 +366,8 @@ impl HudState {
     }
 
     /// The whole cluster drawn at once over `region`: what the patches of
-    /// [`crate::pad_images`] are held to. Two bytes per pixel, rows from the top: the premultiplied
-    /// gray and the coverage (see the module's notes), found from the gamepad drawn over black
+    /// [`crate::pad_images`] are held to. Four bytes per pixel, rows from the top: the
+    /// premultiplied colour and the coverage, found from the gamepad drawn over black
     /// and over white by the code the softbuffer path draws it with.
     #[cfg(test)]
     pub(crate) fn mask(&self, region: PixelRect) -> Vec<u8> {
@@ -400,7 +400,7 @@ impl HudState {
     #[cfg(test)]
     pub(crate) fn custom_mask(&self, index: usize, region: PixelRect) -> Vec<u8> {
         let Some(view) = self.custom.as_deref().and_then(|items| items.get(index)) else {
-            return vec![0; region.area() * 2];
+            return vec![0; region.area() * 4];
         };
         let mut moved = view.clone();
         moved.item.circle.x -= f64::from(region.x);
@@ -411,9 +411,10 @@ impl HudState {
     }
 }
 
-/// The gray and the coverage of what `draw` paints on a `region` sized canvas whose first pixel
-/// is the drawing's `origin`, two bytes per pixel: drawn over black and over white, which tells
-/// the two apart.
+/// The colour and the coverage of what `draw` paints on a `region` sized canvas whose first
+/// pixel is the drawing's `origin`, four bytes per pixel: red, green and blue premultiplied by
+/// the coverage, which is what the drawing over black gives, and the coverage, which the drawing
+/// over white tells apart from it.
 pub(crate) fn mask_of(
     region: PixelRect,
     (x, y): (i32, i32),
@@ -424,16 +425,15 @@ pub(crate) fn mask_of(
     if let Some(canvas) = Canvas::new(&mut black, region.width, region.height) {
         draw(&mut canvas.with_origin(x, y).with_twin(&mut white));
     }
-    // The red byte of `0x00RRGGBB`.
-    let red = |p: u32| p.to_le_bytes()[2];
     black
         .iter()
         .zip(&white)
         .flat_map(|(&black, &white)| {
-            let (gray, white) = (red(black), red(white));
-            // `white = 255 * (1 - a) + gray`, so `a = 255 - (white - gray)`.
-            let coverage = 255u8.saturating_sub(white.saturating_sub(gray));
-            [gray, coverage]
+            // The bytes of `0x00RRGGBB`, lowest first.
+            let [blue, green, red, _] = black.to_le_bytes();
+            // `white = 255 * (1 - a) + colour`, so `a = 255 - (white - colour)`.
+            let coverage = 255u8.saturating_sub(white.to_le_bytes()[2].saturating_sub(red));
+            [red, green, blue, coverage]
         })
         .collect()
 }
@@ -819,13 +819,13 @@ mod tests {
 
     /// The gamepad blended over `base` as the GPU does it: the mask's premultiplied gray over
     /// the picture by the mask's coverage.
-    fn composited(base: u32, gray: u8, coverage: u8) -> u32 {
-        let (gray, a) = (u32::from(gray), u32::from(coverage));
-        let mix = |shift: u32| {
+    fn composited(base: u32, texel: &[u8]) -> u32 {
+        let a = u32::from(texel[3]);
+        let mix = |channel: usize, shift: u32| {
             let below = (base >> shift) & 0xFF;
-            ((255 * gray + below * (255 - a) + 127) / 255).min(255) << shift
+            ((255 * u32::from(texel[channel]) + below * (255 - a) + 127) / 255).min(255) << shift
         };
-        mix(16) | mix(8) | mix(0)
+        mix(0, 16) | mix(1, 8) | mix(2, 0)
     }
 
     /// A tracker for `screen` with some controls held.
@@ -895,12 +895,12 @@ mod tests {
             } else {
                 state.mask(region)
             };
-            assert_eq!(mask.len(), region.area() * 2);
+            assert_eq!(mask.len(), region.area() * 4);
             for ry in 0..region.height {
                 for rx in 0..region.width {
                     let at = ((region.y + ry) * screen.0 + region.x + rx) as usize;
-                    let texel = (ry * region.width + rx) as usize * 2;
-                    gpu[at] = composited(BACKDROP, mask[texel], mask[texel + 1]);
+                    let texel = (ry * region.width + rx) as usize * 4;
+                    gpu[at] = composited(BACKDROP, &mask[texel..texel + 4]);
                 }
             }
         }
@@ -998,15 +998,15 @@ mod tests {
             (c.x - c.radius * 0.8 - f64::from(buttons.x)) as u32,
             (c.y - f64::from(buttons.y)) as u32,
         );
-        let texel = (ry * buttons.width + rx) as usize * 2;
-        let (gray, coverage) = (mask[texel], mask[texel + 1]);
-        assert!(coverage > 0, "the glass covers");
+        let texel = (ry * buttons.width + rx) as usize * 4;
+        let texel = &mask[texel..texel + 4];
+        assert!(texel[3] > 0, "the glass covers");
         let bright_backdrop = 0x00F0_F0F0;
-        let over = composited(bright_backdrop, gray, coverage);
+        let over = composited(bright_backdrop, texel);
         assert!(over < bright_backdrop, "the glass darkens a bright picture");
         let dark_backdrop = 0x0010_1010;
         assert!(
-            composited(dark_backdrop, gray, coverage) > dark_backdrop,
+            composited(dark_backdrop, texel) > dark_backdrop,
             "and the pane lightens a dark one"
         );
     }

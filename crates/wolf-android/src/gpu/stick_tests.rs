@@ -21,9 +21,8 @@ use crate::input::{Circle, TouchControl};
 const LIMIT: u8 = 2;
 
 /// The same where a button may paint over the stick: it is blended over the stick a second time,
-/// each blend rounding on its own. This holds the automatic cases; the full
-/// measurement finds a few pixels 4 apart.
-const LIMIT_BUTTONS_OVER: u8 = 3;
+/// each blend rounding on its own, in each of the three colours.
+const LIMIT_BUTTONS_OVER: u8 = 4;
 
 /// A gamepad to compare: its kind, the screen, the scale and the opacity.
 type Gamepad = (Kind, (u32, u32), f32, f32);
