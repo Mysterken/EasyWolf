@@ -12,9 +12,8 @@ use super::{Kind, Setting, SettingsTab};
 const FLAT_SETTINGS_MAX: usize = 6;
 
 /// The settings of the Display tab that only the Slint modal has a row for.
-pub(crate) const DISPLAY_EXTRA_KEYS: [&str; 6] = [
+pub(crate) const DISPLAY_EXTRA_KEYS: [&str; 5] = [
     "portrait_position",
-    "theme_mode",
     "vsync_mode",
     "frame_interpolation",
     "subpixel_scrolling",
@@ -72,9 +71,7 @@ fn setting_count(policy: &SettingsPolicy, tab: SettingsTab) -> usize {
         SettingsTab::System => {
             // Without the developer rows the speed still has its latch.
             let latch = !developer && shows(policy, Setting::FastForwardLatch);
-            usize::from(visible(&"auto_check_updates"))
-                + usize::from(visible(&"menu_language"))
-                + usize::from(latch)
+            usize::from(visible(&"auto_check_updates")) + usize::from(latch)
         }
         SettingsTab::Controls | SettingsTab::Touch | SettingsTab::Audio => 0,
     };

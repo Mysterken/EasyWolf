@@ -13,8 +13,8 @@ use wolf_text::tr;
 
 pub use wolf_host::SettingsNav;
 use wolf_host::settings::{
-    ButtonLayout, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings, ScaleMode,
-    SoundFontChoice, TapDashMode, is_plain_file_name,
+    ButtonLayout, DpadStyle, FilterMode, HudCorner, HudMode, MenuLanguage, PadLayout,
+    PlayerSettings, ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, is_plain_file_name,
 };
 
 mod setting;
@@ -263,6 +263,7 @@ impl SettingsTab {
                 Setting::ExtendMap,
                 Setting::ScaleMode,
                 Setting::TextureFilter,
+                Setting::ThemeMode,
                 Setting::UiSize,
                 Setting::DiagnosticHud,
                 Setting::HudCorner,
@@ -275,6 +276,7 @@ impl SettingsTab {
                 Setting::SoundFont,
             ],
             Self::System if developer_unlocked => &[
+                Setting::MenuLanguage,
                 Setting::DeveloperOptions,
                 Setting::DiagnosticPanel,
                 Setting::NoClip,
@@ -282,7 +284,7 @@ impl SettingsTab {
                 Setting::ShowCollision,
                 Setting::ShowEventIds,
             ],
-            Self::System => &[Setting::DeveloperOptions],
+            Self::System => &[Setting::MenuLanguage, Setting::DeveloperOptions],
         }
     }
 }

@@ -72,6 +72,10 @@ pub(crate) enum Setting {
     /// The size of the interface: Small, Medium or Large ([`wolf_host::settings::UiSize`]). Only
     /// the Slint modal shows it as a row, on the Display tab.
     UiSize,
+    /// Dark, light or the system's. Only the Slint modal draws it, on the Display tab.
+    ThemeMode,
+    /// The language of the menus. Only the Slint modal draws it, on the System tab.
+    MenuLanguage,
     /// Fast-forward without a key held. Only the Slint modal shows it, on the System tab of a
     /// game.
     FastForwardLatch,
@@ -239,6 +243,8 @@ impl Setting {
             Self::ShowEventIds => "show_event_ids",
             Self::AutoCheckUpdates => "auto_check_updates",
             Self::UiSize => "ui_scale",
+            Self::ThemeMode => "theme_mode",
+            Self::MenuLanguage => "menu_language",
             Self::FastForwardLatch | Self::DiagnosticPanel => return None,
         })
     }
@@ -275,6 +281,8 @@ impl Setting {
             | Self::GamepadConfirm
             | Self::TapDash
             | Self::UiSize
+            | Self::ThemeMode
+            | Self::MenuLanguage
             | Self::SoundFont => Kind::Choice,
             Self::PadOpacity
             | Self::PadScale
@@ -329,6 +337,8 @@ impl Setting {
             Self::ShowEventIds => tr::settings_show_event_ids(),
             Self::AutoCheckUpdates => tr::settings_check_for_updates_automatically(),
             Self::UiSize => tr::settings_ui_size(),
+            Self::ThemeMode => tr::settings_theme_mode(),
+            Self::MenuLanguage => tr::settings_menu_language(),
             Self::FastForwardLatch => tr::settings_fast_forward_active(),
             Self::DiagnosticPanel => tr::settings_diagnostic_panel(),
         }
@@ -575,13 +585,8 @@ impl Setting {
                     forward,
                 );
             }
-            Self::UiSize => {
-                settings.ui_scale = cycle(
-                    wolf_host::settings::UiSize::from_scale(settings.ui_scale),
-                    &wolf_host::settings::UiSize::ALL,
-                    forward,
-                )
-                .scale();
+            Self::UiSize | Self::ThemeMode | Self::MenuLanguage => {
+                self.cycle_look(settings, forward)
             }
             Self::SoundFont => {
                 settings.soundfont = cycle_soundfont(&settings.soundfont, soundfonts, forward);
@@ -591,6 +596,39 @@ impl Setting {
             }
             Self::GamepadConfirm => {
                 settings.pad_confirm_cancel_swap = !settings.pad_confirm_cancel_swap;
+            }
+            _ => {}
+        }
+    }
+
+    /// The interface's size, theme and language, which only the Slint modal draws.
+    fn cycle_look(self, settings: &mut PlayerSettings, forward: bool) {
+        match self {
+            Self::UiSize => {
+                settings.ui_scale = cycle(
+                    wolf_host::settings::UiSize::from_scale(settings.ui_scale),
+                    &wolf_host::settings::UiSize::ALL,
+                    forward,
+                )
+                .scale();
+            }
+            Self::ThemeMode => {
+                settings.theme_mode = cycle(
+                    settings.theme_mode,
+                    &[ThemeMode::Dark, ThemeMode::Light, ThemeMode::System],
+                    forward,
+                );
+            }
+            Self::MenuLanguage => {
+                settings.menu_language = cycle(
+                    settings.menu_language,
+                    &[
+                        MenuLanguage::Auto,
+                        MenuLanguage::English,
+                        MenuLanguage::Japanese,
+                    ],
+                    forward,
+                );
             }
             _ => {}
         }
@@ -704,6 +742,8 @@ impl Setting {
             Self::ShowEventIds => settings.show_event_ids = defaults.show_event_ids,
             Self::AutoCheckUpdates => settings.auto_check_updates = defaults.auto_check_updates,
             Self::UiSize => settings.ui_scale = defaults.ui_scale,
+            Self::ThemeMode => settings.theme_mode = defaults.theme_mode,
+            Self::MenuLanguage => settings.menu_language = defaults.menu_language,
             Self::FastForwardLatch => settings.fast_forward_latch = defaults.fast_forward_latch,
             // A button holds no setting.
             Self::DiagnosticPanel => {}
@@ -768,6 +808,16 @@ impl Setting {
             Self::GamepadConfirm if settings.pad_confirm_cancel_swap => tr::settings_right_b(),
             Self::GamepadConfirm => tr::settings_bottom_a(),
             Self::UiSize => wolf_host::settings::UiSize::from_scale(settings.ui_scale).label(),
+            Self::ThemeMode => match settings.theme_mode {
+                ThemeMode::Dark => tr::settings_dark(),
+                ThemeMode::Light => tr::settings_light(),
+                ThemeMode::System => tr::settings_system(),
+            },
+            Self::MenuLanguage => match settings.menu_language {
+                MenuLanguage::Auto => tr::settings_language_automatic(),
+                MenuLanguage::English => "English",
+                MenuLanguage::Japanese => "\u{65e5}\u{672c}\u{8a9e}",
+            },
             _ => "",
         };
         text.to_owned()

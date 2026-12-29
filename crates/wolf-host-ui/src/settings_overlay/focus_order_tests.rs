@@ -32,7 +32,10 @@ const PAGES: [(SettingsTab, &str); 5] = [
     ),
     (
         SettingsTab::System,
-        include_str!("../../../wolf-ui/ui/settings/system_tab.slint"),
+        concat!(
+            include_str!("../../../wolf-ui/ui/settings/language_section.slint"),
+            include_str!("../../../wolf-ui/ui/settings/system_tab.slint"),
+        ),
     ),
 ];
 
@@ -124,6 +127,7 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
             (ExtendMap, "Extend Map (Widescreen)"),
             (ScaleMode, "Scale Mode"),
             (TextureFilter, "Texture Filter"),
+            (ThemeMode, "Theme Mode"),
             (UiSize, "UI Size"),
             (DiagnosticHud, "Diagnostic HUD"),
             (HudCorner, "HUD Corner"),
@@ -136,6 +140,7 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
             (SoundFont, "SoundFont"),
         ],
         SettingsTab::System => vec![
+            (MenuLanguage, "Language"),
             (DeveloperOptions, "Developer Mode"),
             (DiagnosticPanel, "Diagnostic Panel"),
             (NoClip, "No-Clip Mode"),
@@ -242,4 +247,23 @@ fn the_controls_page_draws_touch_then_controller_then_keyboard() {
     let mut sorted = places.clone();
     sorted.sort_unstable();
     assert_eq!(places, sorted, "the page draws {order:?} top to bottom");
+}
+
+/// A player with only a controller can change the theme and the menus' language.
+#[test]
+fn a_controller_reaches_the_theme_and_the_language_and_changes_them() {
+    let mut overlay = SettingsOverlay::new();
+    let mut settings = PlayerSettings {
+        theme_mode: ThemeMode::Dark,
+        ..PlayerSettings::default()
+    };
+    for (tab, downs) in [(SettingsTab::Display, 3), (SettingsTab::System, 0)] {
+        overlay.open(tab);
+        for _ in 0..downs {
+            overlay.handle_nav(SettingsNav::Down, &mut settings, &[]);
+        }
+        overlay.handle_nav(SettingsNav::Right, &mut settings, &[]);
+    }
+    assert_eq!(settings.theme_mode, ThemeMode::Light);
+    assert_eq!(settings.menu_language, MenuLanguage::English);
 }

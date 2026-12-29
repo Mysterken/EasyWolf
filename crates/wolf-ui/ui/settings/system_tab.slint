@@ -88,6 +88,10 @@ export component SystemTab inherits Page {
     property <bool> engine-credit: Shown.app-chrome && Shown.show-engine-credit;
     if Shown.menu-language || Tr.japanese: LanguageSection {
         choice <=> root.menu-language;
+        focused-row: root.focused-row;
+        revealed(y, h) => {
+            root.reveal(y, h);
+        }
         spot <=> root.language-spot;
         system-japanese: root.system-japanese;
         correction-clicked => {
@@ -290,7 +294,7 @@ export component SystemTab inherits Page {
     if Shown.developer-options || (root.developer-options && (Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward || Shown.show-collision || Shown.show-event-ids)): Section {
         title: Tr.settings-developer-caps;
         if Shown.developer-options: FocusFrame {
-            focused: root.focused-row == 0;
+            focused: root.focused-row == 1;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -298,7 +302,7 @@ export component SystemTab inherits Page {
                 label: Tr.settings-developer-mode;
                 hint: Tr.settings-enables-in-game-developer-hud;
                 MonoSwitch {
-                    focused: root.focused-row == 0;
+                    focused: root.focused-row == 1;
                     reported <=> root.developer-switch-spot;
                     checked <=> root.developer-options;
                 }
@@ -306,7 +310,7 @@ export component SystemTab inherits Page {
         }
         if root.developer-options && Shown.diagnostic-panel && Shown.developer-options: Divider { }
         if root.developer-options && Shown.diagnostic-panel: FocusFrame {
-            focused: root.focused-row == 1;
+            focused: root.focused-row == 2;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -323,7 +327,7 @@ export component SystemTab inherits Page {
                         root.diagnostic-spot = self.spot;
                     }
                     ModalButton {
-                        focused: root.focused-row == 1;
+                        focused: root.focused-row == 2;
                         text: Tr.settings-open;
                         width: parent.width;
                         height: parent.height;
@@ -336,7 +340,7 @@ export component SystemTab inherits Page {
         }
         if root.developer-options && Shown.no-clip && (Shown.developer-options || Shown.diagnostic-panel): Divider { }
         if root.developer-options && Shown.no-clip: FocusFrame {
-            focused: root.focused-row == 2;
+            focused: root.focused-row == 3;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -344,19 +348,19 @@ export component SystemTab inherits Page {
                 label: Tr.settings-no-clip-mode;
                 hint: Tr.settings-walk-through-walls-and-events;
                 MonoSwitch {
-                    focused: root.focused-row == 2;
+                    focused: root.focused-row == 3;
                     checked <=> root.no-clip;
                 }
             }
         }
         if root.developer-options && Shown.fast-forward && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip): Divider { }
         if root.developer-options && Shown.fast-forward: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             SliderTile {
-                focused: root.focused-row == 3;
+                focused: root.focused-row == 4;
                 reported <=> root.fast-forward-track;
                 label: Tr.settings-fast-forward-hotkey-multiplier;
                 hint: Tr.settings-speed-when-holding-the-fast;
@@ -370,7 +374,7 @@ export component SystemTab inherits Page {
         }
         if root.developer-options && Shown.show-collision && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward): Divider { }
         if root.developer-options && Shown.show-collision: FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -378,14 +382,14 @@ export component SystemTab inherits Page {
                 label: Tr.settings-show-collision;
                 hint: Tr.settings-outlines-the-cells-the-hero;
                 MonoSwitch {
-                    focused: root.focused-row == 4;
+                    focused: root.focused-row == 5;
                     checked <=> root.show-collision;
                 }
             }
         }
         if root.developer-options && Shown.show-event-ids && (Shown.developer-options || Shown.diagnostic-panel || Shown.no-clip || Shown.fast-forward || Shown.show-collision): Divider { }
         if root.developer-options && Shown.show-event-ids: FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -393,7 +397,7 @@ export component SystemTab inherits Page {
                 label: Tr.settings-show-event-ids;
                 hint: Tr.settings-numbers-every-event-on-the;
                 MonoSwitch {
-                    focused: root.focused-row == 5;
+                    focused: root.focused-row == 6;
                     checked <=> root.show-event-ids;
                 }
             }

@@ -14,7 +14,7 @@ use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name};
 use crate::slint_ui::{Pal, SettingsModal, Shown, TabEntry};
 
 /// The rows of the modal that have a switch of their own in the component's `Shown` global.
-const SHOWN_ROWS: [Setting; 40] = [
+const SHOWN_ROWS: [Setting; 42] = [
     Setting::DpadStyle,
     Setting::PadLayout,
     Setting::LeftHanded,
@@ -40,6 +40,8 @@ const SHOWN_ROWS: [Setting; 40] = [
     Setting::ScaleMode,
     Setting::TextureFilter,
     Setting::UiSize,
+    Setting::ThemeMode,
+    Setting::MenuLanguage,
     Setting::DiagnosticHud,
     Setting::HudCorner,
     Setting::MasterVolume,
@@ -86,6 +88,8 @@ fn show_row(shown: &Shown<'_>, setting: Setting, on: bool) {
         Setting::ScaleMode => shown.set_scale_mode(on),
         Setting::TextureFilter => shown.set_texture_filter(on),
         Setting::UiSize => shown.set_ui_size(on),
+        Setting::ThemeMode => shown.set_theme_mode(on),
+        Setting::MenuLanguage => shown.set_menu_language(on),
         Setting::DiagnosticHud => shown.set_hud_mode(on),
         Setting::HudCorner => shown.set_hud_corner(on),
         Setting::MasterVolume => shown.set_master_volume(on),
@@ -185,8 +189,6 @@ impl SlintOverlay {
         shown.set_key_sub_label(Setting::KeySub.label_in(&self.policy).as_ref().into());
         let visible = |key: &str| self.policy.is_setting_visible(key);
         shown.set_portrait_position(visible("portrait_position"));
-        shown.set_theme_mode(visible("theme_mode"));
-        shown.set_menu_language(visible("menu_language"));
         shown.set_send_correction(self.policy.preset() == wolf_host::pack_config::PackPreset::Full);
         shown.set_vsync_mode(visible("vsync_mode"));
         shown.set_frame_interpolation(visible("frame_interpolation"));

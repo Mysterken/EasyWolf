@@ -4,7 +4,7 @@
 import { Pal, Shown, Spot } from "../palette.slint";
 import { UserText } from "../user_text.slint";
 import { CheckIcon, ChevronIcon, InfoCircleIcon } from "../icons.slint";
-import { Divider, ModalButton, Row, Section } from "../widgets.slint";
+import { Divider, FocusFrame, FocusRing, ModalButton, Row, Section } from "../widgets.slint";
 import { Tr } from "tr.slint";
 
 component Choice inherits Rectangle {
@@ -55,81 +55,95 @@ export component LanguageSection inherits VerticalLayout {
     // The middle of the picker's bottom edge, which the list hangs from.
     in-out property <Spot> spot;
     callback correction-clicked();
+    // The row a pad or a keyboard has selected on the page: the picker's is the first.
+    in property <int> focused-row: -1;
+    callback revealed(length, length);
 
     Section {
         title: Tr.settings-language-caps;
-        if Shown.menu-language: Row {
-            label: Tr.settings-menu-language;
-            hint: Tr.settings-menu-language-other;
-            picker := Rectangle {
-                width: 128px;
-                property <Spot> own: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height };
-                init => {
-                    root.spot = self.own;
-                }
-                changed own => {
-                    root.spot = self.own;
-                }
-                Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    height: 36px;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: open.has-hover ? Pal.outline-hover : Pal.outline;
-                    background: open.pressed ? Pal.outline-hover : Pal.surface-hi;
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 8px;
-                        UserText {
-                            text: [Tr.settings-language-automatic, "English", "日本語"][root.choice];
-                            color: Pal.text;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            ChevronIcon { }
-                        }
+        if Shown.menu-language: FocusFrame {
+            focused: root.focused-row == 0;
+            revealed(y, h) => {
+                root.revealed(y, h);
+            }
+            Row {
+                label: Tr.settings-menu-language;
+                hint: Tr.settings-menu-language-other;
+                picker := Rectangle {
+                    width: 128px;
+                    property <Spot> own: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height };
+                    init => {
+                        root.spot = self.own;
                     }
-                    open := TouchArea {
-                        clicked => {
-                            list.show();
-                        }
+                    changed own => {
+                        root.spot = self.own;
                     }
-                }
-                list := PopupWindow {
-                    x: picker.width - self.width;
-                    y: picker.height;
-                    width: 230px;
                     Rectangle {
-                        background: Pal.surface-hi;
-                        border-radius: 12px;
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        border-radius: 8px;
                         border-width: 1px;
-                        border-color: Pal.outline;
-                        clip: true;
-                        VerticalLayout {
-                            Choice {
-                                name: Tr.settings-language-automatic;
-                                note: Tr.settings-language-as-device(root.system-japanese ? "日本語" : "English");
-                                chosen: root.choice == 0;
-                                picked => {
-                                    root.choice = 0;
-                                }
+                        border-color: open.has-hover ? Pal.outline-hover : Pal.outline;
+                        background: open.pressed ? Pal.outline-hover : Pal.surface-hi;
+                        FocusRing {
+                            host-width: parent.width;
+                            host-height: parent.height;
+                            focused: root.focused-row == 0;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            UserText {
+                                text: [Tr.settings-language-automatic, "English", "日本語"][root.choice];
+                                color: Pal.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
                             }
-                            Divider { }
-                            Choice {
-                                name: "English";
-                                chosen: root.choice == 1;
-                                picked => {
-                                    root.choice = 1;
-                                }
+                            VerticalLayout {
+                                alignment: center;
+                                ChevronIcon { }
                             }
-                            Divider { }
-                            Choice {
-                                name: "日本語";
-                                chosen: root.choice == 2;
-                                picked => {
-                                    root.choice = 2;
+                        }
+                        open := TouchArea {
+                            clicked => {
+                                list.show();
+                            }
+                        }
+                    }
+                    list := PopupWindow {
+                        x: picker.width - self.width;
+                        y: picker.height;
+                        width: 230px;
+                        Rectangle {
+                            background: Pal.surface-hi;
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: Pal.outline;
+                            clip: true;
+                            VerticalLayout {
+                                Choice {
+                                    name: Tr.settings-language-automatic;
+                                    note: Tr.settings-language-as-device(root.system-japanese ? "日本語" : "English");
+                                    chosen: root.choice == 0;
+                                    picked => {
+                                        root.choice = 0;
+                                    }
+                                }
+                                Divider { }
+                                Choice {
+                                    name: "English";
+                                    chosen: root.choice == 1;
+                                    picked => {
+                                        root.choice = 1;
+                                    }
+                                }
+                                Divider { }
+                                Choice {
+                                    name: "日本語";
+                                    chosen: root.choice == 2;
+                                    picked => {
+                                        root.choice = 2;
+                                    }
                                 }
                             }
                         }

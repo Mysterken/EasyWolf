@@ -1387,6 +1387,10 @@ fn the_developer_row_closes_the_modal_and_opens_the_panel_on_the_engine_tab() {
     session.overlay.open(SettingsTab::System);
     assert!(
         session.nav(SettingsNav::Down),
+        "to the Developer Mode switch"
+    );
+    assert!(
+        session.nav(SettingsNav::Down),
         "to the panel row under the Developer Mode switch"
     );
     assert!(session.is_open());

@@ -9,7 +9,8 @@ import { Tr } from "tr.slint";
 export component DisplayTab inherits Page {
     in-out property <bool> extend-map;
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
-    // (Extend Map 0, Scale Mode 1, Texture Filter 2, UI Size 3, Diagnostic HUD 4, HUD Corner 5),
+    // (Extend Map 0, Scale Mode 1, Texture Filter 2, Theme Mode 3, UI Size 4, Diagnostic HUD 5,
+    // HUD Corner 6),
     // top to bottom; -1 for none.
     in property <int> focused-row: -1;
     in-out property <int> hud-corner;
@@ -120,15 +121,22 @@ export component DisplayTab inherits Page {
     }
     if Shown.theme-mode || Shown.ui-size: Section {
         title: Tr.settings-interface-caps;
-        if Shown.theme-mode: ChoiceRow {
-            avail: root.row-width;
-            label: Tr.settings-theme-mode;
-            options: [Tr.settings-dark, Tr.settings-light, Tr.settings-system];
-            current-index <=> root.theme-mode;
+        if Shown.theme-mode: FocusFrame {
+            focused: root.focused-row == 3;
+            revealed(y, h) => {
+                root.reveal(y, h);
+            }
+            ChoiceRow {
+                focused: root.focused-row == 3;
+                avail: root.row-width;
+                label: Tr.settings-theme-mode;
+                options: [Tr.settings-dark, Tr.settings-light, Tr.settings-system];
+                current-index <=> root.theme-mode;
+            }
         }
         if Shown.ui-size && Shown.theme-mode: Divider { }
         if Shown.ui-size: FocusFrame {
-            focused: root.focused-row == 3;
+            focused: root.focused-row == 4;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
@@ -140,7 +148,7 @@ export component DisplayTab inherits Page {
                 root.ui-size-y = self.window-y;
             }
             ChoiceRow {
-                focused: root.focused-row == 3;
+                focused: root.focused-row == 4;
                 avail: root.row-width;
                 label: Tr.settings-ui-size;
                 options: [Tr.settings-small, Tr.settings-medium, Tr.settings-large];
@@ -177,12 +185,12 @@ export component DisplayTab inherits Page {
             root.diagnostics-end-y = self.window-end;
         }
         if Shown.hud-mode: FocusFrame {
-            focused: root.focused-row == 4;
+            focused: root.focused-row == 5;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
-                focused: root.focused-row == 4;
+                focused: root.focused-row == 5;
                 avail: root.row-width;
                 label: Tr.settings-diagnostic-hud;
                 options: [Tr.settings-off, Tr.settings-minimal, Tr.settings-standard, Tr.settings-detailed];
@@ -191,12 +199,12 @@ export component DisplayTab inherits Page {
         }
         if Shown.hud-corner && Shown.hud-mode: Divider { }
         if Shown.hud-corner: FocusFrame {
-            focused: root.focused-row == 5;
+            focused: root.focused-row == 6;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             ChoiceRow {
-                focused: root.focused-row == 5;
+                focused: root.focused-row == 6;
                 avail: root.row-width;
                 label: Tr.settings-hud-corner;
                 options: [Tr.settings-top-left, Tr.settings-top-right, Tr.settings-bottom-left, Tr.settings-bottom-right];
