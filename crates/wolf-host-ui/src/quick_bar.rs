@@ -31,6 +31,10 @@ const GRIP_SIZE: (f32, f32) = (36.0, 4.0);
 /// scrolls: both above the 44 by 44 a finger needs.
 const PITCH: f32 = 70.0;
 const LEAST_PITCH: f32 = 58.0;
+/// How much of the next button a row that scrolls shows, in pitches.
+const PEEK: f32 = 0.75;
+/// How far in from an edge a scrolling row fades out.
+const FADE: f32 = 32.0;
 /// The height of the open island, one more on an upright screen.
 const HEIGHT: (f32, f32) = (74.0, 78.0);
 /// An action's touch area: its width is the pitch less a little, its height this.
@@ -576,11 +580,14 @@ impl QuickBar {
             (wanted, PITCH * scale, 0.0)
         } else {
             let inner = room - 2.0 * ROW_INSET * scale;
-            (
-                room,
-                (inner / count).max(LEAST_PITCH * scale),
-                ROW_INSET * scale,
-            )
+            let mut pitch = inner / count;
+            if pitch < LEAST_PITCH * scale {
+                // A row that scrolls ends part way through a button, so the next one peeks in
+                // under the edge's fade.
+                let whole = (inner / (LEAST_PITCH * scale) - PEEK).floor().max(1.0);
+                pitch = inner / (whole + PEEK);
+            }
+            (room, pitch, ROW_INSET * scale)
         };
         let row = count * pitch + 2.0 * inset;
         layout.max_scroll = whole((row - panel).max(0.0));
@@ -779,7 +786,11 @@ impl QuickBar {
         canvas.fill_rounded_rect(x, y - above, tab.width, height, radius, fill);
         if layout.strip.is_some() {
             canvas.stroke_rounded_rect(x, y - above, tab.width, height, radius, RIM);
-            self.draw_row(canvas, layout, fast_forward, origin);
+            if layout.max_scroll > 0 {
+                self.draw_faded_row(canvas, layout, fast_forward, origin);
+            } else {
+                self.draw_row(canvas, layout, fast_forward, origin);
+            }
         }
         let (grip_w, grip_h) = (px(GRIP_SIZE.0), px(GRIP_SIZE.1));
         let (grip_y, ink) = match layout.strip {
@@ -802,6 +813,49 @@ impl QuickBar {
     }
 
     /// Draws the actions of the open island.
+    /// [`Self::draw_row`] for a row that scrolls: it fades out toward each edge of the island
+    /// past which it goes on.
+    fn draw_faded_row(
+        &self,
+        canvas: &mut OverlayCanvas<'_>,
+        layout: &QuickBarLayout,
+        fast_forward: bool,
+        origin: (i32, i32),
+    ) {
+        let bounds = layout.bounds;
+        let width = bounds.width as usize;
+        if width == 0 {
+            return;
+        }
+        let mut row = vec![Color::TRANSPARENT; width.saturating_mul(bounds.height as usize)];
+        let mut apart =
+            OverlayCanvas::from_slice(bounds.width, bounds.height, &mut row).with_font(canvas.font);
+        self.draw_row(&mut apart, layout, fast_forward, (bounds.x, bounds.y));
+        let scroll = self.scroll.clamp(0, layout.max_scroll);
+        let (before, after) = (scroll > 0, scroll < layout.max_scroll);
+        let fade = FADE * layout.scale;
+        for (y, line) in (bounds.y - origin.1..).zip(row.chunks_exact(width)) {
+            for (column, (x, &pixel)) in (0_u32..).zip((bounds.x - origin.0..).zip(line)) {
+                if pixel.a == 0 {
+                    continue;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let (from_left, from_right) =
+                    (column as f32 + 0.5, (bounds.width - column) as f32 - 0.5);
+                let mut kept = 1.0_f32;
+                if before {
+                    kept = kept.min(from_left / fade);
+                }
+                if after {
+                    kept = kept.min(from_right / fade);
+                }
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let a = (f32::from(pixel.a) * kept.clamp(0.0, 1.0)).round() as u8;
+                canvas.blend_pixel(x, y, Color { a, ..pixel });
+            }
+        }
+    }
+
     fn draw_row(
         &self,
         canvas: &mut OverlayCanvas<'_>,

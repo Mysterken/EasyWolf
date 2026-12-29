@@ -17,7 +17,8 @@ system.
 - The quick bar now hangs from the middle of the top edge instead of the right
   side, where it could cover **X** on a phone held sideways. Tap its handle or
   pull it down to open it. It names each button, lights what is on, and no longer
-  covers the game controls.
+  covers the game controls. When its buttons do not all fit, drag the row
+  sideways; it fades at each edge that has more.
 - With a mouse on Windows, Linux and macOS, move the pointer to the top of the
   window to bring up the handle, and click it. The handle goes away again after
   about two seconds, and playing with keys or a controller never shows it.

@@ -377,3 +377,65 @@ fn a_new_face_draws_the_picture_again() {
     assert!(smooth != plain, "the labels are drawn in the face");
     assert_eq!(picture(&mut bar, 2.0, None, 2), plain, "and back");
 }
+
+#[test]
+fn a_row_that_scrolls_fades_at_each_edge_that_holds_more() {
+    // A phone held upright, 390 logical pixels across, with four extra keys.
+    let (w, h, scale) = (780_u32, 1688_u32, 2.0_f32);
+    let mut bar = QuickBar::new();
+    bar.set_game_keys((0x10..0x14).map(QuickKey::Keyboard).collect());
+    bar.set_expanded(true);
+    // The whitest pixel within `reach` columns of the strip's left and right edges.
+    let edges = |bar: &QuickBar, reach: u32| {
+        let layout = bar.layout(w, h, scale, scale);
+        let bounds = layout.bounds;
+        let mut image = vec![Color::TRANSPARENT; (bounds.width * bounds.height) as usize];
+        let mut canvas = OverlayCanvas::from_slice(bounds.width, bounds.height, &mut image);
+        bar.draw(&mut canvas, &layout, false, (bounds.x, bounds.y));
+        // Below the rounded corners' rim and above the grip, where only the row draws.
+        let rows = (16 * bounds.width)..(120 * bounds.width);
+        let whitest = |columns: std::ops::Range<u32>| {
+            rows.clone()
+                .filter(|at| columns.contains(&(at % bounds.width)))
+                .map(|at| {
+                    let pixel = image[at as usize];
+                    u32::from(pixel.g) * u32::from(pixel.a) / 255
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        // The rim is one pixel wide.
+        (
+            whitest(1..1 + reach),
+            whitest(bounds.width - 1 - reach..bounds.width - 1),
+        )
+    };
+    let layout = bar.layout(w, h, scale, scale);
+    assert!(layout.max_scroll > 0, "the row does not fit");
+
+    let (left, right) = edges(&bar, 8);
+    assert!(right < 100, "faded out at the edge: {right}");
+    let (_, near_right) = edges(&bar, 64);
+    assert!(near_right > 100, "and the next one peeks in: {near_right}");
+    assert!(left < 100, "only panel at the start: {left}");
+    let (near_left, _) = edges(&bar, 64);
+    assert!(
+        near_left > 200,
+        "nothing before the first, so no fade: {near_left}"
+    );
+
+    // Scrolled to the end, the other edge holds more.
+    let strip = bar.layout(w, h, scale, scale).strip.expect("open");
+    let (x, y) = center(strip);
+    bar.press(1, x, y, &layout);
+    bar.moved(1, x - 4000, y, &layout);
+    bar.release(1, &layout);
+    let (left, _) = edges(&bar, 8);
+    assert!(left < 100, "faded out at the edge: {left}");
+    // The last one is a lone letter, half a button in from the edge.
+    let (near_left, near_right) = edges(&bar, 96);
+    assert!(
+        near_left > 100 && near_right > 200,
+        "{near_left} {near_right}"
+    );
+}
