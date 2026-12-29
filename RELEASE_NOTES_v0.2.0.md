@@ -176,6 +176,11 @@ system.
   keeps in `signing-key/` in your game's folder. Back that folder up and do not
   share it. A Java keystore is no longer read.
 
+## In the browser
+
+- The web player no longer copies the settings and diagnostics layer to the screen when
+  nothing in it changed. Games run faster, most of all on slower devices.
+
 ## Download
 
 The files are the same as in 0.1.0; see

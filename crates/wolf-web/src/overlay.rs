@@ -5,12 +5,14 @@
 //! position into the layer's pixels with [`OverlayCanvas::to_buffer`].
 //!
 //! The layer is drawn at the size the page shows the canvas in device pixels, so the text stays
-//! sharp; only the rectangles the layer changed are copied to the canvas.
+//! sharp. Only what the canvas lacks is copied to it ([`OverlayLayer::upload_since`]): nothing
+//! while the layer stands still, the changed rectangles after one change, the whole layer after a
+//! missed change, a new size or [`OverlayCanvas::invalidate`].
 
 use js_sys::Uint8ClampedArray;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Document, HtmlCanvasElement, ImageData};
-use wolf_host::{LayerRect, OverlayLayer};
+use wolf_host::{LayerRect, LayerUpload, OverlayLayer};
 
 use crate::presenter::buffer_size;
 
@@ -22,6 +24,8 @@ pub struct OverlayCanvas {
     image: Option<(ImageData, Uint8ClampedArray)>,
     /// One row of bytes, reused.
     row: Vec<u8>,
+    /// The [`OverlayLayer::revision`] the canvas holds; `None` when it may hold anything.
+    shown: Option<u64>,
 }
 
 impl OverlayCanvas {
@@ -48,6 +52,7 @@ impl OverlayCanvas {
             context,
             image: None,
             row: Vec::new(),
+            shown: None,
         })
     }
 
@@ -81,7 +86,12 @@ impl OverlayCanvas {
         )
     }
 
-    /// Brings the canvas up to date with `layer`, which was just updated.
+    /// The canvas may have lost what it showed: the next [`Self::show`] copies the whole layer.
+    pub fn invalidate(&mut self) {
+        self.shown = None;
+    }
+
+    /// Brings the canvas up to date with `layer`.
     ///
     /// # Errors
     ///
@@ -90,12 +100,13 @@ impl OverlayCanvas {
         let (width, height) = layer.size();
         if width == 0 || height == 0 {
             self.image = None;
+            self.shown = None;
             self.canvas.set_width(1);
             self.canvas.set_height(1);
             return Ok(());
         }
         if (self.canvas.width(), self.canvas.height()) != (width, height) || self.image.is_none() {
-            // Sizing the canvas clears it; the layer's first update at a size is a full one.
+            // Sizing the canvas clears it: the whole layer goes back on.
             self.canvas.set_width(width);
             self.canvas.set_height(height);
             let image = ImageData::new_with_sw(width, height)?;
@@ -103,12 +114,18 @@ impl OverlayCanvas {
             // reads.
             let pixels = js_sys::Reflect::get(&image, &JsValue::from_str("data"))?.dyn_into()?;
             self.image = Some((image, pixels));
-            self.put_whole(layer)?;
-            return Ok(());
+            self.shown = None;
         }
-        for rect in layer.dirty() {
-            self.put(layer, *rect)?;
+        match layer.upload_since(self.shown) {
+            LayerUpload::Current => return Ok(()),
+            LayerUpload::Changed(rects) => {
+                for rect in rects {
+                    self.put(layer, *rect)?;
+                }
+            }
+            LayerUpload::Whole => self.put_whole(layer)?,
         }
+        self.shown = Some(layer.revision());
         Ok(())
     }
 

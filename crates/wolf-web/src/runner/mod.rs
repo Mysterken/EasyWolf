@@ -235,6 +235,11 @@ impl Runner {
         {
             web_sys::console::error_1(&error);
         }
+        // A graphics context that came back had lost the other canvases' pixels with it.
+        if self.presenter.take_restored() {
+            self.overlay.invalidate();
+            self.overlay_dirty = true;
+        }
     }
 
     /// Draws the overlay again: the settings modal when it is open, else the diagnostic HUD of
@@ -435,6 +440,9 @@ impl Runner {
         } else {
             // A browser lets the lock go when the page is hidden.
             self.wake_lock.request();
+            // It may have dropped what the overlay showed, too.
+            self.overlay.invalidate();
+            self.overlay_dirty = true;
         }
     }
 

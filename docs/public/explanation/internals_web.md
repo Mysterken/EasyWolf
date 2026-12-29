@@ -33,6 +33,9 @@ Paths in `crates/wolf-web/src/presenter.rs` and `crates/wolf-web/src/canvas.rs`:
 - **`CanvasPresenter` (Fallback):**
   - If WebGL2 is disabled or unavailable in the client environment, the engine gracefully falls back to copying the frame directly to an HTML5 2D canvas via `putImageData` at native game resolution, letting CSS handle scaling.
 - **Benefits:** Instant startup with zero shader warmup stalls, zero GPU pipeline driver crashes, and byte-for-byte pixel parity across all browsers and operating systems.
+The settings and diagnostics layer has a canvas of its own, which is written only when the layer's
+revision changes, as on the desktop and Android; after a hidden tab or a restored graphics context
+it is written whole.
 
 ## Audio Subsystem & SoundFont Synthesis
 
