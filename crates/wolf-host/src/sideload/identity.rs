@@ -171,10 +171,28 @@ pub const GAME_ICO: &str = "Game.ico";
 /// The icon of the game folder `dir`: its `icon.png`, else the `Game.ico` beside its `Game.exe`,
 /// else the `icon.ico` an import left there, else the one inside its `Game.exe`.
 pub fn dir_icon(dir: &Path) -> Option<Vec<u8>> {
-    read_ignoring_case(dir, ICON_PNG)
-        .or_else(|| read_ignoring_case(dir, GAME_ICO))
-        .or_else(|| read_ignoring_case(dir, ICON_ICO))
-        .or_else(|| extract_pe_icon(&read_ignoring_case(dir, GAME_EXE)?))
+    // One listing answers for every name looked for.
+    let listed: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, entry.path())
+        })
+        .collect();
+    // The name as written wins over one that differs in case.
+    let found = |wanted: &str| {
+        listed
+            .iter()
+            .filter(|(name, _)| name.to_lowercase() == wanted.to_lowercase())
+            .min_by_key(|(name, _)| (name != wanted, name.as_str()))
+            .map(|(_, path)| path.as_path())
+    };
+    [ICON_PNG, GAME_ICO, ICON_ICO]
+        .into_iter()
+        .find_map(|name| std::fs::read(found(name)?).ok())
+        .or_else(|| extract_pe_icon_from(&mut std::fs::File::open(found(GAME_EXE)?).ok()?))
 }
 
 /// What tells one build of a game from another, read cheaply: the same game packed twice, or
