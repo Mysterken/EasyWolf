@@ -1037,6 +1037,15 @@
     const dataUrl = (path) =>
       new URL("Data/" + path.split("/").map(encodeURIComponent).join("/"), gameUrl);
 
+    /** What `game/versions.json` (build.sh writes it) says each file holds: a
+        hash of its bytes per path. A file named there is fetched at an address
+        with the hash in it, so the browser may keep it: a changed file has
+        another address, however the server dates it. */
+    async function listVersions() {
+      const response = await fetch(new URL("versions.json", gameUrl), { cache: "no-store" });
+      return response.ok ? new Map(Object.entries(await response.json())) : new Map();
+    }
+
     /** The manifest's file list, or none when there is no manifest. */
     async function listFiles() {
       const response = await fetch(new URL("manifest.json", gameUrl), { cache: "no-store" });
@@ -1048,12 +1057,18 @@
 
     /** Fetches every file into `game`, a few at a time. */
     async function fetchFiles(game, files) {
+      const versions = await listVersions();
       let next = 0;
       let done = 0;
       const worker = async () => {
         while (next < files.length) {
           const path = files[next++];
-          const response = await fetch(dataUrl(path), { cache: "no-store" });
+          const url = dataUrl(path);
+          const version = versions.get(path);
+          if (version) url.searchParams.set("v", version);
+          // A kept copy is still asked about; a file with no version is
+          // downloaded again, as nothing tells an old copy from a new one.
+          const response = await fetch(url, { cache: version ? "no-cache" : "no-store" });
           if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
           game.add_file(path, new Uint8Array(await response.arrayBuffer()));
           show(`Loading game data… ${++done} / ${files.length}`);

@@ -209,6 +209,10 @@ The Web Player is configured as a standalone Progressive Web App (PWA):
 - **Byte ranges:** The requests for parts of a streamed archive skip the browser's HTTP cache
   (`cache: "no-store"`), which keeps one entry per file and can give up a range of a large one. What
   is fetched is kept in CacheStorage (Phase 5).
+- **Folder builds:** `build.sh` writes `game/versions.json`, a hash per file. The page puts it in
+  the file's address (`?v=`) and asks the server whether its copy is current, so an updated game
+  never mixes old and new files. A deployment without it downloads every file on each visit, and so does a file too large for the
+  browser's cache.
 - **Installable Desktop/Mobile App:** Players can install the Web Player from their browser's address bar to run it in a dedicated window without browser chrome.
 
 ---

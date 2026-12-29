@@ -87,6 +87,17 @@ paths=$(
 )
 printf '[%s]\n' "$(printf '%s' "$paths" | paste -sd, -)" > "$here/game/manifest.json"
 count=$(printf '%s' "$paths" | grep -c . || true)
+# A hash of each listed file's bytes, which the page puts in the file's address:
+# a browser keeps the files between visits and never takes an old copy for a new
+# one.
+python3 - "$served" "$here/game" <<'PY'
+import hashlib, json, pathlib, sys
+
+data, game = map(pathlib.Path, sys.argv[1:])
+paths = json.loads((game / "manifest.json").read_text(encoding="utf-8"))
+versions = {p: hashlib.sha256((data / p).read_bytes()).hexdigest()[:16] for p in paths}
+(game / "versions.json").write_text(json.dumps(versions), encoding="utf-8")
+PY
 echo "linked $data as $here/game/Data; $count files in game/manifest.json"
 
 # The SoundFont for MIDI music, as the desktop client finds it.
