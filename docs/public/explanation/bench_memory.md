@@ -20,7 +20,7 @@ flowchart TD
 
 - **Deterministic Map Cleanup:** On map transitions, previous map tile arrays, collision bitmasks, and compiled map event commands are dropped immediately through Rust's `Drop` implementation.
 
-- **Flat OS Handle Counts:** Rendering runs through WGPU or `softbuffer`, not one Win32 GDI drawing object per sprite. In these runs EasyWolf held `13` GDI / `19` to `21` USER handles in Hardware mode and `16` / `19` in Software mode, against `18–24` GDI and `25–26` USER for `Game.exe`.
+- **Flat OS Handle Counts:** Rendering runs through WGPU or `softbuffer`, not one Win32 GDI drawing object per sprite. In these runs EasyWolf held `13` GDI / `18` USER handles in Hardware mode and `16` / `19` in Software mode, against `18–24` GDI and `27–29` USER for `Game.exe`.
 
 - **Explicit Cache Ceilings:**
   - **Texture Cache:** LRU budget defaulting to 512 MiB on desktop, 128 MiB on web, and `MemTotal / 16` (read from `/proc/meminfo`, clamped to 96–384 MiB) on Android.
@@ -29,7 +29,7 @@ flowchart TD
 
 ## Bare-Metal Windows 11 Memory & Handle Measurements
 
-Measured on 2026-12-25 on Windows 11 Pro (Build 26300): AMD Ryzen 7 5700X (8 cores, 16 threads), 16 GB RAM, Intel Arc B570 (driver `32.0.101.9261`), 2560 × 1440 display at 240 Hz; `N = 5` iterations, mean ± σ, 3 s on the title screen and 24 to 40 s of [scripted play](../benchmarks.md#what-the-scripts-do), commit `0e481fd97f88`. Working Set (WS) is the memory resident in RAM; Private Commit is all the private virtual memory committed. Every sample is in [`benchmark_results.json`](../data/benchmark_results.json).
+Measured on 2026-12-29 on Windows 11 Pro (Build 26300): AMD Ryzen 7 5700X (8 cores, 16 threads), 16 GB RAM, Intel Arc B570 (driver `32.0.101.9261`), 2560 × 1440 display at 240 Hz; `N = 5` iterations, mean ± σ, 3 s on the title screen and 24 to 40 s of [scripted play](../benchmarks.md#what-the-scripts-do), commit `661928c226de` (version 0.2.0). Working Set (WS) is the memory resident in RAM; Private Commit is all the private virtual memory committed. Every sample is in [`benchmark_results.json`](../data/benchmark_results.json).
 
 <div class="bench-switchable-container">
   <div class="bench-segmented-control" role="tablist">
@@ -49,39 +49,39 @@ Measured on 2026-12-25 on Windows 11 Pro (Build 26300): AMD Ryzen 7 5700X (8 cor
 
   <div id="bench-mem-rewot" class="bench-table-panel active" role="tabpanel">
 
-| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM after the script | GDI / USER (Idle → Active) |
+| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM, peak in play | GDI / USER (Idle → Active) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Official `Game.exe` (Win32)** | 469.7 ± 0.9 MiB | 404.6 ± 0.5 MiB | 494.8 ± 0.5 MiB | 442.6 ± 1.5 MiB | 75.7 MiB | 22→22 / 26→26 |
-| **EasyWolf Hardware (WGPU)** | 268.4 ± 5.3 MiB | 261.8 ± 5.9 MiB | 287.4 ± 5.0 MiB | 463.9 ± 1.8 MiB | 204.7 MiB | 13→13 / 19→19 |
-| **EasyWolf Software (`--renderer software`)** | 195.6 ± 0.5 MiB | 190.6 ± 0.5 MiB | 207.1 ± 0.6 MiB | 181.0 ± 0.8 MiB | — *(CPU only)* | 16→16 / 19→19 |
+| **Official `Game.exe` (Win32)** | 469.7 ± 0.8 MiB | 404.9 ± 0.5 MiB | 495.1 ± 0.3 MiB | 443.0 ± 1.0 MiB | 88.9 MiB | 22→22 / 29→29 |
+| **EasyWolf Hardware (WGPU)** | 262.4 ± 1.3 MiB | 257.8 ± 1.3 MiB | 277.6 ± 1.4 MiB | 338.8 ± 1.6 MiB | 88.2 MiB | 13→13 / 18→18 |
+| **EasyWolf Software (`--renderer software`)** | 197.7 ± 0.2 MiB | 193.3 ± 0.6 MiB | 209.8 ± 0.7 MiB | 183.8 ± 0.7 MiB | — *(CPU only)* | 16→16 / 19→19 |
 
   </div>
 
   <div id="bench-mem-madfather" class="bench-table-panel" role="tabpanel">
 
-| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM after the script | GDI / USER (Idle → Active) |
+| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM, peak in play | GDI / USER (Idle → Active) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Official `Game.exe` (Win32)** | 131.1 ± 2.5 MiB | 159.7 ± 2.5 MiB | 187.0 ± 6.8 MiB | 173.7 ± 0.6 MiB | 76.0 MiB | 18→21 / 25→26 |
-| **EasyWolf Hardware (WGPU)** | 143.7 ± 5.4 MiB | 238.7 ± 4.8 MiB | 243.0 ± 5.2 MiB | 423.5 ± 1.6 MiB | 194.1 MiB | 13→13 / 19→19 |
-| **EasyWolf Software (`--renderer software`)** | 87.7 ± 0.2 MiB | 163.8 ± 0.4 MiB | 179.2 ± 0.2 MiB | 143.0 ± 0.5 MiB | — *(CPU only)* | 16→16 / 19→19 |
+| **Official `Game.exe` (Win32)** | 131.2 ± 2.5 MiB | 160.0 ± 2.4 MiB | 183.6 ± 2.4 MiB | 174.6 ± 0.5 MiB | 80.3 MiB | 18→21 / 27→28 |
+| **EasyWolf Hardware (WGPU)** | 142.5 ± 0.9 MiB | 179.6 ± 1.5 MiB | 188.0 ± 1.2 MiB | 243.6 ± 3.9 MiB | 71.5 MiB | 13→13 / 18→18 |
+| **EasyWolf Software (`--renderer software`)** | 89.0 ± 0.2 MiB | 118.4 ± 1.8 MiB | 120.9 ± 1.8 MiB | 98.0 ± 0.9 MiB | — *(CPU only)* | 16→16 / 19→19 |
 
   </div>
 
   <div id="bench-mem-sample" class="bench-table-panel" role="tabpanel">
 
-| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM after the script | GDI / USER (Idle → Active) |
+| Engine Profile | Idle WS | Active WS | Peak WS | Active Private Commit | Dedicated VRAM, peak in play | GDI / USER (Idle → Active) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Official `Game.exe` (Win32)** | 123.7 ± 0.3 MiB | 138.2 ± 3.6 MiB | 142.5 ± 0.3 MiB | 162.1 ± 0.6 MiB | 86.8 MiB | 21→24 / 26→26 |
-| **EasyWolf Hardware (WGPU)** | 133.9 ± 5.9 MiB | 148.3 ± 5.7 MiB | 161.2 ± 6.5 MiB | 271.3 ± 2.1 MiB | 131.5 MiB | 13→13 / 19→21 |
-| **EasyWolf Software (`--renderer software`)** | 75.8 ± 0.1 MiB | 81.8 ± 0.5 MiB | 84.2 ± 0.6 MiB | 60.1 ± 0.8 MiB | — *(CPU only)* | 16→16 / 19→19 |
+| **Official `Game.exe` (Win32)** | 123.9 ± 0.4 MiB | 139.9 ± 0.4 MiB | 142.8 ± 0.7 MiB | 161.3 ± 1.4 MiB | 86.8 MiB | 21→24 / 29→29 |
+| **EasyWolf Hardware (WGPU)** | 132.1 ± 1.4 MiB | 146.6 ± 2.2 MiB | 149.5 ± 1.3 MiB | 184.9 ± 5.0 MiB | 43.4 MiB | 13→13 / 18→18 |
+| **EasyWolf Software (`--renderer software`)** | 77.3 ± 0.2 MiB | 83.2 ± 0.1 MiB | 85.7 ± 0.1 MiB | 61.0 ± 0.4 MiB | — *(CPU only)* | 16→16 / 19→19 |
 
   </div>
 </div>
 
 > [!NOTE]
 > **Working Set, Private Commit, and VRAM in Hardware WGPU Mode:**
-> - **Hardware mode:** Swapchain buffers, staging buffers and driver state come on top of the game's own data. On Rewot.16 the working set is still 35% below `Game.exe` during play (`262` against `405 MiB`), but on Mad Father it is 49% above (`239` against `160 MiB`).
-> - **Software mode:** `--renderer software` avoids the graphics driver. Its peak working set is 4% to 58% below `Game.exe`, and its private commit 18% to 63% below.
+> - **Hardware mode:** Driver state and the buffers shared with the graphics card come on top of the game's own data. On Rewot.16 the working set is 36% below `Game.exe` during play (`258` against `405 MiB`), but on Mad Father it is 12% above (`180` against `160 MiB`) and on the sample game 5% above (`147` against `140 MiB`).
+> - **Software mode:** `--renderer software` avoids the graphics driver. Its peak working set is 34% to 58% below `Game.exe`, and its private commit 44% to 62% below.
 
 ## Map Transition Lifecycle and Texture Eviction
 

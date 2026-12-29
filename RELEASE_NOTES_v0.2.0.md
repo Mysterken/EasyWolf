@@ -1,8 +1,10 @@
 # EasyWolf 0.2.0
 
-The game library now behaves like a computer program on Windows, Linux and
-macOS, and games made with WOLF RPG Editor 3.740 play with its changes on every
-system.
+EasyWolf's menus are now in Japanese as well as English, the touch controls are
+new, and you can save anywhere and read back a game's messages. The player is
+also lighter. On Windows, Linux and macOS the game library behaves like a
+computer program, and games made with WOLF RPG Editor 3.740 play with its
+changes on every system.
 
 ## Menus in Japanese
 
@@ -62,13 +64,19 @@ system.
 
 ## Lighter
 
-- On computers the player takes much less graphics memory, and a screen where
-  nothing moves no longer keeps the graphics card busy.
+- On computers the player takes much less graphics memory: in three measured
+  games on one Windows PC, 43 to 88 MiB during play where 0.1.0 took 132 to 205.
+  A screen where nothing moves no longer keeps the graphics card busy.
 - The library opens sooner with many games, and most of all with Japanese
   titles.
-- Games start a little sooner, most of all those that bring their own fonts.
+- Games start a little sooner, most of all those that bring their own fonts (in
+  one, 153 ms to the window where 0.1.0 took 198).
 - On Android and on computers, long sound effects no longer pause the game while
   they load, and take far less memory.
+- One of the measured games peaked at 188 MiB of memory with the graphics card
+  and 121 MiB with software drawing, where 0.1.0 took 243 and 179.
+- Full figures, also where the original player is still ahead, are on the
+  [benchmarks page](https://github.com/Mysterken/EasyWolf/blob/master/docs/public/benchmarks.md).
 
 - On Android the library and the settings menu take less memory, and a game
   drawn with the phone's own Japanese font no longer keeps a copy of it (about

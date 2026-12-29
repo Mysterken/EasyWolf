@@ -84,7 +84,7 @@ gh attestation verify easywolf-windows-x86_64.exe --repo Mysterken/EasyWolf
 
 - **Direct archive playback:** Open games directly from `.zip`, `.7z`, or `.rar` archives without extracting files or running into Shift-JIS filename corruption.
 
-- **Native cross-platform execution:** Runs directly on Windows, Linux, macOS, Android, and WebAssembly with a low memory footprint (under 115 MiB RAM in software mode) and hardware GPU rendering where available.
+- **Native cross-platform execution:** Runs directly on Windows, Linux, macOS, Android, and WebAssembly with a low memory footprint (under 90 MiB for the official sample game in software mode) and hardware GPU rendering where available.
 
 - **The original save files:** Reads and writes standard WOLF RPG `.sav` files. Moving saves between Windows `Game.exe` and EasyWolf has not been proven over long play, so keep a copy first. For some games, mostly v3, a save from a game you started in EasyWolf opens only in EasyWolf.
 

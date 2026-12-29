@@ -28,15 +28,15 @@ flowchart TD
 
 ## Load and Write Timings
 
-Taken on 2026-12-25 on Windows 11 Pro (AMD Ryzen 7 5700X, NTFS), at commit `0e481fd97f88`, on copies of saves from the three games: `N = 30` runs inside one process. Load is reading the file and decoding it. Write is what the engine does with a finished save: write a temporary file, flush it to the disk and rename it over the old one. It does not include building the save in memory.
+Taken on 2026-12-29 on Windows 11 Pro (AMD Ryzen 7 5700X, NTFS), at commit `661928c226de` (version 0.2.0), on copies of saves from the three games: `N = 30` runs inside one process. Load is reading the file and decoding it. Write is what the engine does with a finished save: write a temporary file, flush it to the disk and rename it over the old one. It does not include building the save in memory.
 
 | Title & Save File | File Size | Load Median | Load P95 | Write Median | Write P95 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Official Sample** (`SaveData01.sav`) | 14,898 B | **3.54 ms** | 4.23 ms | **3.81 ms** | 4.04 ms |
-| **Rewot.16** (`SaveData02.sav`) | 15,556 B | **3.48 ms** | 4.13 ms | **3.82 ms** | 4.14 ms |
-| **Mad Father Freeware** (`AutoSave.sav`) | 58,229 B | **3.65 ms** | 4.25 ms | **5.83 ms** | 7.01 ms |
+| **Official Sample** (`SaveData01.sav`) | 14,898 B | **3.78 ms** | 4.33 ms | **3.93 ms** | 4.20 ms |
+| **Rewot.16** (`SaveData02.sav`) | 15,556 B | **3.70 ms** | 4.41 ms | **3.92 ms** | 4.32 ms |
+| **Mad Father Freeware** (`AutoSave.sav`) | 58,229 B | **3.62 ms** | 4.16 ms | **3.98 ms** | 4.20 ms |
 
-Writing takes longer than loading, by a few tenths of a millisecond on the two small saves and about 2 ms on the larger one. These times depend on the drive.
+Writing takes a little longer than loading, by less than half a millisecond. These times depend on the drive.
 
 ## Older Load Timings (WSL2, not measured again)
 
