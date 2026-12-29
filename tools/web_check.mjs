@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Loads the built browser player in a headless Chrome and checks what only a browser can show:
-// the overlay is copied to its canvas only when it changes, an archive's byte ranges skip the
-// browser's HTTP cache, and a folder's files are fetched at addresses that name their contents.
+// the overlay is copied to its canvas only when it changes, both canvases come back after a lost
+// graphics context or a hidden page, an archive's byte ranges skip the browser's HTTP cache, and a
+// folder's files are fetched at addresses that name their contents.
 //
-// Build first (crates/wolf-web/build.sh), then: node tools/web_check.mjs
+// Build first (crates/wolf-web/build.sh), then: node tools/web_check.mjs [PAGE_DIR]
+// PAGE_DIR holds index.html and pkg/ (default crates/wolf-web).
 // Needs Node 22 or newer and an installed Chrome, Chromium or Edge (set CHROME to choose one).
 // It serves the page and a few made-up files on 127.0.0.1 and downloads nothing.
 
@@ -16,7 +18,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 
-const WEB = resolve(dirname(fileURLToPath(import.meta.url)), "../crates/wolf-web");
+const WEB = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "../crates/wolf-web"));
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".wasm": "application/wasm" };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -96,7 +98,9 @@ function chromePath() {
 async function browser(profile) {
   const child = spawn(chromePath(), [
     "--headless=new", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run",
-    "--no-default-browser-check", "--mute-audio", "--window-size=800,600", "about:blank",
+    "--no-default-browser-check", "--mute-audio", "--window-size=800,600",
+    // WebGL2 on a machine without a graphics card.
+    "--enable-unsafe-swiftshader", "about:blank",
   ], { stdio: "ignore" });
   const portFile = join(profile, "DevToolsActivePort");
   for (let i = 0; i < 400 && !existsSync(portFile); i++) await sleep(25);
@@ -128,7 +132,16 @@ async function browser(profile) {
     await sleep(500);
     child.kill();
   };
-  return { page, evaluate, close };
+  const screenshot = async () => (await page("Page.captureScreenshot", { format: "png" })).data;
+  /** Puts another tab in front of the page for as long as `whileHidden` takes. */
+  const hide = async (whileHidden) => {
+    const other = await send("Target.createTarget", { url: "about:blank" });
+    await send("Target.activateTarget", { targetId: other.targetId });
+    await whileHidden();
+    await send("Target.closeTarget", { targetId: other.targetId });
+    await send("Target.activateTarget", { targetId });
+  };
+  return { page, evaluate, screenshot, hide, close };
 }
 
 /** Waits until `condition` holds, for at most 20 seconds. */
@@ -145,6 +158,52 @@ const check = (holds, what) => {
   console.log(`${holds ? "ok  " : "FAIL"} ${what}`);
   if (!holds) failures.push(what);
 };
+
+/** The screen once it has stopped changing. */
+async function settled(chrome) {
+  let last = "";
+  await until("a still screen", async () => {
+    await sleep(200);
+    const [before, now] = [last, await chrome.screenshot()];
+    last = now;
+    return before === now;
+  });
+  return last;
+}
+
+/** Whether the screen comes to equal `wanted`. */
+const shows = (chrome, wanted) => until("the picture", async () => (await chrome.screenshot()) === wanted)
+  .then(() => true, () => false);
+
+// A browser that drops a hidden page's or a lost context's pixels drops the overlay's too, which
+// a headless one does not by itself.
+const WIPE_OVERLAY = `{ const overlay = document.getElementById("wolf-overlay");
+  overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height); }`;
+
+/** Both canvases are as before after a lost graphics context and after a hidden page. */
+async function repaints(chrome, state) {
+  const before = await settled(chrome);
+  const lost = await chrome.evaluate(`(() => {
+    const gl = document.getElementById("wolf-canvas").getContext("webgl2");
+    window.__context = gl?.getExtension("WEBGL_lose_context");
+    window.__context?.loseContext();
+    return Boolean(window.__context);
+  })()`);
+  if (!lost) return check(false, "the game is drawn with WebGL2");
+  await sleep(300);
+  await chrome.evaluate(WIPE_OVERLAY);
+  const gone = (await chrome.screenshot()) !== before;
+  await chrome.evaluate("window.__context.restoreContext()");
+  check(gone && await shows(chrome, before), `the screen is back after a lost context, settings ${state}`);
+
+  let hidden = false;
+  await chrome.hide(async () => {
+    await sleep(300);
+    hidden = await chrome.evaluate(`document.visibilityState === "hidden"`);
+    await chrome.evaluate(WIPE_OVERLAY);
+  });
+  check(hidden && await shows(chrome, before), `the screen is back after a hidden page, settings ${state}`);
+}
 
 async function main() {
   if (!existsSync(join(WEB, "pkg/wolf_web_bg.wasm"))) {
@@ -173,10 +232,23 @@ async function main() {
     await sleep(1000);
     const still = (await chrome.evaluate("window.__copies")) - before;
     check(still <= 5, `a still overlay is not copied again (${still} copies in a second)`);
+    await repaints(chrome, "closed");
+    const f2 = async () => {
+      for (const type of ["keyDown", "keyUp"]) {
+        await chrome.page("Input.dispatchKeyEvent", { type, code: "F2", key: "F2", windowsVirtualKeyCode: 113 });
+      }
+    };
+    const closed = await settled(chrome);
+    await f2();
+    check((await settled(chrome)) !== closed, "F2 opens the settings");
+    await repaints(chrome, "open");
+    await f2();
+    await settled(chrome);
+    const copied = await chrome.evaluate("window.__copies");
     await chrome.page("Emulation.setDeviceMetricsOverride",
       { width: 640, height: 480, deviceScaleFactor: 1, mobile: false });
     const resized = await until("a copy after a resize",
-      async () => (await chrome.evaluate("window.__copies")) > before + still).then(() => true, () => false);
+      async () => (await chrome.evaluate("window.__copies")) > copied).then(() => true, () => false);
     check(resized, "a resized overlay is copied again");
 
     asked.length = 0;

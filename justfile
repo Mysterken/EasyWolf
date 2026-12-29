@@ -345,7 +345,7 @@ web-stream PORT="8080" GAME=game:
     echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip (Ctrl+C stops)"
     exec python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
 
-# Loads the built player in a headless Chrome and checks its copying, fetching and addresses.
+# Loads the built player in a headless Chrome and checks its copying, repainting and fetching.
 [group('web')]
 [doc('Check the built browser client in a headless browser')]
 web-check:
