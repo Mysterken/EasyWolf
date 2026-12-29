@@ -387,6 +387,27 @@ fn a_swipe_down_closes_the_sheet_and_a_short_pull_does_not() {
 }
 
 #[test]
+fn a_closed_panel_keeps_no_frame() {
+    for panel in [PlayPanelKind::SaveAnywhere, PlayPanelKind::Messages] {
+        let (mut session, mut host, _files) = setup();
+        assert!(session.open_panel(panel));
+        frame(&mut session, &mut host);
+        assert!(session.panels.view.is_some());
+
+        // An open panel keeps what it shows.
+        session.release_frames();
+        assert!(!session.layer().pixels().is_empty());
+
+        // Closed, its window goes with its frame, and a screen that composes no overlay gets
+        // the layer back too.
+        session.close_panel();
+        assert!(session.panels.view.is_none());
+        session.release_frames();
+        assert!(session.layer().pixels().is_empty());
+    }
+}
+
+#[test]
 fn the_settings_rows_open_the_panels_of_a_running_game() {
     for (spot, panel) in [
         (ModalSpot::SaveAnywhere, PlayPanelKind::SaveAnywhere),

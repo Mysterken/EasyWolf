@@ -8,7 +8,7 @@ impl SettingsSession {
     /// overlay holds, each a window's worth of pixels, are given back. Nothing while the modal
     /// is open.
     pub fn release_frames(&mut self) {
-        if self.overlay.is_open() {
+        if self.freezes_game() {
             return;
         }
         if let Some(mut slint) = self.slint.take() {
