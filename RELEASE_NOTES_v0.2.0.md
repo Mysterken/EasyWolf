@@ -180,6 +180,8 @@ system.
 
 - The web player no longer copies the settings and diagnostics layer to the screen when
   nothing in it changed. Games run faster, most of all on slower devices.
+- A large game played straight from its `.zip` could fail to start in Chrome with
+  "Failed to fetch". It now starts.
 
 ## Download
 
