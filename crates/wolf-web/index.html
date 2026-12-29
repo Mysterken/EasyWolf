@@ -1122,11 +1122,79 @@
       "web-screen": "EasyWolf game screen",
       "web-start-failed": "EasyWolf failed to start: {error}",
     };
+    // The same from lang/ja.toml.
+    const TEXT_JA = {
+      "web-archive-keys": "アーカイブの鍵（任意）",
+      "web-cached": "✓ 保存済み（オフライン対応）",
+      "web-cancel": "キャンセル",
+      "web-choose-archive": "圧縮ファイルを選ぶ（.zip / .7z / .rar）",
+      "web-choose-folder": "ゲームのフォルダを選ぶ",
+      "web-clear": "消去",
+      "web-download": "⚡ ゲーム全体をダウンロード",
+      "web-download-title": "オフラインで遊べるようにゲーム全体を読み込みます",
+      "web-downloading": "ダウンロード中 {percent}%...",
+      "web-drop-title": "ウディタ製ゲーム（.zip、.7z、.rar、フォルダ）をここにドロップすると遊べます",
+      "web-drop-to-switch": "ドロップするとゲームを切り替えます",
+      "web-drop-unread": "ドロップされた内容を読み込めませんでした: {error}",
+      "web-files-loaded-many": "圧縮ファイルを開いています… {count}ファイル",
+      "web-files-loaded-one": "圧縮ファイルを開いています… 1ファイル",
+      "web-formats": "対応形式",
+      "web-import": "読み込む",
+      "web-keys-cleared": "アーカイブの鍵を消去しました。",
+      "web-keys-file-unread": "鍵ファイルを読み込めませんでした: {error}",
+      "web-keys-from-earlier": "以前保存したアーカイブの鍵を使っています。",
+      "web-keys-kept": "アーカイブの鍵をこのブラウザーに保存しました。次に開くゲームから使います。",
+      "web-keys-not-applied": "保存したアーカイブの鍵を適用できませんでした: {error}",
+      "web-keys-not-imported": "アーカイブの鍵を読み込めませんでした: {error}",
+      "web-keys-note": "keys.toml ファイルをここにドロップすることもできます。このブラウザーにのみ保存し、アップロードしません。",
+      "web-keys-paste-first": "先に keys.toml の内容を貼り付けてください。",
+      "web-keys-placeholder": "keys.toml を貼り付け",
+      "web-keys-text": "アーカイブの鍵ファイルの内容",
+      "web-keys-this-visit": "アーカイブの鍵は今回だけ使います。ブラウザーに保存できませんでした。",
+      "web-load-a-game": "ゲームを読み込む",
+      "web-load-failed": "ゲームを読み込めませんでした: {error}",
+      "web-loading": "読み込み中…",
+      "web-loading-data": "ゲームを読み込み中… {done} / {count}",
+      "web-new-build": "新しい EasyWolf があります。ページを再読み込みしてください。",
+      "web-no-game": "ドロップされた中に、ウディタ製ゲーム（BasicData/Game.dat または Data.wolf）が見つかりません",
+      "web-nothing-uploaded": "ゲームは端末内にとどまり、アップロードされません。エディターの Pro 版の保護を使ったゲームには対応していません。",
+      "web-ok": "OK",
+      "web-opening-archive": "圧縮ファイルを開いています…",
+      "web-opening-folder": "フォルダを開いています…",
+      "web-opening-game": "ゲームを開いています…",
+      "web-packages": ".wolf 形式のゲーム",
+      "web-passphrase": "パスフレーズ（16進数）:",
+      "web-reading": "{name} を読み込み中…",
+      "web-reading-archive": "圧縮ファイルを読み込み中… {done} / {count}",
+      "web-reading-folder": "フォルダを読み込み中… {done} / {count}",
+      "web-screen": "EasyWolf のゲーム画面",
+      "web-start-failed": "EasyWolf を起動できませんでした: {error}",
+    };
     // text: end
+
+    // The language the player picked in the settings, else the browser's.
+    let picked = null;
+    try {
+      picked = (localStorage.getItem("easywolf:settings") ?? "").match(/^menu_language=(\w+)/m)?.[1];
+    } catch { /* No localStorage: the browser's language. */ }
+    const JAPANESE = picked === "ja" || (picked !== "en" && /^ja\b/i.test(navigator.language ?? ""));
+    const WORDS = JAPANESE ? TEXT_JA : TEXT;
+    if (JAPANESE) {
+      // The page is written in English; its marks say which entry each element shows.
+      document.documentElement.lang = "ja";
+      for (const [mark, attribute] of [["text", null], ["text-title", "title"],
+        ["text-label", "aria-label"], ["text-placeholder", "placeholder"]]) {
+        for (const element of document.querySelectorAll(`[data-${mark}]`)) {
+          const words = WORDS[element.getAttribute(`data-${mark}`)];
+          if (attribute) element.setAttribute(attribute, words);
+          else element.textContent = words;
+        }
+      }
+    }
 
     /** The entry `key` with each `{name}` in it filled from `values`. */
     const phrase = (key, values = {}) =>
-      TEXT[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
+      WORDS[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
 
     /** The one of the pair `key` that fits `count`. */
     const counted = (key, count) =>
@@ -1771,7 +1839,10 @@
     /** The text for a game that could not be started. */
     function failureText(error) {
       const reason = String(error.message ?? error);
-      const refused = error instanceof Refusal || reason.startsWith("This game uses WOLF RPG Editor Pro protection");
+      const refused = error instanceof Refusal || [
+        "This game uses WOLF RPG Editor Pro protection",
+        "このゲームは WOLF RPG エディターの Pro版保護",
+      ].some((start) => reason.startsWith(start));
       return refused ? reason : phrase("web-load-failed", { error: reason });
     }
 

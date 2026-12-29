@@ -305,10 +305,9 @@ fn web_page() -> String {
         .replace("\r\n", "\n")
 }
 
-#[test]
-fn the_web_pages_script_holds_the_web_tables_words() {
-    let table = english();
-    let mut expected = String::from("    const TEXT = {\n");
+/// The script's block of one language's words, as `name`.
+fn web_words(table: &Table, name: &str) -> String {
+    let mut expected = format!("    const {name} = {{\n");
     let mut keys: Vec<&str> = table.keys().filter(|key| key.starts_with("web-")).collect();
     keys.sort_unstable();
     for key in keys {
@@ -317,6 +316,14 @@ fn the_web_pages_script_holds_the_web_tables_words() {
         let _ = writeln!(expected, "      \"{key}\": \"{value}\",");
     }
     expected.push_str("    };\n");
+    expected
+}
+
+#[test]
+fn the_web_pages_script_holds_the_web_tables_words() {
+    let table = english();
+    let expected = web_words(&table, "TEXT");
+    let japanese = web_words(&Table::parse(JAPANESE).expect("reads"), "TEXT_JA");
     let page = web_page();
     // And the script asks for nothing the block does not hold.
     for (call, one) in [("phrase(\"", false), ("counted(\"", true)] {
@@ -333,6 +340,10 @@ fn the_web_pages_script_holds_the_web_tables_words() {
     assert!(
         page.contains(&expected),
         "index.html's block between `text: begin` and `text: end` should hold:\n{expected}"
+    );
+    assert!(
+        page.contains(&japanese),
+        "index.html's block between `text: begin` and `text: end` should hold:\n{japanese}"
     );
 }
 
