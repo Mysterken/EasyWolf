@@ -1,10 +1,13 @@
 """Tests of tools/check_release.py and of what release.yml relies on."""
 
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -59,8 +62,10 @@ class Version(unittest.TestCase):
     def test_the_version_of_the_crates_is_accepted(self):
         self.assertEqual(self.errors("v0.1.1"), [])
 
-    def test_another_version_fails_for_every_crate(self):
-        self.assertEqual(len(self.errors("v0.1.2")), len(check_release.PROGRAM_CRATES))
+    def test_a_wrong_tag_fails_and_says_what_to_change(self):
+        (error,) = self.errors("v0.1.2")
+        for part in ("v0.1.2", "0.1.1", "wolf-android", "wolf-desktop", "[workspace.package]"):
+            self.assertIn(part, error)
 
     def test_one_crate_left_behind_fails(self):
         versions = dict.fromkeys(check_release.PROGRAM_CRATES, "0.1.1") | {"wolf-web": "0.1.0"}
@@ -81,7 +86,20 @@ class Version(unittest.TestCase):
 
     def test_metadata_is_read_by_crate_name(self):
         metadata = {"packages": [{"name": "wolf-host", "version": "1.2.3"}, {"name": "other", "version": "9.9.9"}]}
-        self.assertEqual(check_release.crate_versions(metadata), {"wolf-host": "1.2.3"})
+        self.assertEqual(check_release.crate_versions(metadata), {"wolf-host": "1.2.3", "other": "9.9.9"})
+
+    def test_the_command_fails_on_a_wrong_tag(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_release.main(["version", "v999.0.0"]), 1)
+        self.assertIn("::error::the tag v999.0.0 does not match", out.getvalue())
+
+    def test_every_crate_reads_the_workspace_version(self):
+        root = tomllib.loads((check_release.ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertRegex(root["workspace"]["package"]["version"], r"^\d+\.\d+\.\d+")
+        for member in root["workspace"]["members"]:
+            manifest = tomllib.loads((check_release.ROOT / member / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["package"]["version"], {"workspace": True}, member)
 
     def test_every_build_job_waits_for_the_version(self):
         docker = (check_release.ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")

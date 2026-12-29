@@ -6,7 +6,9 @@ Tests for tools/docker_pack.py, the packager image's entry point: what each targ
 refuses, and where the output goes. Nothing is built; the commands are only planned.
 """
 
+import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -108,6 +110,12 @@ class AndroidPlanTest(unittest.TestCase):
             self.assertEqual(option(command, "--release-tag"), f"v{dp.image_version()}")
             self.assertNotIn("--soundfont", command)
             self.assertFalse([note for note in plan.notes if "release" in note])
+
+    def test_the_version_is_the_workspaces(self):
+        metadata = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=dp.ROOT,
+                                  check=True, stdout=subprocess.PIPE).stdout
+        versions = {p["name"]: p["version"] for p in json.loads(metadata)["packages"]}
+        self.assertEqual(dp.image_version(), versions["wolf-desktop"])
 
     def test_another_release_is_said(self):
         with GameFolder() as game:

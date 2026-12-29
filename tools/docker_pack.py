@@ -35,11 +35,11 @@ Usage:
 
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -96,12 +96,12 @@ def game_data(game: Path) -> Path:
 
 
 def image_version(root: Path = ROOT) -> str:
-    """The version of the programs this tree builds: the desktop crate's."""
-    manifest = (root / "crates" / "wolf-desktop" / "Cargo.toml").read_text(encoding="utf-8")
-    found = re.search(r'^version = "([^"]+)"', manifest, re.MULTILINE)
-    if not found:
-        raise PackError("crates/wolf-desktop/Cargo.toml names no version")
-    return found.group(1)
+    """The version of the programs this tree builds: the workspace's, which every crate reads."""
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    version = manifest.get("workspace", {}).get("package", {}).get("version")
+    if not version:
+        raise PackError("Cargo.toml names no version in [workspace.package]")
+    return version
 
 
 def android_plan(game: Path, data: Path, output: Path, soundfont: Path | None, root: Path,

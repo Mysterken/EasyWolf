@@ -79,11 +79,23 @@ untrusted-input tests of `wolf-parsers` and `wolf-core` under Miri, and a line-c
 for the same two crates (`just fuzz-parsers`, `just miri`, `just coverage-gate`).
 `.github/workflows/mutants.yml` runs mutation testing of `wolf-core` (cargo-mutants) when started by hand
 (a full run is about 140 machine hours, so it has no schedule) and reports the mutants no test catches (`just mutants`, `just mutants-shard`).
-`.github/workflows/release.yml` builds a `v*` tag into a draft release. The tag must name the
-version of the program crates (`python3 tools/check_release.py version v0.1.1`; a pre-release tag
-such as `v0.1.1-rc1` is a candidate of 0.1.1), the files are those of
+`.github/workflows/release.yml` builds a `v*` tag into a draft release. The files are those of
 `.github/release-files.txt`, and the APK is signed with the key of the `release` environment.
 To try the builds, run the workflow by hand on a branch: it publishes nothing.
+
+To release a new version:
+
+1. Change the one line: `version` under `[workspace.package]` in the root `Cargo.toml`. Every
+   crate reads it, so the app's About section, the Android `versionName` and `versionCode` and the
+   packager image follow. Run `cargo check` so that `Cargo.lock` records it (and
+   `cargo metadata --manifest-path fuzz/Cargo.toml` for `fuzz/Cargo.lock`), and commit.
+2. Tag that commit `v` and the version (`git tag v0.3.0`) and push the tag.
+
+The release stops before building anything when the tag and the version differ
+(`python3 tools/check_release.py version v0.3.0` says the same on your machine). A pre-release tag
+such as `v0.3.0-rc1` is a candidate of 0.3.0 and needs no other version. `crates/wolf-plugin`
+keeps its own number. Android accepts an update only with a higher `versionCode`, so a version
+never goes down, and no part of it may pass 255.
 A machine keeps its own build limits in the git-ignored `.config/local.env` (see
 `docs/public/tutorials/building_from_source.md`).
 
