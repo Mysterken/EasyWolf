@@ -29,6 +29,8 @@ add-game = "ゲームを追加"
 
 - Keep it short. Buttons and tabs have little room, above all on a narrow phone.
 
+The menu font holds only the letters in use. If your change brings in a new Japanese character, the build stops and names it. Make the font again as [the font notes](https://github.com/Mysterken/EasyWolf/blob/master/crates/wolf-ui/fonts/README.md) describe, or say so in your pull request and a maintainer will.
+
 Then open a pull request. The project's tests check that each language has every entry, that the braces match, and that the words in places of a fixed width fit.
 
 ## Add a Language
