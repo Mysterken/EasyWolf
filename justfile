@@ -345,6 +345,13 @@ web-stream PORT="8080" GAME=game:
     echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip (Ctrl+C stops)"
     exec python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
 
+# Loads the built player in a headless Chrome and checks its copying, fetching and addresses.
+[group('web')]
+[doc('Check the built browser client in a headless browser')]
+web-check:
+    crates/wolf-web/build.sh
+    node tools/web_check.mjs
+
 # --- packaging ----------------------------------------------------------------------------------
 
 # GAME: the game's Data folder (default: EASYWOLF_DATA_DIR); the APK is named after the folder

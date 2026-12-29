@@ -63,4 +63,7 @@ just web-stream 8080 path/to/game/Data
 ```bash
 # Type-check for the wasm32 target
 cargo check -p wolf-web --target wasm32-unknown-unknown
+
+# Load the built player in a headless Chrome (Node 22 or newer)
+just web-check
 ```
