@@ -1481,6 +1481,8 @@ pub enum ModalSpot {
     CheckUpdates,
     /// The System tab's "View Release" button.
     ViewRelease,
+    /// The middle of the bottom edge of the System tab's language picker.
+    Language,
     /// The System tab's "Export Logs" button.
     ExportLogs,
     /// The System tab's "Save anywhere" button.
@@ -1523,6 +1525,7 @@ impl SlintOverlay {
             ModalSpot::Repository => self.ui.get_repository_spot(),
             ModalSpot::CheckUpdates => self.ui.get_check_spot(),
             ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
+            ModalSpot::Language => self.ui.get_language_spot(),
             ModalSpot::ExportLogs => self.ui.get_export_spot(),
             ModalSpot::SaveAnywhere => self.ui.get_save_anywhere_spot(),
             ModalSpot::Messages => self.ui.get_messages_spot(),

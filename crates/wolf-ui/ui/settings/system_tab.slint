@@ -62,6 +62,7 @@ export component SystemTab inherits Page {
     in-out property <int> menu-language;
     in property <bool> system-japanese;
     callback open-correction-clicked();
+    in-out property <Spot> language-spot;
 
     // Developer Mode and what it unlocks.
     in-out property <bool> developer-options;
@@ -87,6 +88,7 @@ export component SystemTab inherits Page {
     property <bool> engine-credit: Shown.app-chrome && Shown.show-engine-credit;
     if Shown.menu-language || Tr.japanese: LanguageSection {
         choice <=> root.menu-language;
+        spot <=> root.language-spot;
         system-japanese: root.system-japanese;
         correction-clicked => {
             root.open-correction-clicked();

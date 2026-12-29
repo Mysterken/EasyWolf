@@ -1,7 +1,7 @@
 // The card for the menus' language: the choice, and while they are in Japanese the note that no
 // native speaker has checked it, with the way to send a correction.
 
-import { Pal, Shown } from "../palette.slint";
+import { Pal, Shown, Spot } from "../palette.slint";
 import { UserText } from "../user_text.slint";
 import { CheckIcon, ChevronIcon, InfoCircleIcon } from "../icons.slint";
 import { Divider, ModalButton, Row, Section } from "../widgets.slint";
@@ -52,6 +52,8 @@ export component LanguageSection inherits VerticalLayout {
     // 0 Automatic, 1 English, 2 Japanese.
     in-out property <int> choice;
     in property <bool> system-japanese;
+    // The middle of the picker's bottom edge, which the list hangs from.
+    in-out property <Spot> spot;
     callback correction-clicked();
 
     Section {
@@ -61,6 +63,13 @@ export component LanguageSection inherits VerticalLayout {
             hint: Tr.settings-menu-language-other;
             picker := Rectangle {
                 width: 128px;
+                property <Spot> own: { x: self.absolute-position.x + self.width / 2, y: self.absolute-position.y + self.height };
+                init => {
+                    root.spot = self.own;
+                }
+                changed own => {
+                    root.spot = self.own;
+                }
                 Rectangle {
                     y: (parent.height - self.height) / 2;
                     height: 36px;

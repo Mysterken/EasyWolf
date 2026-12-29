@@ -1891,3 +1891,26 @@ fn the_picker_shows_the_query_that_is_typed() {
     assert_eq!(overlay.ui.get_gamepad_picker_query(), "ctrl");
     assert_eq!(overlay.ui.get_gamepad_picker_tabs().row_count(), 0);
 }
+
+#[test]
+fn the_language_list_opens_and_a_choice_is_stored() {
+    wolf_text::set_language_on_this_thread(Some(wolf_text::Language::English));
+    let mut settings = PlayerSettings::default();
+    // The rows of the list, from its top: Automatic (52 px), English (44 px), Japanese (44 px).
+    for (below, chosen) in [(75.0, MenuLanguage::English), (120.0, MenuLanguage::Japanese)] {
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+        overlay.resize(SIZE.0, SIZE.1);
+        overlay.refresh();
+        let (x, y) = overlay.spot(ModalSpot::Language);
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (x as f32, y as f32);
+        let scale = overlay.scale;
+        for y in [y - 16.0 * scale, y + below * scale] {
+            overlay.dispatch_pointer(x, y, PointerPhase::Press);
+            overlay.dispatch_pointer(x, y, PointerPhase::Release);
+            overlay.refresh();
+        }
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.menu_language, chosen);
+    }
+}

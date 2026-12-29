@@ -143,6 +143,7 @@ export component SettingsModal inherits Window {
     in-out property <Spot> check-spot;
     in property <string> export-status;
     in-out property <Spot> export-spot;
+    in-out property <Spot> language-spot;
     in property <bool> show-save-anywhere;
     in property <bool> show-messages;
     in-out property <Spot> save-anywhere-spot;
@@ -609,6 +610,7 @@ export component SettingsModal inherits Window {
                     check-spot <=> root.check-spot;
                     export-status <=> root.export-status;
                     export-spot <=> root.export-spot;
+                    language-spot <=> root.language-spot;
                     export-logs-clicked() => { root.export-logs-clicked(); }
                     show-save-anywhere: root.show-save-anywhere;
                     show-messages: root.show-messages;
