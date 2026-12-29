@@ -203,3 +203,38 @@ fn a_delayed_streamed_effect_starts_at_its_frame_and_a_restored_state_ends_it() 
     state.restore_playback(&engine, &AudioMixer::new());
     assert_eq!(engine.voices.active_sounds(), 0);
 }
+
+/// The decoded size of the test's file: 20 000 stereo frames of `f32`.
+const DECODED: usize = 20_000 * 2 * 4;
+
+#[test]
+fn a_budget_drops_the_effect_asked_for_longest_ago() {
+    let (mut library, reads) = library(None);
+    library.set_budget(Some(2 * DECODED));
+    for file in ["a", "b", "a", "c"] {
+        library.effect(file, "SE").unwrap();
+    }
+    assert_eq!((library.cached_sounds(), reads.get()), (2, 3));
+    library.effect("a", "SE").unwrap();
+    assert_eq!(reads.get(), 3, "asked for after b, so kept");
+    library.effect("b", "SE").unwrap();
+    assert_eq!(reads.get(), 4, "b went");
+}
+
+#[test]
+fn a_playing_effect_stays_over_the_budget() {
+    for stream_over in [None, Some(0)] {
+        let (mut library, reads) = library(stream_over);
+        library.set_budget(Some(0));
+        let playing = library.effect("a", "SE").unwrap();
+        library.effect("b", "SE").unwrap();
+        library.effect("c", "SE").unwrap();
+        // The one playing and the one asked for last.
+        assert_eq!((library.cached_sounds(), reads.get()), (2, 3));
+        library.effect("a", "SE").unwrap();
+        assert_eq!(reads.get(), 3);
+        drop(playing);
+        library.effect("d", "SE").unwrap();
+        assert_eq!(library.cached_sounds(), 1);
+    }
+}

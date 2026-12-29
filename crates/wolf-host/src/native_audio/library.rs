@@ -29,6 +29,49 @@ enum Kept {
     Long(SoundBytes),
 }
 
+impl Kept {
+    /// What it takes in memory.
+    fn size(&self) -> usize {
+        match self {
+            Self::Decoded(sound) => size_of_val(&*sound.samples),
+            Self::Long(bytes) => bytes.len(),
+        }
+    }
+
+    /// Whether nothing is playing it.
+    fn is_idle(&self) -> bool {
+        match self {
+            Self::Decoded(sound) => Arc::strong_count(&sound.samples) == 1,
+            Self::Long(bytes) => Arc::strong_count(bytes) == 1,
+        }
+    }
+}
+
+/// A kept effect and when it was last asked for.
+struct Entry {
+    kept: Kept,
+    used: u64,
+}
+
+/// Drops idle effects, the one asked for longest ago first, until the rest take no more than
+/// `room` bytes or all of them are playing.
+fn make_room(cache: &mut HashMap<String, Entry>, room: usize) {
+    let mut held: usize = cache.values().map(|entry| entry.kept.size()).sum();
+    while held > room {
+        let Some(path) = cache
+            .iter()
+            .filter(|(_, entry)| entry.kept.is_idle())
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(path, _)| path.clone())
+        else {
+            return;
+        };
+        if let Some(entry) = cache.remove(&path) {
+            held -= entry.kept.size();
+        }
+    }
+}
+
 /// Where a front end keeps the files of the game it plays.
 pub trait SoundFiles {
     /// The keys (paths) the file `relative` may be stored under, best first: `relative` itself,
@@ -59,7 +102,11 @@ pub struct SoundLibrary<F> {
     pub files: F,
     soundfont: Option<SoundFontLoader>,
     /// Sound effects by file, kept from their first play.
-    cache: RefCell<HashMap<String, Kept>>,
+    cache: RefCell<HashMap<String, Entry>>,
+    /// Counts the effects asked for, to tell which of the kept ones was asked for last.
+    asked: Cell<u64>,
+    /// The bytes the kept effects may take; `None` keeps [`SOUND_CACHE_LIMIT`] of them.
+    budget: Cell<Option<usize>>,
     /// An effect that decodes to more bytes than this is not decoded ahead of playing.
     stream_over: Cell<Option<usize>>,
     /// Encoded music files, which play looped from the bytes.
@@ -78,6 +125,8 @@ impl<F: SoundFiles> SoundLibrary<F> {
             soundfont: None,
             cache: RefCell::new(HashMap::new()),
             stream_over: Cell::new(None),
+            asked: Cell::new(0),
+            budget: Cell::new(None),
             music_bytes: RefCell::new(HashMap::new()),
             reported: RefCell::new(HashSet::new()),
             midi_rate: Cell::new(super::MIDI_SAMPLE_RATE),
@@ -109,6 +158,14 @@ impl<F: SoundFiles> SoundLibrary<F> {
         self.stream_over.set(bytes);
     }
 
+    /// Keeps effects while they take no more than `bytes`, dropping the one asked for longest
+    /// ago first, instead of dropping all of them past [`SOUND_CACHE_LIMIT`] (the default,
+    /// `None`). One that is playing stays, over the budget if need be, as does the one asked
+    /// for last.
+    pub fn set_budget(&mut self, bytes: Option<usize>) {
+        self.budget.set(bytes);
+    }
+
     /// How many sound effects are kept, decoded or as their file.
     pub fn cached_sounds(&self) -> usize {
         self.cache.borrow().len()
@@ -124,13 +181,7 @@ impl<F: SoundFiles> SoundLibrary<F> {
     /// use only; a long one ([`Self::set_stream_over`]) decodes as it plays.
     pub fn effect(&self, relative: &str, fallback: &str) -> Option<EffectSource> {
         let candidates = self.files.candidates(relative, fallback);
-        let kept = candidates.iter().find_map(|path| {
-            Some(match self.cache.borrow().get(path)? {
-                Kept::Decoded(sound) => Ok(sound.clone()),
-                Kept::Long(bytes) => Err(Arc::clone(bytes)),
-            })
-        });
-        match kept {
+        match self.kept(&candidates) {
             Some(Ok(sound)) => return Some(EffectSource::Decoded(PcmSource::new(&sound))),
             Some(Err(bytes)) => return self.stream(relative, bytes),
             None => {}
@@ -156,13 +207,7 @@ impl<F: SoundFiles> SoundLibrary<F> {
     /// one; a long one is decoded for the caller and not kept so.
     pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
         let candidates = self.files.candidates(relative, fallback);
-        let kept = candidates.iter().find_map(|path| {
-            Some(match self.cache.borrow().get(path)? {
-                Kept::Decoded(sound) => Ok(sound.clone()),
-                Kept::Long(bytes) => Err(Arc::clone(bytes)),
-            })
-        });
-        let (path, bytes) = match kept {
+        let (path, bytes) = match self.kept(&candidates) {
             Some(Ok(sound)) => return Some(sound),
             Some(Err(bytes)) => return self.decoder(relative, bytes).map(decode_all),
             None => self.read(relative, candidates)?,
@@ -185,12 +230,32 @@ impl<F: SoundFiles> SoundLibrary<F> {
         ))))
     }
 
-    fn keep(&self, path: String, sound: Kept) {
+    /// What is kept under one of `candidates`: its samples, or a long one's bytes.
+    fn kept(&self, candidates: &[String]) -> Option<Result<DecodedSound, SoundBytes>> {
         let mut cache = self.cache.borrow_mut();
-        if cache.len() >= SOUND_CACHE_LIMIT {
+        let path = candidates.iter().find(|path| cache.contains_key(*path))?;
+        let entry = cache.get_mut(path)?;
+        entry.used = self.next_use();
+        Some(match &entry.kept {
+            Kept::Decoded(sound) => Ok(sound.clone()),
+            Kept::Long(bytes) => Err(Arc::clone(bytes)),
+        })
+    }
+
+    fn next_use(&self) -> u64 {
+        self.asked.set(self.asked.get() + 1);
+        self.asked.get()
+    }
+
+    fn keep(&self, path: String, kept: Kept) {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(budget) = self.budget.get() {
+            make_room(&mut cache, budget.saturating_sub(kept.size()));
+        } else if cache.len() >= SOUND_CACHE_LIMIT {
             cache.clear();
         }
-        cache.insert(path, sound);
+        let used = self.next_use();
+        cache.insert(path, Entry { kept, used });
     }
 
     /// `bgm` as a looping source with its volume and pitch, or `None` (reported once) when it

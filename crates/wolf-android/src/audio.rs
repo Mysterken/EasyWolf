@@ -230,6 +230,9 @@ forward_audio_engine!(AndroidAudio, player);
 /// of CD stereo, tens of milliseconds of decoding on a phone.
 const STREAM_EFFECTS_OVER: usize = 2 << 20;
 
+/// What the kept sound effects may take: decoded samples and long ones' files.
+const EFFECT_BUDGET: usize = 32 << 20;
+
 struct AndroidFiles {
     files: Option<Arc<dyn GameFiles>>,
 }
@@ -279,9 +282,9 @@ impl AndroidAudio {
     /// until [`AndroidAudio::with_soundfont`] names a SoundFont.
     pub fn silent(files: Option<Arc<dyn GameFiles>>) -> Self {
         let mut player = SoundPlayer::new(AndroidFiles { files });
-        player
-            .library_mut()
-            .set_stream_over(Some(STREAM_EFFECTS_OVER));
+        let library = player.library_mut();
+        library.set_stream_over(Some(STREAM_EFFECTS_OVER));
+        library.set_budget(Some(EFFECT_BUDGET));
         Self {
             player,
             soundfont: None,
@@ -689,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn the_decoded_sound_cache_is_bounded() {
+    fn small_sounds_are_kept_by_their_size_not_their_count() {
         let mut files = MemoryFiles::new();
         for n in 0..=SOUND_CACHE_LIMIT {
             files.insert(&format!("SE/{n}.wav"), wav(1, 8_000, &[0, 1]));
@@ -699,11 +702,14 @@ mod tests {
             audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
         }
         assert_eq!(audio.player.library().cached_sounds(), SOUND_CACHE_LIMIT);
-        // One more than the limit empties the cache before inserting.
+        // The budget, not a count, bounds what Android keeps.
         audio
             .decode(&format!("SE/{SOUND_CACHE_LIMIT}.wav"), "SE")
             .unwrap();
-        assert_eq!(audio.player.library().cached_sounds(), 1);
+        assert_eq!(
+            audio.player.library().cached_sounds(),
+            SOUND_CACHE_LIMIT + 1
+        );
     }
 
     #[test]
