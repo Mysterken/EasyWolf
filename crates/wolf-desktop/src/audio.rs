@@ -208,6 +208,11 @@ impl UiOutput {
     }
 }
 
+/// A sound effect that would take more than this once decoded is decoded as it plays on a real
+/// device: some 3 s of CD stereo. A shorter one decodes in a few milliseconds, so it is decoded
+/// whole and kept, as every effect is without a device.
+const STREAM_EFFECTS_OVER: usize = 1 << 20;
+
 /// The game's files, as the sound library reads them: on disk under the data directory, or in
 /// memory when the game is a sideloaded archive.
 struct DesktopFiles {
@@ -301,7 +306,9 @@ impl DesktopAudio {
                 let _ = sender.send(Backend::open().map_err(|error| error.to_string()));
             });
         let soundfont = find_soundfont(data_dir.as_deref());
-        let audio = Self::silent(data_dir).with_soundfont(Some(soundfont));
+        let audio = Self::silent(data_dir)
+            .with_soundfont(Some(soundfont))
+            .streaming_long_effects();
         match spawned {
             Ok(_) => audio.player.wait_for(ready),
             Err(error) => {
@@ -312,6 +319,16 @@ impl DesktopAudio {
             }
         }
         audio
+    }
+
+    /// Decodes a long effect as it plays ([`STREAM_EFFECTS_OVER`]), for a player heard on a
+    /// device. The kept effects are counted as before and no byte budget is set, so none that
+    /// stayed kept is dropped.
+    fn streaming_long_effects(mut self) -> Self {
+        self.player
+            .library_mut()
+            .set_stream_over(Some(STREAM_EFFECTS_OVER));
+        self
     }
 
     /// Where the window finds the probe and the UI voice once the device is open, when that happens after the engine has moved into the host.
@@ -428,7 +445,7 @@ pub(crate) mod tests {
     use pretty_assertions::assert_eq;
     use rodio::Decoder;
     use wolf_core::{AudioEngine, BgmTrack, SoundEffect};
-    use wolf_host::native_audio::{channel_count, sample_rate};
+    use wolf_host::native_audio::{EffectSource, channel_count, sample_rate};
     use wolf_native::sound::Effect;
 
     /// A mixer of `channels` at `rate` Hz, as `rodio` 0.20's `dynamic_mixer::mixer` took them.
@@ -635,6 +652,48 @@ pub(crate) mod tests {
         let (sender, ready) = std::sync::mpsc::channel();
         audio.player.wait_for(ready);
         (audio, sender)
+    }
+
+    /// Whether `audio` would decode `SE/long.wav` as it plays.
+    fn streams(audio: &DesktopAudio) -> bool {
+        let effect = audio.player.library().effect("SE/long.wav", "SE");
+        matches!(effect, Some(EffectSource::Streamed(_)))
+    }
+
+    #[test]
+    fn only_a_player_for_a_device_decodes_a_long_effect_as_it_plays() {
+        let player = || {
+            let mut memory = wolf_host::MemoryFiles::new();
+            // Twice the limit once decoded: each sample takes four bytes.
+            let frames = vec![4096; STREAM_EFFECTS_OVER / 2];
+            memory.insert("SE/long.wav", wav(2, 44_100, &frames));
+            memory.insert("SE/blip.wav", wav(2, 44_100, &[4096; 400]));
+            DesktopAudio::silent(None).with_files(wolf_host::open_memory_files(memory))
+        };
+        // Offline runs, recordings and replays build their player so.
+        assert!(!streams(&player()));
+        let heard = player().streaming_long_effects();
+        assert!(streams(&heard));
+        assert!(matches!(
+            heard.player.library().effect("SE/blip.wav", "SE"),
+            Some(EffectSource::Decoded(_))
+        ));
+    }
+
+    #[test]
+    fn quitting_while_a_long_effect_is_being_opened_is_clean() {
+        let mut memory = wolf_host::MemoryFiles::new();
+        let frames = vec![4096; STREAM_EFFECTS_OVER];
+        memory.insert("SE/long.wav", wav(2, 44_100, &frames));
+        let audio = DesktopAudio::silent(None)
+            .with_files(wolf_host::open_memory_files(memory))
+            .streaming_long_effects();
+        let (controller, stream) = mixer(2, 44_100);
+        audio.player.install(Ok(Backend::Offline(controller)));
+        audio.play_sound(&sound("SE/long.wav"));
+        drop(audio);
+        // The mixer outlives the player, as a device's does for a moment.
+        let _ = stream.take(2_000).count();
     }
 
     #[test]
