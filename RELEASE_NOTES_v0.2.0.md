@@ -27,6 +27,9 @@ system.
 - On Android the library and the settings menu take less memory, and a game
   drawn with the phone's own Japanese font no longer keeps a copy of it (about
   30 MB).
+- On Android the library appears at once, however many games it holds: it shows
+  the list as you left it and checks it for added, removed or changed games
+  meanwhile. Listing the games is also much quicker on every system.
 
 ## Fixed
 
