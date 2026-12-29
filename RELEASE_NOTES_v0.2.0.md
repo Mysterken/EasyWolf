@@ -8,6 +8,7 @@ system.
 
 - Keep the exact moment you are in, without a save point, and come back to it.
   Your 10 newest moments are kept, plus the last 3 kept automatically.
+  They open only in EasyWolf, and an update can make them unreadable, so keep using the game's own saves too.
 - **Message history** shows what was said and which choices you took.
 - Open them with **Page Down** and **Page Up**, the right stick and **Select**
   on a controller, the mouse's side buttons, the **Save** and **Messages**

@@ -67,7 +67,7 @@ Press the keys above or open **Settings → System**.
 **Save anywhere** keeps the exact moment you are in, in the middle of a message, a fight or a cutscene, without a save point. **Message history** shows what was said and which choices you took. The game stands still while either is open.
 
 - **Save this moment** keeps it with a picture, the time and how long you have played. **Continue here** takes you back to it.
-- Your 10 newest moments are kept, plus the last 3 kept automatically: EasyWolf keeps the point you are leaving each time you go back.
+- Your 10 newest moments are kept, plus the last 3 kept automatically: EasyWolf keeps the point you are leaving each time you go back. They open only in EasyWolf, and an update can make them unreadable, so keep using the game's own saves too. On an upright screen, swipe a panel down by its top edge to close it.
 - Moments are apart from the game's own saves and do not replace them. A moment can stop opening after the game is updated or patched, so keep saving in the game too.
 - Music starts its track again after you go back.
 - The history holds the messages since you opened the game and is not written to disk. Some games draw their text as pictures, and it cannot be listed.
