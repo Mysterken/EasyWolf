@@ -12,7 +12,7 @@ use rodio::{Decoder, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::BgmTrack;
 
-use super::effects::{EffectSource, StreamedSource, decode_all, is_long};
+use super::effects::{EffectSource, Long, Opener, decode_all, is_long, open};
 use super::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader};
 use super::sources::{
     BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
@@ -25,8 +25,8 @@ pub const NO_SOUNDFONT: &str = "<no SoundFont>";
 /// What is kept of a sound effect.
 enum Kept {
     Decoded(DecodedSound),
-    /// The bytes of a long one, decoded each time as it plays.
-    Long(SoundBytes),
+    /// A long one, decoded each time as it plays.
+    Long(Long),
 }
 
 impl Kept {
@@ -34,7 +34,7 @@ impl Kept {
     fn size(&self) -> usize {
         match self {
             Self::Decoded(sound) => size_of_val(&*sound.samples),
-            Self::Long(bytes) => bytes.len(),
+            Self::Long(long) => long.size(),
         }
     }
 
@@ -42,7 +42,7 @@ impl Kept {
     fn is_idle(&self) -> bool {
         match self {
             Self::Decoded(sound) => Arc::strong_count(&sound.samples) == 1,
-            Self::Long(bytes) => Arc::strong_count(bytes) == 1,
+            Self::Long(long) => Arc::strong_count(&long.bytes) == 1,
         }
     }
 }
@@ -109,6 +109,8 @@ pub struct SoundLibrary<F> {
     budget: Cell<Option<usize>>,
     /// An effect that decodes to more bytes than this is not decoded ahead of playing.
     stream_over: Cell<Option<usize>>,
+    /// Opens the long effects away from the thread that plays them.
+    opener: Opener,
     /// Encoded music files, which play looped from the bytes.
     music_bytes: RefCell<HashMap<String, SoundBytes>>,
     /// Warnings already given (unplayable files by name), so each is given once.
@@ -125,6 +127,7 @@ impl<F: SoundFiles> SoundLibrary<F> {
             soundfont: None,
             cache: RefCell::new(HashMap::new()),
             stream_over: Cell::new(None),
+            opener: Opener::default(),
             asked: Cell::new(0),
             budget: Cell::new(None),
             music_bytes: RefCell::new(HashMap::new()),
@@ -183,24 +186,38 @@ impl<F: SoundFiles> SoundLibrary<F> {
         let candidates = self.files.candidates(relative, fallback);
         match self.kept(&candidates) {
             Some(Ok(sound)) => return Some(EffectSource::Decoded(PcmSource::new(&sound))),
-            Some(Err(bytes)) => return self.stream(relative, bytes),
+            Some(Err(long)) => return Some(self.stream(&long)),
             None => {}
         }
         let (path, bytes) = self.read(relative, candidates)?;
         let bytes: SoundBytes = bytes.into();
-        let decoder = self.decoder(relative, Arc::clone(&bytes))?;
-        if self.stream_over.get().is_some_and(|limit| {
-            let (channels, rate) = (decoder.channels().get(), decoder.sample_rate().get());
-            is_long(&bytes, channels, rate, limit)
-        }) {
-            self.keep(path, Kept::Long(bytes));
-            return Some(EffectSource::Streamed(Box::new(StreamedSource::new(
-                decoder,
-            ))));
+        let long_over = |limit: Option<usize>, (channels, rate): (u16, u32)| {
+            limit
+                .filter(|limit| is_long(&bytes, channels, rate, *limit))
+                .map(|_| Long::new(Arc::clone(&bytes), channels, rate))
+        };
+        // A long file that says its format in its headers is not opened here at all.
+        let mut long = crate::audio_length::format(&bytes)
+            .and_then(|format| long_over(self.stream_over.get(), format));
+        if long.is_none() {
+            let decoder = self.decoder(relative, Arc::clone(&bytes))?;
+            let format = (decoder.channels().get(), decoder.sample_rate().get());
+            long = long_over(self.stream_over.get(), format);
+            if long.is_none() {
+                let sound = decode_all(decoder);
+                self.keep(path, Kept::Decoded(sound.clone()));
+                return Some(EffectSource::Decoded(PcmSource::new(&sound)));
+            }
         }
-        let sound = decode_all(decoder);
-        self.keep(path, Kept::Decoded(sound.clone()));
-        Some(EffectSource::Decoded(PcmSource::new(&sound)))
+        let long = long?;
+        self.keep(path, Kept::Long(long.clone()));
+        Some(self.stream(&long))
+    }
+
+    /// Waits until every long effect played so far has been opened, so that its samples come
+    /// without a pause: for a caller that reads them faster than they would play.
+    pub fn wait_for_effects(&self) {
+        self.opener.wait();
     }
 
     /// The sound effect at `relative` decoded to PCM whole, as [`Self::effect`] keeps a short
@@ -209,7 +226,7 @@ impl<F: SoundFiles> SoundLibrary<F> {
         let candidates = self.files.candidates(relative, fallback);
         let (path, bytes) = match self.kept(&candidates) {
             Some(Ok(sound)) => return Some(sound),
-            Some(Err(bytes)) => return self.decoder(relative, bytes).map(decode_all),
+            Some(Err(long)) => return self.decoder(relative, long.bytes).map(decode_all),
             None => self.read(relative, candidates)?,
         };
         let sound = decode_all(self.decoder(relative, bytes.into())?);
@@ -218,27 +235,24 @@ impl<F: SoundFiles> SoundLibrary<F> {
     }
 
     fn decoder(&self, relative: &str, bytes: SoundBytes) -> Option<Decoder<Cursor<SoundBytes>>> {
-        Decoder::new(Cursor::new(bytes))
+        open(bytes)
             .map_err(|error| self.report(relative, &error.to_string()))
             .ok()
     }
 
-    fn stream(&self, relative: &str, bytes: SoundBytes) -> Option<EffectSource> {
-        let decoder = self.decoder(relative, bytes)?;
-        Some(EffectSource::Streamed(Box::new(StreamedSource::new(
-            decoder,
-        ))))
+    fn stream(&self, long: &Long) -> EffectSource {
+        EffectSource::Streamed(Box::new(self.opener.play(long)))
     }
 
-    /// What is kept under one of `candidates`: its samples, or a long one's bytes.
-    fn kept(&self, candidates: &[String]) -> Option<Result<DecodedSound, SoundBytes>> {
+    /// What is kept under one of `candidates`: its samples, or what a long one is played from.
+    fn kept(&self, candidates: &[String]) -> Option<Result<DecodedSound, Long>> {
         let mut cache = self.cache.borrow_mut();
         let path = candidates.iter().find(|path| cache.contains_key(*path))?;
         let entry = cache.get_mut(path)?;
         entry.used = self.next_use();
         Some(match &entry.kept {
             Kept::Decoded(sound) => Ok(sound.clone()),
-            Kept::Long(bytes) => Err(Arc::clone(bytes)),
+            Kept::Long(long) => Err(long.clone()),
         })
     }
 

@@ -15,6 +15,38 @@ pub fn duration_ms(bytes: &[u8]) -> Option<u64> {
     }
 }
 
+/// The channels and sample rate of the audio file `bytes`, from the same headers as
+/// [`duration_ms`].
+pub fn format(bytes: &[u8]) -> Option<(u16, u32)> {
+    let at = if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
+        let mut at = 12;
+        loop {
+            let size = usize::try_from(le_u32(bytes, at + 4)?).ok()?;
+            if bytes.get(at..at + 4)? == b"fmt " {
+                // The format tag, then the channels and the rate.
+                break at + 8 + 2;
+            }
+            at = at.checked_add(8 + size + (size & 1))?;
+        }
+    } else if bytes.starts_with(b"OggS") {
+        let ident = 27 + usize::from(*bytes.get(26)?);
+        if bytes.get(ident..ident + 7) != Some(b"\x01vorbis") {
+            return None;
+        }
+        // The packet type and name, the version, then the channels and the rate.
+        ident + 11
+    } else {
+        return None;
+    };
+    let (channels, rate) = if bytes.starts_with(b"OggS") {
+        (u16::from(*bytes.get(at)?), le_u32(bytes, at + 1)?)
+    } else {
+        let channels = u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?);
+        (channels, le_u32(bytes, at + 2)?)
+    };
+    (channels > 0 && rate > 0).then_some((channels, rate))
+}
+
 fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }

@@ -13,6 +13,9 @@ use wolf_core::AudioMixer;
 
 use super::*;
 
+/// The frames of the test's file: longer than the beginning kept of a long effect.
+const FRAMES: u32 = 40_000;
+
 /// One file, a stereo ramp that never repeats, and a count of the times it is read.
 struct Files {
     wav: Vec<u8>,
@@ -31,7 +34,7 @@ impl SoundFiles for Files {
 }
 
 fn wav() -> Vec<u8> {
-    let (rate, frames) = (44_100_u32, 20_000_u32);
+    let (rate, frames) = (44_100_u32, FRAMES);
     let data = frames * 4;
     let mut bytes = b"RIFF".to_vec();
     bytes.extend((36 + data).to_le_bytes());
@@ -105,11 +108,9 @@ fn effect(volume: f32, pitch: f32, pan: f32, channel: i32) -> SoundEffect {
 /// What the device's mixer makes of the effect: resampled to its own rate, to the end.
 fn mixed(library: &SoundLibrary<Files>, sound: &SoundEffect) -> Vec<f32> {
     let (left, right) = pan_gains(sound.pan);
-    let source = library
-        .effect(&sound.file, "SE")
-        .unwrap()
-        .amplify(sound.volume)
-        .speed(sound.pitch);
+    let source = library.effect(&sound.file, "SE").unwrap();
+    library.wait_for_effects();
+    let source = source.amplify(sound.volume).speed(sound.pitch);
     UniformSourceIterator::new(
         ChannelVolume::new(source, vec![left, right]),
         ChannelCount::new(2).unwrap(),
@@ -152,8 +153,10 @@ fn two_of_one_streamed_effect_play_at_once_and_stop_as_decoded_ones_do() {
         let voices = Voices::<Player>::default();
         // Channel 1 plays a copy each, which overlaps.
         voices.play_sound(&library, &output, &effect(1.0, 1.0, 0.0, 1));
+        library.wait_for_effects();
         let early = output.pull(0, 3_000);
         voices.play_sound(&library, &output, &effect(0.5, 1.2, 0.0, 1));
+        library.wait_for_effects();
         let both = (output.pull(0, 3_000), output.pull(1, 3_000));
         assert_eq!(voices.active_sounds(), 2);
         voices.stop_sounds(Some(1));
@@ -198,6 +201,7 @@ fn a_delayed_streamed_effect_starts_at_its_frame_and_a_restored_state_ends_it() 
     }
     state.tick(&engine);
     assert_eq!(engine.voices.active_sounds(), 1);
+    engine.library.wait_for_effects();
     // The ramp's first frame is silent in both channels, the next is not.
     let heard = engine.output.pull(0, 400);
     assert!(heard.iter().any(|sample| *sample != 0.0));
@@ -259,7 +263,9 @@ fn going_back_to_a_saved_moment_lets_go_of_a_playing_streamed_effect() {
     for _ in 0..20 {
         // Two copies at once, part heard, as when the player goes back during them.
         voices.play_sound(&library, &device, &effect(1.0, 1.0, 0.0, 1));
+        library.wait_for_effects();
         voices.play_sound(&library, &device, &effect(1.0, 1.0, 0.0, 1));
+        library.wait_for_effects();
         assert!(played.by_ref().take(2_000).any(|sample| sample != 0.0));
         assert_eq!(Arc::strong_count(&device.live), 3);
         // What a restore asks of the sound effects (`AudioMixer::restore_playback`).
@@ -271,7 +277,7 @@ fn going_back_to_a_saved_moment_lets_go_of_a_playing_streamed_effect() {
 }
 
 /// The decoded size of the test's file: 20 000 stereo frames of `f32`.
-const DECODED: usize = 20_000 * 2 * 4;
+const DECODED: usize = FRAMES as usize * 2 * 4;
 
 #[test]
 fn a_budget_drops_the_effect_asked_for_longest_ago() {
@@ -293,13 +299,17 @@ fn a_playing_effect_stays_over_the_budget() {
         let (mut library, reads) = library(stream_over);
         library.set_budget(Some(0));
         let playing = library.effect("a", "SE").unwrap();
+        // Waited for: the opener holds a file until it has opened it.
         library.effect("b", "SE").unwrap();
+        library.wait_for_effects();
         library.effect("c", "SE").unwrap();
+        library.wait_for_effects();
         // The one playing and the one asked for last.
         assert_eq!((library.cached_sounds(), reads.get()), (2, 3));
         library.effect("a", "SE").unwrap();
         assert_eq!(reads.get(), 3);
         drop(playing);
+        library.wait_for_effects();
         library.effect("d", "SE").unwrap();
         assert_eq!(library.cached_sounds(), 1);
     }
