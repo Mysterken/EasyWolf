@@ -544,6 +544,9 @@ impl WebGame {
         let mut session = web_settings(&window, storage.as_ref(), policy);
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
         keep_moments(&mut session, &loaded_title);
+        session.set_touch_screen(
+            web_sys::window().is_some_and(|window| window.navigator().max_touch_points() > 0),
+        );
         configure_web_host(&mut host, &mut session, self.whole_tile_step);
         host.set_window_active(document.has_focus().unwrap_or(true));
         host.render();

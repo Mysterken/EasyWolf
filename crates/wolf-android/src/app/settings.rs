@@ -195,6 +195,8 @@ impl MobileApp {
     /// Gives "Save anywhere" the folder of the running game's moments, beside its saves;
     /// `None` (the library, a game that runs unsaved) keeps none.
     pub(crate) fn keep_moments(&mut self, saves: Option<&std::path::Path>) {
+        // A phone is played with fingers.
+        self.session.set_touch_screen(true);
         use wolf_host::moments::MomentFolder;
         self.session.close_panel();
         let folder = saves.map(MomentFolder::beside);

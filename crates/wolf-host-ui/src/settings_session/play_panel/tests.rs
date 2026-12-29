@@ -228,7 +228,7 @@ fn pictures_of_every_panel_state() {
         let path = |state: &str| format!("{folder}/{state}-{shape}.png");
         let (mut session, mut host, files) = setup();
         session.set_font(wolf_host::FontLibrary::system_ui_font());
-        session.set_touch_editor_available(shape != "pc");
+        session.set_touch_screen(shape != "pc");
         session.open_panel(PlayPanelKind::Messages);
         picture(&mut session, &mut host, size, &path("history-empty"));
         session.close_panel();

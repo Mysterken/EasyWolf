@@ -46,6 +46,8 @@ impl Question {
 
 #[derive(Debug, Default)]
 pub(super) struct PlayPanels {
+    /// The player plays with fingers.
+    touch_screen: bool,
     open: Option<PlayPanelKind>,
     view: Option<SlintPanel>,
     store: Option<Box<dyn MomentFilesDebug>>,
@@ -289,6 +291,11 @@ fn history_row(entry: &HistoryEntry) -> HistoryLine {
 }
 
 impl SettingsSession {
+    /// Says the player plays with fingers: every button of the two panels is then large.
+    pub fn set_touch_screen(&mut self, touch_screen: bool) {
+        self.panels.touch_screen = touch_screen;
+    }
+
     /// Where the running game's moments are kept; `None` leaves "Save anywhere" out.
     pub fn set_moment_files(&mut self, files: Option<Box<dyn MomentFilesDebug>>) {
         self.panels.finish_saving(true);
@@ -441,7 +448,7 @@ impl SettingsSession {
         let Some(open) = self.panels.open else {
             return;
         };
-        let touch = self.is_touch_editor_available();
+        let touch = self.panels.touch_screen;
         let view = self.panels.view.get_or_insert_with(SlintPanel::new);
         if std::mem::take(&mut self.panels.stale) {
             match (open, &self.panels.store) {
