@@ -377,10 +377,12 @@ impl Picker for JniPicker {
         let clamp = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
         if let Err(error) = self.call(|env, activity| {
             let (title, status) = (env.new_string(title)?, env.new_string(status)?);
+            let channel = env.new_string(tr::messages_background_tasks())?;
+            let about = env.new_string(tr::messages_progress_of_game_imports_and())?;
             env.call_method(
                 activity,
                 jni_str!("showJobNotification"),
-                jni_sig!("(ILjava/lang/String;Ljava/lang/String;IIZ)V"),
+                jni_sig!("(ILjava/lang/String;Ljava/lang/String;IIZLjava/lang/String;Ljava/lang/String;)V"),
                 &[
                     JValue::Int(clamp(id)),
                     JValue::Object(&title),
@@ -388,6 +390,8 @@ impl Picker for JniPicker {
                     JValue::Int(clamp(progress)),
                     JValue::Int(clamp(max)),
                     JValue::Bool(ongoing),
+                    JValue::Object(&channel),
+                    JValue::Object(&about),
                 ],
             )?;
             Ok(())

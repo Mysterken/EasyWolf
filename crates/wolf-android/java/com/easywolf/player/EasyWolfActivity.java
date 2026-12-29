@@ -315,15 +315,15 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         }
     }
 
-    private void ensureNotificationChannel() {
+    private void ensureNotificationChannel(String name, String description) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null && manager.getNotificationChannel(CHANNEL_ID_JOBS) == null) {
                 // Low importance: a progress bar in the status bar and the drawer, no sound.
                 NotificationChannel channel = new NotificationChannel(
-                        CHANNEL_ID_JOBS, "Background Tasks", NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription("Progress of game imports and removals");
+                        CHANNEL_ID_JOBS, name, NotificationManager.IMPORTANCE_LOW);
+                channel.setDescription(description);
                 // A finished "Added ..." notification lights the app icon's badge until the game
                 // is started, so the player can tell a game is waiting.
                 channel.setShowBadge(true);
@@ -369,12 +369,14 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
      * Posts or updates the notification {@code id}. {@code max} above 0 shows a progress bar at
      * {@code progress} of {@code max}, 0 an indeterminate one with {@code ongoing} true and none
      * when it is false; an ongoing notification cannot be swiped away, a finished one can and
-     * goes when tapped.
+     * goes when tapped. {@code channelName} and {@code channelDescription} are what the system's
+     * settings call these notifications.
      */
     public void showJobNotification(
-            int id, String title, String status, int progress, int max, boolean ongoing) {
+            int id, String title, String status, int progress, int max, boolean ongoing,
+            String channelName, String channelDescription) {
         try {
-            ensureNotificationChannel();
+            ensureNotificationChannel(channelName, channelDescription);
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null) {

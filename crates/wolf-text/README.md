@@ -13,6 +13,7 @@ Log lines, crash reports, the command line's help and output, the developer HUD 
 - A key is its section and its name: `add-game` under `[library]` is `Tr.library-add-game` in Slint and `tr::library_add_game()` in Rust.
 - A word in braces makes a function that takes it: `tr::messages_not_removed(title, error)`.
 - Two keys that differ in `-one` and `-many` are one counted text: `tr::messages_files(count)`.
+- The web page holds its words itself, so it shows before anything loads: `[web]` entries are copied into the `TEXT` block of [`index.html`](../wolf-web/index.html), and `data-text` marks say which element holds which entry. A test fails when the two differ and prints the block to paste.
 - Each entry is a whole sentence. Do not join a sentence from pieces: another language orders its words differently.
 - Names, key caps and units are written where they are shown and listed in `NOT_TRANSLATED` in [`src/tests.rs`](src/tests.rs).
 

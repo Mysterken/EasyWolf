@@ -928,43 +928,43 @@
     })();
   </script>
   <canvas id="wolf-canvas" width="320" height="240" tabindex="0"
-          aria-label="EasyWolf game screen"></canvas>
-  <p id="status" role="status">Loading…</p>
+          data-text-label="web-screen" aria-label="EasyWolf game screen"></canvas>
+  <p id="status" role="status" data-text="web-loading">Loading…</p>
   <p id="toast" role="status" hidden></p>
   <div id="stream-container" class="stream-container" hidden>
-    <button id="stream-download-btn" class="stream-btn" type="button" title="Preload full game for offline play">⚡ Download Full Game</button>
+    <button id="stream-download-btn" class="stream-btn" type="button" data-text-title="web-download-title" title="Preload full game for offline play" data-text="web-download">⚡ Download Full Game</button>
     <div id="stream-progress" class="stream-bar">
       <div id="stream-fill" class="stream-fill"></div>
     </div>
   </div>
 
   <!-- Shown when the page has no game to fetch. -->
-  <div id="dropzone" role="region" aria-label="Load a game" hidden>
+  <div id="dropzone" role="region" data-text-label="web-load-a-game" aria-label="Load a game" hidden>
     <div class="drop-target">
-      <p class="drop-title">Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play</p>
+      <p class="drop-title" data-text="web-drop-title">Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play</p>
       <div class="drop-actions">
-        <button type="button" data-pick="zip">Choose Archive (.zip / .7z / .rar)</button>
-        <button type="button" data-pick="folder">Choose Game Folder</button>
+        <button type="button" data-pick="zip" data-text="web-choose-archive">Choose Archive (.zip / .7z / .rar)</button>
+        <button type="button" data-pick="folder" data-text="web-choose-folder">Choose Game Folder</button>
       </div>
-      <ul class="drop-badges" aria-label="Supported formats">
+      <ul class="drop-badges" data-text-label="web-formats" aria-label="Supported formats">
         <li>WOLF v2.xx</li>
         <li>WOLF v3.xx</li>
-        <li>.wolf game packages</li>
+        <li data-text="web-packages">.wolf game packages</li>
       </ul>
-      <p class="drop-note">
+      <p class="drop-note" data-text="web-nothing-uploaded">
         Your game stays on your device: nothing is uploaded. Games that use the
         editor's Pro protection are not supported.
       </p>
       <details class="drop-keys">
-        <summary>Archive keys (optional)</summary>
+        <summary data-text="web-archive-keys">Archive keys (optional)</summary>
         <textarea id="keys-text" rows="6" spellcheck="false" autocomplete="off"
-                  autocapitalize="off" aria-label="Archive keys file text"
-                  placeholder="paste keys.toml here"></textarea>
+                  autocapitalize="off" data-text-label="web-keys-text" aria-label="Archive keys file text"
+                  data-text-placeholder="web-keys-placeholder" placeholder="paste keys.toml here"></textarea>
         <div class="drop-actions">
-          <button type="button" id="keys-import">Import</button>
-          <button type="button" id="keys-clear">Clear</button>
+          <button type="button" id="keys-import" data-text="web-import">Import</button>
+          <button type="button" id="keys-clear" data-text="web-clear">Clear</button>
         </div>
-        <p class="drop-note">
+        <p class="drop-note" data-text="web-keys-note">
           A keys.toml file can also be dropped here. It is kept in this browser
           only and never uploaded.
         </p>
@@ -1027,8 +1027,8 @@
   <!-- Touch alternatives to Escape and Enter for the input box. Pressing a
        button keeps the keyboard's focus (mousedown is not defaulted). -->
   <div id="ime-actions" aria-hidden="true">
-    <button type="button" tabindex="-1" data-ime-action="cancel">Cancel</button>
-    <button type="button" tabindex="-1" data-ime-action="submit">OK</button>
+    <button type="button" tabindex="-1" data-ime-action="cancel" data-text="web-cancel">Cancel</button>
+    <button type="button" tabindex="-1" data-ime-action="submit" data-text="web-ok">OK</button>
   </div>
 
   <!-- The offline shell (sw.js): the page, engine and icons open with no
@@ -1056,6 +1056,65 @@
   </script>
 
   <script type="module">
+    // text: begin. The script's words, from the [web] table of wolf-text's lang/en.toml; a
+    // test there keeps the two the same.
+    const TEXT = {
+      "web-archive-keys": "Archive keys (optional)",
+      "web-cached": "✓ Cached (Offline Ready)",
+      "web-cancel": "Cancel",
+      "web-choose-archive": "Choose Archive (.zip / .7z / .rar)",
+      "web-choose-folder": "Choose Game Folder",
+      "web-clear": "Clear",
+      "web-download": "⚡ Download Full Game",
+      "web-download-title": "Preload full game for offline play",
+      "web-downloading": "Downloading {percent}%...",
+      "web-drop-title": "Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play",
+      "web-drop-to-switch": "Drop new game to switch",
+      "web-drop-unread": "Could not read what was dropped: {error}",
+      "web-files-loaded-many": "Opening archive… {count} files loaded",
+      "web-files-loaded-one": "Opening archive… 1 file loaded",
+      "web-formats": "Supported formats",
+      "web-import": "Import",
+      "web-keys-cleared": "Archive keys cleared.",
+      "web-keys-file-unread": "Could not read the archive keys file: {error}",
+      "web-keys-from-earlier": "Archive keys from an earlier visit are in use.",
+      "web-keys-kept": "Archive keys imported and kept in this browser. They apply to the next game you open.",
+      "web-keys-not-applied": "The stored archive keys were not applied: {error}",
+      "web-keys-not-imported": "Archive keys not imported: {error}",
+      "web-keys-note": "A keys.toml file can also be dropped here. It is kept in this browser only and never uploaded.",
+      "web-keys-paste-first": "Paste the text of a keys.toml first.",
+      "web-keys-placeholder": "paste keys.toml here",
+      "web-keys-text": "Archive keys file text",
+      "web-keys-this-visit": "Archive keys imported for this visit only: the browser did not keep them.",
+      "web-load-a-game": "Load a game",
+      "web-load-failed": "Could not load the game: {error}",
+      "web-loading": "Loading…",
+      "web-loading-data": "Loading game data… {done} / {count}",
+      "web-new-build": "New EasyWolf build available — reload the page to update.",
+      "web-no-game": "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped",
+      "web-nothing-uploaded": "Your game stays on your device: nothing is uploaded. Games that use the editor's Pro protection are not supported.",
+      "web-ok": "OK",
+      "web-opening-archive": "Opening archive…",
+      "web-opening-folder": "Opening folder…",
+      "web-opening-game": "Opening the game…",
+      "web-packages": ".wolf game packages",
+      "web-passphrase": "Game passphrase (hexadecimal):",
+      "web-reading": "Reading {name}…",
+      "web-reading-archive": "Reading archive… {done} / {count} files",
+      "web-reading-folder": "Reading folder… {done} / {count} files",
+      "web-screen": "EasyWolf game screen",
+      "web-start-failed": "EasyWolf failed to start: {error}",
+    };
+    // text: end
+
+    /** The entry `key` with each `{name}` in it filled from `values`. */
+    const phrase = (key, values = {}) =>
+      TEXT[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
+
+    /** The one of the pair `key` that fits `count`. */
+    const counted = (key, count) =>
+      phrase(count === 1 ? `${key}-one` : `${key}-many`, { count });
+
     /** The build the server holds now (`pkg/version.json`), or null when it
         cannot be read (offline, or a deployment without the file). */
     const fetchBuildVersion = async () => {
@@ -1171,7 +1230,7 @@
           const response = await fetch(url, { cache: version ? "no-cache" : "no-store" });
           if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
           game.add_file(path, new Uint8Array(await response.arrayBuffer()));
-          show(`Loading game data… ${++done} / ${files.length}`);
+          show(phrase("web-loading-data", { done: ++done, count: files.length }));
         }
       };
       await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
@@ -1231,7 +1290,7 @@
         if (runner !== current) return;
         runner.download_all();
         streamButton.disabled = true;
-        streamButton.textContent = `Downloading ${Math.max(0, runner.stream_progress())}%...`;
+        streamButton.textContent = phrase("web-downloading", { percent: Math.max(0, runner.stream_progress()) });
       };
       let frame = 0;
       const step = () => {
@@ -1243,13 +1302,13 @@
           const percent = runner.stream_progress();
           streamFill.style.width = `${Math.max(0, percent)}%`;
           if (streamButton.disabled) {
-            streamButton.textContent = `Downloading ${Math.max(0, percent)}%...`;
+            streamButton.textContent = phrase("web-downloading", { percent: Math.max(0, percent) });
           }
           if (runner.stream_complete()) {
             streamFill.style.width = "100%";
             streamBox.setAttribute("data-complete", "");
             streamButton.disabled = true;
-            streamButton.textContent = "\u2713 Cached (Offline Ready)";
+            streamButton.textContent = phrase("web-cached");
             setTimeout(() => {
               if (runner !== current) return;
               streamBox.setAttribute("data-fading", "");
@@ -1552,7 +1611,7 @@
     }
 
     const NO_GAME =
-      "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped";
+      phrase("web-no-game");
 
     /** A game the player does not play, with the reason to show as it is. */
     class Refusal extends Error {}
@@ -1560,7 +1619,7 @@
     /** Asks for the game passphrase of a game its creator locked; null when
         none is given. The game passphrase stays on this page. */
     function askGamePassphrase(reason) {
-      return prompt(`${reason}\n\nGame passphrase (hexadecimal):`)?.trim() || null;
+      return prompt(`${reason}\n\n${phrase("web-passphrase")}`)?.trim() || null;
     }
 
     /** Lets the player give the game passphrase `game` needs, as often as it takes, and
@@ -1617,7 +1676,7 @@
         game.set_archive_keys(archiveKeysText);
       } catch (error) {
         console.warn("EasyWolf: the stored archive keys were not applied");
-        notify(`The stored archive keys were not applied: ${error.message ?? error}`, true);
+        notify(phrase("web-keys-not-applied", { error: error.message ?? error }), true);
       }
     }
 
@@ -1646,8 +1705,8 @@
         try {
           probe.set_archive_keys(trimmed);
         } catch (error) {
-          reportKeys(`Archive keys not imported: ${error.message ?? error}`, true);
-          notify(`Archive keys not imported: ${error.message ?? error}`, true);
+          reportKeys(phrase("web-keys-not-imported", { error: error.message ?? error }), true);
+          notify(phrase("web-keys-not-imported", { error: error.message ?? error }), true);
           return false;
         } finally {
           probe.free();
@@ -1656,10 +1715,10 @@
       archiveKeysText = trimmed;
       const kept = storeArchiveKeys(trimmed);
       const message = !trimmed
-        ? "Archive keys cleared."
+        ? phrase("web-keys-cleared")
         : kept
-          ? "Archive keys imported and kept in this browser. They apply to the next game you open."
-          : "Archive keys imported for this visit only: the browser did not keep them.";
+          ? phrase("web-keys-kept")
+          : phrase("web-keys-this-visit");
       reportKeys(message);
       notify(message);
       return true;
@@ -1672,7 +1731,7 @@
         if (importArchiveKeys(text)) keysText.value = "";
       } catch (error) {
         console.error(error);
-        notify(`Could not read the archive keys file: ${error.message ?? error}`, true);
+        notify(phrase("web-keys-file-unread", { error: error.message ?? error }), true);
       }
     }
 
@@ -1680,7 +1739,7 @@
     function attachKeysSettings() {
       document.getElementById("keys-import").addEventListener("click", () => {
         if (!keysText.value.trim()) {
-          reportKeys("Paste the text of a keys.toml first.", true);
+          reportKeys(phrase("web-keys-paste-first"), true);
           return;
         }
         if (importArchiveKeys(keysText.value)) keysText.value = "";
@@ -1689,14 +1748,14 @@
         keysText.value = "";
         importArchiveKeys("");
       });
-      reportKeys(archiveKeysText ? "Archive keys from an earlier visit are in use." : "");
+      reportKeys(archiveKeysText ? phrase("web-keys-from-earlier") : "");
     }
 
     /** The text for a game that could not be started. */
     function failureText(error) {
-      const text = String(error.message ?? error);
-      const refused = error instanceof Refusal || text.startsWith("This game uses WOLF RPG Editor Pro protection");
-      return refused ? text : `Could not load the game: ${text}`;
+      const reason = String(error.message ?? error);
+      const refused = error instanceof Refusal || reason.startsWith("This game uses WOLF RPG Editor Pro protection");
+      return refused ? reason : phrase("web-load-failed", { error: reason });
     }
 
     const SOUNDFONT_NAME = /\.sf2$/i;
@@ -1873,14 +1932,14 @@
       let done = 0;
       const readEntry = async (at) => {
         payloads[at] = await zipContent(blob, entries[at]);
-        notify(`Reading archive… ${++done} / ${entries.length} files`);
+        notify(phrase("web-reading-archive", { done: ++done, count: entries.length }));
       };
       const all = Array.from(entries.keys());
       const small = all.filter((at) => entries[at].size <= LARGE_ENTRY);
       const large = all.filter((at) => entries[at].size > LARGE_ENTRY);
       await inParallel(small, PARALLEL_ENTRIES, readEntry);
       await inParallel(large, 1, readEntry);
-      notify("Opening archive…");
+      notify(phrase("web-opening-archive"));
       await paint();
       const count = game.load_entries(entries.map(({ name }) => name), payloads);
       return { count, soundFont: await zipSoundFont(blob, directory) };
@@ -1891,14 +1950,14 @@
         folder), if any. */
     async function fill(game, source) {
       if (source.zip) {
-        notify(`Reading ${source.zip.name}…`);
+        notify(phrase("web-reading", { name: source.zip.name }));
         const head = String.fromCharCode(...await sliceBytes(source.zip, 0, 4));
         if (head === "PK\x03\x04" || head === "PK\x05\x06") {
           return fillFromZip(game, source.zip);
         }
         // A `.7z` or `.rar` is handed over whole; it stays outside the module's memory.
         const bytes = new Uint8Array(await source.zip.arrayBuffer());
-        notify("Opening archive…");
+        notify(phrase("web-opening-archive"));
         await paint();
         return { count: game.load_zip(bytes), soundFont: null };
       }
@@ -1909,9 +1968,9 @@
       let done = 0;
       await inParallel(Array.from(files.keys()), PARALLEL_FETCHES, async (at) => {
         payloads[at] = new Uint8Array(await (await fileOf(files[at])).arrayBuffer());
-        notify(`Reading folder… ${++done} / ${files.length} files`);
+        notify(phrase("web-reading-folder", { done: ++done, count: files.length }));
       });
-      notify("Opening folder…");
+      notify(phrase("web-opening-folder"));
       await paint();
       const count = game.load_entries(paths, payloads);
       return { count, soundFont: await folderSoundFont(source.files) };
@@ -2026,7 +2085,7 @@
         if (!game.has_game() && game.title() == null) {
           throw new Error(NO_GAME);
         }
-        notify(`Opening archive… ${count} files loaded`);
+        notify(counted("web-files-loaded", count));
         await paint();
         showIdentity(game.title(), game.icon());
         if (current) {
@@ -2081,7 +2140,7 @@
       const highlight = (on) => {
         dropzone.toggleAttribute("data-active", on);
         document.documentElement.toggleAttribute("data-dragging", on && current !== null);
-        if (current !== null) notify(on ? "Drop new game to switch" : "");
+        if (current !== null) notify(on ? phrase("web-drop-to-switch") : "");
       };
       addEventListener("dragenter", (event) => {
         if (!dragsFiles(event)) return;
@@ -2114,7 +2173,7 @@
         }
         resolveHandles(handles).then(play, (error) => {
           console.error(error);
-          notify(`Could not read what was dropped: ${error.message ?? error}`, true);
+          notify(phrase("web-drop-unread", { error: error.message ?? error }), true);
         });
       });
 
@@ -2151,7 +2210,7 @@
       const files = streamUrl === null ? await listFiles() : [];
       if (streamUrl !== null) {
         busy = true;
-        show("Opening the game…");
+        show(phrase("web-opening-game"));
         const game = await stream_game(streamUrl, await archiveSize(streamUrl));
         // The archives are opened again with the keys, if the game was locked.
         applyArchiveKeys(game);
@@ -2188,7 +2247,7 @@
       busy = false;
       status.hidden = false;
       status.dataset.error = "";
-      show(`EasyWolf failed to start: ${error.message ?? error}`);
+      show(phrase("web-start-failed", { error: error.message ?? error }));
       window.easywolfSplash.hide();
     }
 
@@ -2227,7 +2286,7 @@
         window.location.reload();
       } else if (announcedVersion !== latestVersion) {
         announcedVersion = latestVersion;
-        notify("New EasyWolf build available — reload the page to update.");
+        notify(phrase("web-new-build"));
       }
     };
     document.addEventListener("visibilitychange", () => {

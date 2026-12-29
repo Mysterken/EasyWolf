@@ -1,6 +1,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Literals a `.slint` file may hold itself: names, key caps and units that read the same in
@@ -256,9 +257,21 @@ fn every_key_is_used_by_a_menu() {
             .unwrap_or(key);
         names.contains(&key.replace('-', "_")) || names.contains(&shared.replace('-', "_"))
     };
+    // The web page's script names an entry, or the name a counted pair shares.
+    let page = web_page();
+    let (before, rest) = page.split_once("// text: begin").expect("the block");
+    let (_, after) = rest.split_once("// text: end").expect("its end");
+    let page = format!("{before}{after}");
+    let in_page = |key: &str| {
+        let shared = key
+            .strip_suffix("-one")
+            .or_else(|| key.strip_suffix("-many"))
+            .unwrap_or(key);
+        page.contains(&format!("\"{key}\"")) || page.contains(&format!("\"{shared}\""))
+    };
     let unused: Vec<String> = english()
         .keys()
-        .filter(|key| !used.contains(key) && !in_rust(key))
+        .filter(|key| !used.contains(key) && !in_rust(key) && !in_page(key))
         .map(str::to_owned)
         .collect();
     assert_eq!(unused, Vec::<String>::new());
@@ -280,4 +293,75 @@ fn no_menu_holds_text_of_its_own() {
          key cap or a unit goes in NOT_TRANSLATED:\n{}",
         held.join("\n")
     );
+}
+
+fn web_page() -> String {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wolf-web/index.html");
+    std::fs::read_to_string(page)
+        .expect("the web page")
+        .replace("\r\n", "\n")
+}
+
+#[test]
+fn the_web_pages_script_holds_the_web_tables_words() {
+    let table = english();
+    let mut expected = String::from("    const TEXT = {\n");
+    let mut keys: Vec<&str> = table.keys().filter(|key| key.starts_with("web-")).collect();
+    keys.sort_unstable();
+    for key in keys {
+        let value = table.get(key).expect("an entry");
+        let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = writeln!(expected, "      \"{key}\": \"{value}\",");
+    }
+    expected.push_str("    };\n");
+    let page = web_page();
+    // And the script asks for nothing the block does not hold.
+    for (call, one) in [("phrase(\"", false), ("counted(\"", true)] {
+        for rest in page.split(call).skip(1) {
+            let key = rest.split('"').next().expect("a key");
+            let key = if one {
+                format!("{key}-one")
+            } else {
+                key.to_owned()
+            };
+            assert!(table.get(&key).is_some(), "{key}: not an entry");
+        }
+    }
+    assert!(
+        page.contains(&expected),
+        "index.html's block between `text: begin` and `text: end` should hold:\n{expected}"
+    );
+}
+
+#[test]
+fn the_web_pages_elements_hold_the_web_tables_words() {
+    let table = english();
+    let page = web_page();
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // `data-text` names an element's content, `data-text-title` its title, and so on.
+    let marks = [
+        ("data-text=\"", None),
+        ("data-text-title=\"", Some("title")),
+        ("data-text-label=\"", Some("aria-label")),
+        ("data-text-placeholder=\"", Some("placeholder")),
+    ];
+    let mut found = 0;
+    for (mark, attribute) in marks {
+        for (at, _) in page.match_indices(mark) {
+            let rest = &page[at + mark.len()..];
+            let (key, rest) = rest.split_once('"').expect("a key");
+            let shown = match attribute {
+                Some(attribute) => rest
+                    .split_once(&format!("{attribute}=\""))
+                    .and_then(|(_, value)| value.split_once('"')),
+                None => rest
+                    .split_once('>')
+                    .and_then(|(_, content)| content.split_once('<')),
+            };
+            let shown = shown.expect("its words").0;
+            assert_eq!(Some(words(shown).as_str()), table.get(key), "{key}");
+            found += 1;
+        }
+    }
+    assert!(found > 0, "the page marks none of its words");
 }
