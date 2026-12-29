@@ -164,6 +164,9 @@ impl Runner {
             // A display faster than the game shows the motion between its ticks.
             if !stands_still && self.host.has_visual_motion() {
                 self.draw_game_frame(now);
+            } else if self.presenter.awaits_repaint() {
+                // The game stands still behind the modal, but a restored context is blank.
+                self.present_frame();
             }
             // A switch still sliding on the open modal asks for frames as well.
             if std::mem::take(&mut self.overlay_dirty) || self.session.is_animating() {

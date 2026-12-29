@@ -509,6 +509,11 @@ impl WebGl2Presenter {
         self.scale
     }
 
+    /// Whether a lost context is back and nothing has been drawn on it since.
+    pub fn awaits_repaint(&self) -> bool {
+        self.lost.get() && !self.gl.is_context_lost()
+    }
+
     /// Whether a lost context came back since this was last asked.
     pub fn take_restored(&mut self) -> bool {
         std::mem::take(&mut self.restored)
@@ -711,6 +716,15 @@ impl Presenter {
         match self {
             Self::Gl(presenter) => presenter.set_display(scale, filter),
             Self::Canvas(presenter) => presenter.set_display(filter),
+        }
+    }
+
+    /// Whether a lost graphics context is back and still blank
+    /// ([`WebGl2Presenter::awaits_repaint`]).
+    pub fn awaits_repaint(&self) -> bool {
+        match self {
+            Self::Gl(presenter) => presenter.awaits_repaint(),
+            Self::Canvas(_) => false,
         }
     }
 
