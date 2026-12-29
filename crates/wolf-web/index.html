@@ -1178,7 +1178,7 @@
       picked = (localStorage.getItem("easywolf:settings") ?? "").match(/^menu_language=(\w+)/m)?.[1];
     } catch { /* No localStorage: the browser's language. */ }
     const JAPANESE = picked === "ja" || (picked !== "en" && /^ja\b/i.test(navigator.language ?? ""));
-    const WORDS = JAPANESE ? TEXT_JA : TEXT;
+    const WORDS = JAPANESE ? { ...TEXT, ...TEXT_JA } : TEXT;
     if (JAPANESE) {
       // The page is written in English; its marks say which entry each element shows.
       document.documentElement.lang = "ja";

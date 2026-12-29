@@ -44,6 +44,12 @@ impl Table {
         self.0.get(key).map(String::as_str)
     }
 
+    /// The text of `key` where the table has words for it: an entry left empty counts as none, so
+    /// that the English shows and never an empty label.
+    fn said(&self, key: &str) -> Option<&str> {
+        self.get(key).filter(|text| !text.trim().is_empty())
+    }
+
     /// What is wrong with `other` as a translation of this table: a key it lacks, a key this one
     /// does not have, or placeholders that are not the same.
     #[must_use]
@@ -74,7 +80,7 @@ impl Table {
         for (key, value) in self.0.iter().filter(|(key, _)| !key.starts_with("web-")) {
             let parameters = names_in_order(&pieces(value).unwrap_or_default());
             let english = expression(value);
-            let text = match japanese.get(key).map(expression) {
+            let text = match japanese.said(key).map(expression) {
                 Some(japanese) if japanese != english => {
                     format!("root.japanese ? {japanese} : {english}")
                 }
@@ -112,7 +118,7 @@ impl Table {
             let name = function(key);
             let parameters = names_in_order(&pieces);
             let _ = writeln!(out, "/// {}", value.replace('\n', " "));
-            let japanese = japanese.get(key).unwrap_or(value);
+            let japanese = japanese.said(key).unwrap_or(value);
             if parameters.is_empty() {
                 let text = if japanese == value {
                     format!("{value:?}")

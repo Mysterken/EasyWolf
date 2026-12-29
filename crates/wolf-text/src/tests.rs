@@ -379,3 +379,13 @@ fn the_web_pages_elements_hold_the_web_tables_words() {
     }
     assert!(found > 0, "the page marks none of its words");
 }
+
+#[test]
+fn a_word_japanese_lacks_or_leaves_empty_is_english() {
+    let english = Table::parse("[a]\none = \"One\"\ntwo = \"Two\"\nsum = \"{n} items\"").unwrap();
+    let japanese = Table::parse("[a]\ntwo = \"\"\nsum = \" \"").unwrap();
+    let slint = english.slint_global(&japanese);
+    assert!(!slint.contains("root.japanese ?"), "{slint}");
+    let rust = english.rust_functions(&japanese);
+    assert!(!rust.contains("is_japanese"), "{rust}");
+}
