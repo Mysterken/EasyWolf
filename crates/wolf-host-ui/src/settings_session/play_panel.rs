@@ -2,9 +2,11 @@
 //! They stop the game as the Settings window does. What they ask of the game is done in
 //! [`SettingsSession::sync_host`], between two ticks.
 
+use std::thread::JoinHandle;
+
 use wolf_host::EngineHost;
 use wolf_host::calendar::Civil;
-use wolf_host::engine::GoBackError;
+use wolf_host::engine::{CapturedMoment, GoBackError};
 use wolf_host::history::HistoryEntry;
 use wolf_host::moments::{self, MomentFiles, MomentKind};
 use wolf_host::overlay_layer::OverlayLayer;
@@ -55,6 +57,54 @@ pub(super) struct PlayPanels {
     focused: Option<usize>,
     /// The rows are to be read again.
     stale: bool,
+    saving: Option<Saving>,
+}
+
+/// A moment taken and not yet in its file.
+#[derive(Debug)]
+struct Saving {
+    created_ms: u64,
+    encoding: Encoding,
+}
+
+/// The picture and the compression of a moment, which take longer than a press should hold
+/// the game: a thread does them, except in the browser, which has none.
+#[derive(Debug)]
+enum Encoding {
+    Thread(JoinHandle<Vec<u8>>),
+    Done(Vec<u8>),
+}
+
+impl Encoding {
+    fn start(taken: CapturedMoment) -> Self {
+        if cfg!(target_arch = "wasm32") {
+            Self::Done(taken.encode())
+        } else {
+            Self::Thread(std::thread::spawn(move || taken.encode()))
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        match self {
+            Self::Thread(thread) => thread.is_finished(),
+            Self::Done(_) => true,
+        }
+    }
+
+    /// The file's content; waits for it. Empty where the thread failed.
+    fn finish(self) -> Vec<u8> {
+        match self {
+            Self::Thread(thread) => thread.join().unwrap_or_default(),
+            Self::Done(bytes) => bytes,
+        }
+    }
+}
+
+impl Drop for PlayPanels {
+    /// A moment the player saved is written before the game goes.
+    fn drop(&mut self) {
+        self.finish_saving(true);
+    }
 }
 
 impl PlayPanels {
@@ -76,6 +126,33 @@ impl PlayPanels {
                 (Some(at), _) => at,
             });
         }
+    }
+
+    /// Writes the moment being saved once it is encoded, or now with `wait`. True when it did.
+    fn finish_saving(&mut self, wait: bool) -> bool {
+        if !self
+            .saving
+            .as_ref()
+            .is_some_and(|saving| wait || saving.encoding.is_done())
+        {
+            return false;
+        }
+        let Some((saving, files)) = self.saving.take().zip(self.store.as_ref()) else {
+            return false;
+        };
+        let bytes = saving.encoding.finish();
+        let written = (!bytes.is_empty())
+            .then(|| moments::add(&**files, saving.created_ms, MomentKind::Player, &bytes));
+        let notice = match written {
+            Some(Ok(_)) => "Saved.",
+            failed => {
+                log::warn!("a moment is not saved: {failed:?}");
+                "This moment could not be saved. Check the free space."
+            }
+        };
+        notice.clone_into(&mut self.notice);
+        self.stale = true;
+        true
     }
 
     /// Presses the control a pad or a keyboard has selected.
@@ -206,6 +283,7 @@ fn history_row(entry: &HistoryEntry) -> (String, String, bool) {
 impl SettingsSession {
     /// Where the running game's moments are kept; `None` leaves "Save anywhere" out.
     pub fn set_moment_files(&mut self, files: Option<Box<dyn MomentFilesDebug>>) {
+        self.panels.finish_saving(true);
         self.quick_bar.set_moments_kept(files.is_some());
         self.panels.store = files;
         self.panels.stale = true;
@@ -323,9 +401,10 @@ impl SettingsSession {
 
     /// Does what the panel asked for and brings it up to date with `host`.
     pub(super) fn serve_panel(&mut self, host: &mut EngineHost) {
-        let Some(open) = self.panels.open else {
+        self.panels.finish_saving(false);
+        if self.panels.open.is_none() {
             return;
-        };
+        }
         let mut events = std::mem::take(&mut self.panels.events);
         if let Some(view) = &self.panels.view {
             events.extend(view.take_events());
@@ -333,9 +412,27 @@ impl SettingsSession {
         for event in events {
             self.panel_event(event, host);
         }
-        if self.panels.open.is_none() {
-            return;
+        self.refresh_panel(host);
+    }
+
+    /// Writes a moment whose encoding has ended while the game stands still, where no tick
+    /// serves the panel.
+    pub(super) fn finish_saving(&mut self, host: &EngineHost) {
+        if self.panels.finish_saving(false) {
+            self.refresh_panel(host);
         }
+    }
+
+    /// Whether a moment is still being saved: the front end keeps composing until it is.
+    pub(super) fn is_saving(&self) -> bool {
+        self.panels.saving.is_some()
+    }
+
+    /// Brings the open panel up to date with `host`.
+    fn refresh_panel(&mut self, host: &EngineHost) {
+        let Some(open) = self.panels.open else {
+            return;
+        };
         let view = self.panels.view.get_or_insert_with(SlintPanel::new);
         if std::mem::take(&mut self.panels.stale) {
             match (open, &self.panels.store) {
@@ -409,26 +506,24 @@ impl SettingsSession {
     }
 
     fn save_moment(&mut self, host: &mut EngineHost) {
-        let Some(files) = &self.panels.store else {
+        // A second press while the first moment is being written adds nothing.
+        if self.panels.store.is_none() || self.panels.saving.is_some() {
             return;
-        };
+        }
         let now = self.panels.clock.0;
         // A blocker shows under the button, which takes no press while there is one.
         let Ok(taken) = host.capture_moment(now) else {
             return;
         };
-        let notice = match moments::add(&**files, now, MomentKind::Player, &taken.encode()) {
-            Ok(_) => "Saved.",
-            Err(error) => {
-                log::warn!("a moment is not saved: {error}");
-                "This moment could not be saved. Check the free space."
-            }
-        };
-        notice.clone_into(&mut self.panels.notice);
-        self.panels.stale = true;
+        self.panels.saving = Some(Saving {
+            created_ms: now,
+            encoding: Encoding::start(taken),
+        });
+        "Saving...".clone_into(&mut self.panels.notice);
     }
 
     fn go_back(&mut self, host: &mut EngineHost, name: String, even_unkept: bool) {
+        self.panels.finish_saving(true);
         let Some(files) = &self.panels.store else {
             return;
         };

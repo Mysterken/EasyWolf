@@ -1040,6 +1040,9 @@ impl SettingsSession {
     /// Whether the open modal still moves (a switch sliding, a ripple): the front end should
     /// compose again, even with no input, until it stops.
     pub fn is_animating(&self) -> bool {
+        if self.is_saving() {
+            return true;
+        }
         self.slint
             .as_ref()
             .is_some_and(|slint| slint.is_animating() || slint.has_settling_to_do())
@@ -1479,6 +1482,9 @@ impl SettingsSession {
         host: Option<&EngineHost>,
     ) -> &OverlayLayer {
         self.sync_slint();
+        if let Some(host) = host {
+            self.finish_saving(host);
+        }
         if self
             .panels
             .compose(&mut self.layer, width, height, self.settings.ui_scale)

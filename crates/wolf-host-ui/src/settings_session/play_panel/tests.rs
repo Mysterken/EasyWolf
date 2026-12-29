@@ -65,6 +65,11 @@ fn the_pad_saves_goes_back_and_removes() {
     session.nav(SettingsNav::Down);
     session.nav(SettingsNav::Confirm);
     frame(&mut session, &mut host);
+    // The front end composes until the moment is encoded and written.
+    while session.is_animating() {
+        session.compose_with_host(WINDOW.0, WINDOW.1, &HudStats::default(), Some(&host));
+        std::thread::yield_now();
+    }
     assert_eq!(files.names().len(), 1);
 
     // "Continue here" on the first row: the game goes back and the panel closes.
@@ -175,6 +180,8 @@ fn pictures_of_every_panel_state() {
         session.open_panel(PlayPanelKind::SaveAnywhere);
         picture(&mut session, &mut host, size, &path("save-rows"));
         session.panels.events.push(PanelEvent::Save);
+        session.sync_host(&mut host, false);
+        session.panels.finish_saving(true);
         picture(&mut session, &mut host, size, &path("save-saved"));
         session.panels.events.push(PanelEvent::Remove(0));
         picture(&mut session, &mut host, size, &path("save-remove-question"));
