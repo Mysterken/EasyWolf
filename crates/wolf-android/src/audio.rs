@@ -226,9 +226,10 @@ forward_audio_engine!(AndroidAudio, player);
 
 /// The game's files, as the sound library reads them: a sound named by the game is `Data/<name>`,
 /// else its file name in the `fallback` folder.
-/// A sound effect that would take more than this once decoded is decoded as it plays: some 6 s
-/// of CD stereo, tens of milliseconds of decoding on a phone.
-const STREAM_EFFECTS_OVER: usize = 2 << 20;
+/// A sound effect that would take more than this once decoded is decoded as it plays: some 1.5 s
+/// of CD stereo. Decoding that much, or starting to decode as it plays, costs a few milliseconds
+/// of the game's thread.
+const STREAM_EFFECTS_OVER: usize = 512 << 10;
 
 /// What the kept sound effects may take: decoded samples and long ones' files.
 const EFFECT_BUDGET: usize = 32 << 20;
