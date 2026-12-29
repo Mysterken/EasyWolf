@@ -41,6 +41,8 @@ system.
 
 - On computers the player takes much less graphics memory, and a screen where
   nothing moves no longer keeps the graphics card busy.
+- The library opens sooner with many games, and most of all with Japanese
+  titles.
 - Games start a little sooner, most of all those that bring their own fonts.
 - On Android and on computers, long sound effects no longer pause the game while
   they load, and take far less memory.

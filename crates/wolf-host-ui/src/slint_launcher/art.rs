@@ -2,6 +2,7 @@
 //! width, or fitted into the room a label has, on as many lines as it may take and ending in "…".
 
 use super::*;
+use std::collections::HashMap;
 
 /// The most pixels wide a rasterized text is.
 const MAX_ART_WIDTH: u32 = 4096;
@@ -13,23 +14,76 @@ const PITCH: u32 = 10;
 /// further apart.
 const JAPANESE_PITCH: u32 = 13;
 
+/// The most images [`Painted`] holds: a list's tiles are built anew each time they come into
+/// view, and a title already painted is handed out again.
+const KEPT: usize = 512;
+
+/// What an image was asked for with: the text, the width and row height in pixels, the color,
+/// the lines it may take and whether they are centred.
+type Asked = (String, u32, u32, [u8; 4], u32, bool);
+
+/// The images painted in one face.
+#[derive(Default)]
+struct Painted {
+    font: Option<Arc<wolf_render::FontFace>>,
+    images: HashMap<Asked, Image>,
+}
+
+impl Painted {
+    /// The image for `asked` in `font`, painted if it is not held.
+    fn image(
+        &mut self,
+        font: Option<&Arc<wolf_render::FontFace>>,
+        asked: Asked,
+        paint: impl FnOnce(&Asked) -> Image,
+    ) -> Image {
+        let same = match (&self.font, font) {
+            (Some(held), Some(font)) => Arc::ptr_eq(held, font),
+            (held, font) => held.is_none() && font.is_none(),
+        };
+        if !same || (self.images.len() >= KEPT && !self.images.contains_key(&asked)) {
+            self.images.clear();
+            self.font = font.cloned();
+        }
+        if let Some(image) = self.images.get(&asked) {
+            return image.clone();
+        }
+        let image = paint(&asked);
+        self.images.insert(asked, image.clone());
+        image
+    }
+}
+
 /// Draws the images the component's labels ask for, in the face `font` holds.
 pub(super) fn connect(
     typeface: &wolf_ui::Typeface<'_>,
     font: Rc<RefCell<Option<Arc<wolf_render::FontFace>>>>,
 ) {
+    let painted = RefCell::new(Painted::default());
     typeface.on_art_for(move |text, width, row, color, lines, centered| {
         let font = font.borrow();
         // Both are whole positive numbers of pixels.
-        let (width, cells) = (width.unsigned_abs(), cells_of(row.unsigned_abs()));
-        let color = Color {
-            r: color.red(),
-            g: color.green(),
-            b: color.blue(),
-            a: color.alpha(),
-        };
-        let room = (width, lines.unsigned_abs().max(1));
-        fitted_art(&text, font.as_deref(), cells, color, room, centered)
+        let (width, row) = (width.unsigned_abs(), row.unsigned_abs());
+        let rgba = [color.red(), color.green(), color.blue(), color.alpha()];
+        let lines = lines.unsigned_abs().max(1);
+        let asked = (text.to_string(), width, row, rgba, lines, centered);
+        painted.borrow_mut().image(font.as_ref(), asked, |asked| {
+            let (text, width, row, [r, g, b, a], lines, centered) = asked;
+            let color = Color {
+                r: *r,
+                g: *g,
+                b: *b,
+                a: *a,
+            };
+            fitted_art(
+                text,
+                font.as_deref(),
+                cells_of(*row),
+                color,
+                (*width, *lines),
+                *centered,
+            )
+        })
     });
 }
 
@@ -179,8 +233,10 @@ fn paint(
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted_lines, paint};
+    use super::{Painted, fitted_lines, paint};
     use pretty_assertions::assert_eq;
+    use slint::Image;
+    use std::sync::Arc;
     use wolf_render::test_font::{TestGlyph, synthetic_font_with};
     use wolf_render::{Color, FontFace};
 
@@ -198,6 +254,33 @@ mod tests {
         assert_eq!(cut("abcdefghij", 1), ["abcde\u{2026}"]);
         assert_eq!(cut("the lantern", 2), ["the", "lante\u{2026}"]);
         assert_eq!(fitted_lines("ab", 5, 1, "\u{2026}", measure), ["a\u{2026}"]);
+    }
+
+    #[test]
+    fn a_title_is_painted_once_until_the_face_changes() {
+        let asked = |text: &str| (text.to_owned(), 100, 12, [255; 4], 1, false);
+        let mut painted = Painted::default();
+        let mut times = 0;
+        let mut ask = |painted: &mut Painted, font: Option<&Arc<FontFace>>, text| {
+            painted.image(font, asked(text), |_| {
+                times += 1;
+                Image::default()
+            });
+            times
+        };
+        assert_eq!(ask(&mut painted, None, "a"), 1);
+        assert_eq!(ask(&mut painted, None, "a"), 1);
+        assert_eq!(ask(&mut painted, None, "b"), 2);
+        let glyph = TestGlyph {
+            c: 'a',
+            advance: 600,
+            bottom: 0,
+        };
+        let bytes = synthetic_font_with("Test", &[glyph], 800);
+        let font = Arc::new(FontFace::from_vec(bytes, 0).unwrap());
+        assert_eq!(ask(&mut painted, Some(&font), "a"), 3);
+        assert_eq!(ask(&mut painted, Some(&font), "a"), 3);
+        assert_eq!(ask(&mut painted, None, "a"), 4);
     }
 
     #[test]

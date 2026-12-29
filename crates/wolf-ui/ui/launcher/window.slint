@@ -910,12 +910,19 @@ export component LauncherWindow inherits Window {
                 content-width: self.width;
                 // While work runs the last row keeps clear of the progress card.
                 content-height: root.gap + root.rows * (root.card-h + root.row-gap) + 24px + (root.is-importing ? 76px : 0px);
+                // Only the tiles of the rows in the view, and of one on either side of it, are
+                // built: a title is painted when its tile is. A scroll of any length builds
+                // the tiles it lands on before that frame is drawn.
+                property <length> row-pitch: root.card-h + root.row-gap;
+                property <int> first-built: (Math.floor((-self.content-y - root.gap) / self.row-pitch) - 1) * root.cols;
+                property <int> end-built: (Math.ceil((-self.content-y + self.height - root.gap) / self.row-pitch) + 1) * root.cols;
                 for game[i] in root.games: Rectangle {
+                    property <bool> built: i >= grid.first-built && i < grid.end-built;
                     x: root.content-x + Math.mod(i, root.cols) * (root.card-w + root.gap);
                     y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.row-gap);
                     width: root.card-w;
                     height: root.card-h;
-                    if !root.list-mode: GameCard {
+                    if self.built && !root.list-mode: GameCard {
                         width: parent.width;
                         height: parent.height;
                         game: game;
@@ -943,7 +950,7 @@ export component LauncherWindow inherits Window {
                             root.action-open = true;
                         }
                     }
-                    if root.list-mode && Env.desktop: TableRow {
+                    if self.built && root.list-mode && Env.desktop: TableRow {
                         width: parent.width;
                         height: parent.height;
                         game: game;
@@ -962,7 +969,7 @@ export component LauncherWindow inherits Window {
                             root.open-menu(game, x, y);
                         }
                     }
-                    if root.list-mode && !Env.desktop: GameListRow {
+                    if self.built && root.list-mode && !Env.desktop: GameListRow {
                         width: parent.width;
                         height: parent.height;
                         game: game;

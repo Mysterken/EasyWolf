@@ -1745,6 +1745,28 @@ fn the_cards_are_square_console_tiles_a_row_apart_below_a_roomy_sub_header() {
 }
 
 #[test]
+fn a_jump_to_the_end_of_a_long_list_draws_the_cards_there_at_once() {
+    // Only the cards near the view are built: a jump lands among cards that were not.
+    for layout in [LayoutMode::Grid, LayoutMode::List] {
+        let mut jumped = launcher(200, SIZES[0]);
+        jumped.set_layout_mode(layout);
+        let (width, height) = jumped.size();
+        let mut frame = vec![0u32; width as usize * height as usize];
+        jumped.render(&mut frame, width, height);
+        jumped.set_focused_index(199);
+        jumped.refresh();
+        jumped.render(&mut frame, width, height);
+        let (x, y) = jumped.spot(LauncherSpot::Card(199));
+        let at = |x: i32, y: i32| frame[y as usize * width as usize + x as usize];
+        let page = at(2, y);
+        assert!(
+            (x - 40..x + 40).any(|x| at(x, y) != page),
+            "{layout:?}: the last card is on the screen"
+        );
+    }
+}
+
+#[test]
 fn the_wheel_scrolls_the_shelf() {
     let mut launcher = launcher(24, SIZES[2]);
     let (width, height) = launcher.size();
