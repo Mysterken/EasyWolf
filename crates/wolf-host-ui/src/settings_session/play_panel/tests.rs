@@ -192,6 +192,20 @@ fn pictures_of_every_panel_state() {
         session.panels.notice.clear();
         picture(&mut session, &mut host, size, &path("save-not-now"));
         host.events.world.screen_transition.frozen = false;
+        session.close_panel();
+
+        session.set_quick_bar_visible(true);
+        let handle = session.quick_bar_layout(size.0, size.1).handle;
+        let (x, y) = (
+            handle.x + i32::try_from(handle.width / 2).unwrap_or(0),
+            handle.y + i32::try_from(handle.height / 2).unwrap_or(0),
+        );
+        assert!(session.quick_bar_press(1, x, y, size.0, size.1));
+        session.quick_bar_release(1);
+        picture(&mut session, &mut host, size, &path("quick-strip"));
+        session.set_quick_bar_visible(false);
+        session.open_tab(SettingsTab::System);
+        picture(&mut session, &mut host, size, &path("settings-system"));
     }
 }
 
