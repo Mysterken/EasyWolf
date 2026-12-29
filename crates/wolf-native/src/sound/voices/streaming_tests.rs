@@ -2,6 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use pretty_assertions::assert_eq;
 use rodio::queue::SourcesQueueOutput;
@@ -202,6 +204,70 @@ fn a_delayed_streamed_effect_starts_at_its_frame_and_a_restored_state_ends_it() 
     // A savestate holds no effect on its way: restoring one ends those that play.
     state.restore_playback(&engine, &AudioMixer::new());
     assert_eq!(engine.voices.active_sounds(), 0);
+}
+
+/// An output that plays its effects through a mixer, as the device does, and counts the
+/// sources the mixer still holds.
+struct Device {
+    mixer: rodio::mixer::Mixer,
+    live: Arc<()>,
+}
+
+impl SoundOutput for Device {
+    type Effect = Player;
+
+    fn player<S: Source + Send + 'static>(&self, source: S) -> Player {
+        self.effect(source)
+    }
+
+    fn effect<S: Source + Send + 'static>(&self, source: S) -> Player {
+        let player = Player::connect_new(&self.mixer);
+        let live = Arc::clone(&self.live);
+        // The closure, and its clone of `live`, go when the source does.
+        player.append(
+            source
+                .amplify(1.0)
+                .periodic_access(Duration::from_secs(1), move |_| {
+                    let _held = &live;
+                }),
+        );
+        player
+    }
+
+    fn midi_rate(&self) -> Option<u32> {
+        None
+    }
+}
+
+#[test]
+fn going_back_to_a_saved_moment_lets_go_of_a_playing_streamed_effect() {
+    let (library, _) = library(Some(0));
+    let (mixer, mut played) = rodio::mixer::mixer(
+        ChannelCount::new(2).unwrap(),
+        SampleRate::new(44_100).unwrap(),
+    );
+    // As a device, the mixer plays silence when nothing else plays.
+    mixer.add(rodio::source::Zero::new(
+        ChannelCount::new(2).unwrap(),
+        SampleRate::new(44_100).unwrap(),
+    ));
+    let device = Device {
+        mixer,
+        live: Arc::new(()),
+    };
+    let voices = Voices::<Player>::default();
+    for _ in 0..20 {
+        // Two copies at once, part heard, as when the player goes back during them.
+        voices.play_sound(&library, &device, &effect(1.0, 1.0, 0.0, 1));
+        voices.play_sound(&library, &device, &effect(1.0, 1.0, 0.0, 1));
+        assert!(played.by_ref().take(2_000).any(|sample| sample != 0.0));
+        assert_eq!(Arc::strong_count(&device.live), 3);
+        // What a restore asks of the sound effects (`AudioMixer::restore_playback`).
+        voices.stop_sounds(None);
+        played.by_ref().take(2_000).for_each(drop);
+        assert_eq!(voices.active_sounds(), 0);
+        assert_eq!(Arc::strong_count(&device.live), 1);
+    }
 }
 
 /// The decoded size of the test's file: 20 000 stereo frames of `f32`.
