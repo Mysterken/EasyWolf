@@ -62,3 +62,21 @@ fn the_oldest_entries_go_past_the_limits() {
     }
     assert_eq!(history.entries().len(), 2);
 }
+
+#[test]
+fn a_picked_option_is_listed_without_its_alignment_tag() {
+    let mut history = MessageHistory::default();
+    for option in ["<C>Start", "<R> Back ", "<L>Stay", "Go <C>on"] {
+        history.record(Said::Choice(option.to_owned()));
+    }
+    let lines: Vec<String> = history.entries().map(HistoryEntry::line).collect();
+    assert_eq!(
+        lines,
+        [
+            "You chose: Start",
+            "You chose: Back",
+            "You chose: Stay",
+            "You chose: Go <C>on"
+        ]
+    );
+}

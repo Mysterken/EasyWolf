@@ -67,6 +67,15 @@ impl HistoryEntry {
         })
     }
 
+    /// The entry of the picked `option`, without the alignment tag its window places it by.
+    fn choice(option: &str) -> Self {
+        let text = ["<L>", "<C>", "<R>"]
+            .iter()
+            .find_map(|tag| option.strip_prefix(tag))
+            .unwrap_or(option);
+        Self::Choice(text.trim().to_owned())
+    }
+
     /// The words the panel shows, without the speaker's name.
     pub fn line(&self) -> String {
         match self {
@@ -107,7 +116,7 @@ impl MessageHistory {
                     self.push(entry);
                 }
             }
-            Said::Choice(option) => self.push(HistoryEntry::Choice(option.trim().to_owned())),
+            Said::Choice(option) => self.push(HistoryEntry::choice(&option)),
         }
     }
 
