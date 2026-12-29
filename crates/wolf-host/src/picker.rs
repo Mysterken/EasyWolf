@@ -9,11 +9,11 @@
 //! [`GameSource`] for the importer, so this module and the importer run under `cargo test` with a
 //! fake.
 
-use wolf_text::tr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Mutex;
+use wolf_text::tr;
 
 use crate::import::{GameSource, SourceEntry};
 #[cfg(feature = "archive-rar")]

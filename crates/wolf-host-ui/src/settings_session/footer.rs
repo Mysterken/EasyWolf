@@ -1,7 +1,7 @@
 //! What the modal's header says and what its bottom-left button does.
 
-use wolf_text::tr;
 use super::SettingsContext;
+use wolf_text::tr;
 
 /// What the modal's bottom-left button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +34,11 @@ impl SettingsContext {
                 tr::settings_system_settings(),
                 tr::settings_global_defaults_applied_to_all(),
             ),
-            Self::Game { title, .. } => (tr::settings_game_override_caps(), tr::settings_game_settings(), title),
+            Self::Game { title, .. } => (
+                tr::settings_game_override_caps(),
+                tr::settings_game_settings(),
+                title,
+            ),
         }
     }
 }

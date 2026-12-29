@@ -1,11 +1,11 @@
 //! The Saves Manager and the Patch Manager of the shelf: the sheets every front end shows, over
 //! the stores and jobs they share, with plain paths for what the player picks.
 
-use wolf_text::tr;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use wolf_text::tr;
 
 use wolf_host::calendar::Civil;
 use wolf_host::import::{GameSource, Progress};
@@ -17,8 +17,7 @@ use wolf_host::picker::{Documents, Picked, PickedKind, Picker, source_for};
 use wolf_host::save_history::KeptSave;
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::saves_jobs::{
-    ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name,
-    saves_pick_name,
+    ExportDetails, SavesExportJob, SavesImportJob, SavesPlanJob, export_file_name, saves_pick_name,
 };
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::{ArchiveNames, resolve_ignoring_case};
@@ -42,8 +41,9 @@ impl Documents for Paths {
         let mut folders = vec![root.to_path_buf()];
         let mut count = 0;
         while let Some(folder) = folders.pop() {
-            let entries = std::fs::read_dir(&folder)
-                .map_err(|error| tr::messages_display_could_not_be_read(&folder.display(), &error))?;
+            let entries = std::fs::read_dir(&folder).map_err(|error| {
+                tr::messages_display_could_not_be_read(folder.display(), &error)
+            })?;
             for entry in entries.flatten() {
                 // A link is left alone: it may lead anywhere, or back to where it is.
                 let Ok(kind) = entry.file_type() else {
@@ -507,7 +507,9 @@ impl Shelf {
         self.refresh_patches();
         match (done, change) {
             (Err(error), _) => self.say(&tr::messages_the_patch_could_not_be(&error)),
-            (Ok(()), PatchChange::Remove) => self.tell(&tr::messages_removed_patch_name(&entry.name)),
+            (Ok(()), PatchChange::Remove) => {
+                self.tell(&tr::messages_removed_patch_name(&entry.name))
+            }
             (Ok(()), _) => {}
         }
     }
@@ -535,7 +537,7 @@ impl Shelf {
             Err(why) => self.say(&why),
             Ok(name) => {
                 let job = PatchJob::start(Arc::new(Paths), pick, store, game.slug, name);
-                let title = tr::messages_adding_name(&job.name());
+                let title = tr::messages_adding_name(job.name());
                 self.start(Job::Patch(job), title);
             }
         }
@@ -632,7 +634,9 @@ impl Shelf {
                     Ok(done) => {
                         self.tell(&tr::messages_exported(done.files));
                     }
-                    Err(SaveError::Cancelled) => self.tell(tr::messages_exporting_the_saves_was_cancelled()),
+                    Err(SaveError::Cancelled) => {
+                        self.tell(tr::messages_exporting_the_saves_was_cancelled())
+                    }
                     Err(error) => self.say(&error.to_string()),
                 }
             }
@@ -640,7 +644,9 @@ impl Shelf {
                 self.refresh_patches();
                 match outcome {
                     Ok(added) => self.tell(&added.summary()),
-                    Err(PatchError::Cancelled) => self.tell(tr::messages_adding_the_patch_was_cancelled()),
+                    Err(PatchError::Cancelled) => {
+                        self.tell(tr::messages_adding_the_patch_was_cancelled())
+                    }
                     Err(error) => self.say(&error.to_string()),
                 }
             }

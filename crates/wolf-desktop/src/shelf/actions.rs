@@ -1,9 +1,9 @@
 //! What the shelf does with a game of its library: its details and icon, its star, its own
 //! settings, and adding games through a file dialog or a drop.
 
-use wolf_text::tr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use wolf_text::tr;
 
 use wolf_host::PlayerSettings;
 use wolf_host::library::GameLibrary;
@@ -60,25 +60,46 @@ pub(super) fn system_picker(window: std::sync::Arc<winit::window::Window>) -> Fi
         let answer: std::pin::Pin<
             Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>,
         > = match kind {
-            PickKind::GameFolder => {
-                Box::pin(dialog.set_title(tr::messages_choose_a_game_folder()).pick_folder())
-            }
+            PickKind::GameFolder => Box::pin(
+                dialog
+                    .set_title(tr::messages_choose_a_game_folder())
+                    .pick_folder(),
+            ),
             PickKind::GameFile => Box::pin(
                 dialog
                     .set_title(tr::messages_choose_a_game_archive_or())
-                    .add_filter(tr::messages_games(), &[tr::messages_zip(), "7z", tr::messages_rar(), tr::messages_wolf()])
+                    .add_filter(
+                        tr::messages_games(),
+                        &[
+                            tr::messages_zip(),
+                            "7z",
+                            tr::messages_rar(),
+                            tr::messages_wolf(),
+                        ],
+                    )
                     .add_filter(tr::messages_all_files(), &["*"])
                     .pick_file(),
             ),
             PickKind::Image => Box::pin(
                 dialog
                     .set_title(tr::messages_choose_an_icon())
-                    .add_filter(tr::messages_images(), &[tr::messages_png(), tr::messages_jpg(), tr::messages_jpeg(), tr::messages_ico(), tr::messages_bmp()])
+                    .add_filter(
+                        tr::messages_images(),
+                        &[
+                            tr::messages_png(),
+                            tr::messages_jpg(),
+                            tr::messages_jpeg(),
+                            tr::messages_ico(),
+                            tr::messages_bmp(),
+                        ],
+                    )
                     .pick_file(),
             ),
-            PickKind::SavesFolder => {
-                Box::pin(dialog.set_title(tr::messages_choose_a_folder_of_saves()).pick_folder())
-            }
+            PickKind::SavesFolder => Box::pin(
+                dialog
+                    .set_title(tr::messages_choose_a_folder_of_saves())
+                    .pick_folder(),
+            ),
             PickKind::SavesFile => Box::pin(
                 dialog
                     .set_title(tr::messages_choose_a_zip_of_saves())
@@ -92,10 +113,16 @@ pub(super) fn system_picker(window: std::sync::Arc<winit::window::Window>) -> Fi
                     .add_filter(tr::messages_zip_archives(), &[tr::messages_zip()])
                     .save_file(),
             ),
-            PickKind::PatchFolder => {
-                Box::pin(dialog.set_title(tr::messages_choose_a_patch_folder()).pick_folder())
-            }
-            PickKind::PatchFile => Box::pin(dialog.set_title(tr::messages_choose_a_patch_file()).pick_file()),
+            PickKind::PatchFolder => Box::pin(
+                dialog
+                    .set_title(tr::messages_choose_a_patch_folder())
+                    .pick_folder(),
+            ),
+            PickKind::PatchFile => Box::pin(
+                dialog
+                    .set_title(tr::messages_choose_a_patch_file())
+                    .pick_file(),
+            ),
         };
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
@@ -176,10 +203,8 @@ impl Shelf {
             .filter(|meta| meta.len() <= MAX_ICON_BYTES)
             .and_then(|_| std::fs::read(path).ok());
         if !bytes.is_some_and(|bytes| self.screen.set_details_icon(bytes)) {
-            self.screen.set_message(
-                Some(tr::messages_that_file_is_not_an()),
-                false,
-            );
+            self.screen
+                .set_message(Some(tr::messages_that_file_is_not_an()), false);
         }
     }
 
@@ -264,10 +289,9 @@ impl Shelf {
                 self.session.adopt(settings);
                 self.refresh();
             }
-            Err(error) => self.screen.set_message(
-                Some(&tr::messages_the_favorite_could_not_be(&error)),
-                false,
-            ),
+            Err(error) => self
+                .screen
+                .set_message(Some(&tr::messages_the_favorite_could_not_be(&error)), false),
         }
     }
 

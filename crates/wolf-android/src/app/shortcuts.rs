@@ -1,9 +1,9 @@
 //! Home screen shortcuts in the running app: making one from a game's sheet, opening the game
 //! one asks for, and keeping those on the home screen in step with the library.
 
-use wolf_text::tr;
 use super::*;
 use crate::shortcuts::{Refusal, find, shortcut_of};
+use wolf_text::tr;
 
 impl MobileApp {
     /// Takes what a shortcut asked for and what the player answered. Called before each frame.
@@ -122,9 +122,7 @@ impl MobileApp {
                     self.say(tr::messages_the_home_screen_did_not());
                 }
             }
-            Err(Refusal::Shared) => self.say(
-                tr::messages_several_games_have_the_same(),
-            ),
+            Err(Refusal::Shared) => self.say(tr::messages_several_games_have_the_same()),
             Err(refusal) => self.say(refusal.message()),
         }
     }

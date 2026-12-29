@@ -6,8 +6,8 @@
 //! [`AppFolders`] is the plain rule: the games are in `Games` below one folder. The desktop uses it
 //! as it is; the Android front end adds a shared public folder that needs a permission.
 
-use wolf_text::tr;
 use std::path::PathBuf;
+use wolf_text::tr;
 
 /// The folder inside a library root that holds the games.
 pub const GAMES_DIR: &str = "Games";

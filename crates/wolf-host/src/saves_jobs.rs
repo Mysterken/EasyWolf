@@ -5,12 +5,12 @@
 //! ([`crate::importer::PatchJob`]): a name for the progress dialog, a progress to draw, a cancel,
 //! and the outcome once the thread has ended.
 
-use wolf_text::tr;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
 use crate::game_source::GameSource;
 use crate::import::{ImportOptions, Progress};
@@ -18,8 +18,6 @@ use crate::saves::{ExportInfo, ExportedSaves, ImportedSaves, SaveError, SaveStor
 
 use crate::importer::{IMPORT_WORKERS, Shared};
 use crate::picker::{Picked, PickedKind, Picker};
-
-/// What the player is told for a pick that cannot be saves.
 
 /// "1 file", "3 files".
 #[must_use]

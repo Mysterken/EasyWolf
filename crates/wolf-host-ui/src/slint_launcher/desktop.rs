@@ -1,8 +1,8 @@
 //! What only a computer's library has ([`SlintLauncher::set_desktop`]): the selection a click
 //! makes, the sections of the sidebar, the card size and the sorted list.
 
-use wolf_text::tr;
 use std::cmp::Ordering;
+use wolf_text::tr;
 
 use wolf_host::calendar::Civil;
 #[cfg(not(target_arch = "wasm32"))]

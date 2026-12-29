@@ -13,9 +13,9 @@
 //! | 4 + n | the picture, a PNG |
 //! | rest | the savestate (`.ewstate`, deflated) |
 
-use wolf_text::tr;
 use std::io;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use wolf_core::savestate::{FORMAT_VERSION, Persist, Reader, StateError, Writer};
 use wolf_render::Color;

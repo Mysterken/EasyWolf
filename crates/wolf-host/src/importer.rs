@@ -4,11 +4,11 @@
 //! a game folder in the library: what the game needs is copied, or inflated out of the archive,
 //! once, and the game is read from disk from then on.
 
-use wolf_text::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
 use crate::containers::{ArchiveNames, RegistrySeed};
 use crate::import::{
@@ -95,9 +95,7 @@ pub fn plan_for(picked: &Picked, dest_root: &Path) -> Result<Plan, String> {
         PickedKind::Folder | PickedKind::File => {
             Ok(Plan::Game(unique_if_unnamed(name_slug(picked), dest_root)))
         }
-        PickedKind::Rejected => {
-            Err(tr::messages_pick_game().to_owned())
-        }
+        PickedKind::Rejected => Err(tr::messages_pick_game().to_owned()),
         PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
         PickedKind::Cancelled => Err(tr::messages_nothing_was_picked().to_owned()),
     }
@@ -439,10 +437,7 @@ pub fn patch_name_for(picked: &Picked) -> Result<String, String> {
     match picked.kind {
         PickedKind::Folder => Ok(display_name_for(&picked.name)),
         PickedKind::File if is_archive_pick(picked) => Ok(display_name_for(&picked.name)),
-        PickedKind::File => Err(
-            tr::messages_wolf_not_a_patch()
-                .to_owned(),
-        ),
+        PickedKind::File => Err(tr::messages_wolf_not_a_patch().to_owned()),
         PickedKind::Rejected => Err(tr::messages_pick_patch().to_owned()),
         PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
         PickedKind::Cancelled => Err(tr::messages_nothing_was_picked().to_owned()),
@@ -581,7 +576,11 @@ impl RemoveJob {
             return None;
         }
         let outcome = self.worker.take()?.join();
-        Some(outcome.unwrap_or_else(|_| Err(tr::messages_the_removal_stopped_unexpectedly().to_owned())))
+        Some(
+            outcome.unwrap_or_else(|_| {
+                Err(tr::messages_the_removal_stopped_unexpectedly().to_owned())
+            }),
+        )
     }
 }
 
@@ -653,9 +652,9 @@ fn remove_game_files(
     }
     // The game's patches go with it; its saves stay.
     if let Some(root) = patches_dir {
-        PatchStore::new(root).remove_game(slug).map_err(|error| {
-            tr::messages_patches_not_removed(title, error)
-        })?;
+        PatchStore::new(root)
+            .remove_game(slug)
+            .map_err(|error| tr::messages_patches_not_removed(title, error))?;
     }
     Ok(())
 }

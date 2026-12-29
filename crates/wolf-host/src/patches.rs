@@ -14,12 +14,12 @@
 //!
 //! The type knows no platform: it is paths and `std::fs`, and the front end picks the root.
 
-use wolf_text::tr;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use wolf_text::tr;
 
 use crate::files::{DirFiles, GameFiles, LayeredFiles};
 use crate::import::{

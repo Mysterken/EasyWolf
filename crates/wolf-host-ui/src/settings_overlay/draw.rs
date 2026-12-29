@@ -1,10 +1,10 @@
 //! Drawing the overlay: the card, tabs, rows and footer, the controls of each row, and
 //! the gear button.
 
-use wolf_text::tr;
 use super::*;
 use crate::accent;
 use wolf_host::pack_config::RgbColor;
+use wolf_text::tr;
 
 /// The colours the pack's accent changes in the overlay: the active tab, the fills of a switch
 /// and a slider, and the chevrons and "Open" labels. Without an accent, the built-in ones.

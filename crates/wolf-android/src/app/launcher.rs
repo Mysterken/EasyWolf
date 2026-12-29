@@ -1,18 +1,20 @@
 //! The library screen: its events, the pickers it opens, favorites and details, the settings and
 //! storage rows, the SoundFont choice and the update check.
 
-use wolf_text::tr;
 use super::*;
 use wolf_host::update_check::{
     APP_VERSION, Release, UpdateStatus, is_project_link, known_release, line_release,
 };
+use wolf_text::tr;
 /// The rows of the options sheet that choose the folder of the games: the choice, and the way back
 /// to the default folder while one was chosen.
 pub(super) fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_scene::SettingsRow> {
     use crate::launcher_scene::SettingsRow;
     let mut rows = vec![SettingsRow {
         label: tr::messages_change_shared_games_folder(),
-        value: chosen.clone().unwrap_or_else(|| tr::messages_default().to_owned()),
+        value: chosen
+            .clone()
+            .unwrap_or_else(|| tr::messages_default().to_owned()),
         choices: Vec::new(),
         tap: Some(LauncherEvent::ChangeSharedFolder),
     }];
@@ -297,12 +299,16 @@ impl MobileApp {
         match event {
             LauncherEvent::Launch(index) => self.start_game(index),
             LauncherEvent::OpenDetails(index) => self.show_controls_for(index),
-            LauncherEvent::PickFolder => {
-                self.pick(PickPurpose::Game, |picker| picker.pick_folder(), tr::messages_adding_games_is_not_possible())
-            }
-            LauncherEvent::PickFile => {
-                self.pick(PickPurpose::Game, |picker| picker.pick_file(), tr::messages_adding_games_is_not_possible())
-            }
+            LauncherEvent::PickFolder => self.pick(
+                PickPurpose::Game,
+                |picker| picker.pick_folder(),
+                tr::messages_adding_games_is_not_possible(),
+            ),
+            LauncherEvent::PickFile => self.pick(
+                PickPurpose::Game,
+                |picker| picker.pick_file(),
+                tr::messages_adding_games_is_not_possible(),
+            ),
             LauncherEvent::CancelImport => self.cancel_jobs(),
             LauncherEvent::Remove(index) => self.remove_game(index),
             LauncherEvent::AddHomeShortcut(index) => self.add_home_shortcut(index),
@@ -334,7 +340,11 @@ impl MobileApp {
                 );
             }
             LauncherEvent::AddPatchFile => {
-                self.pick(PickPurpose::Patch, |picker| picker.pick_file(), tr::messages_adding_patches_is_not_possible());
+                self.pick(
+                    PickPurpose::Patch,
+                    |picker| picker.pick_file(),
+                    tr::messages_adding_patches_is_not_possible(),
+                );
             }
             LauncherEvent::TogglePatch(at) => self.change_patch(at, PatchChange::Toggle),
             LauncherEvent::MovePatchUp(at) => self.change_patch(at, PatchChange::Move(true)),
@@ -441,9 +451,7 @@ impl MobileApp {
                 let external = picker.external_storage_path().unwrap_or_default();
                 match crate::location::tree_uri_to_path(&picked.uri, &external) {
                     Some(dir) => self.use_games_dir(Some(dir)),
-                    None => self.say(
-                        tr::messages_that_folder_cannot_be_used(),
-                    ),
+                    None => self.say(tr::messages_that_folder_cannot_be_used()),
                 }
             }
             _ => self.say(tr::messages_pick_a_folder()),
@@ -457,9 +465,7 @@ impl MobileApp {
             return;
         };
         if dir.is_some() && !library.can_choose_games_dir() {
-            self.say(
-                tr::messages_allow_all_files_access_first(),
-            );
+            self.say(tr::messages_allow_all_files_access_first());
             return;
         }
         if !library.set_custom_games_dir(dir.clone()) {
@@ -816,7 +822,7 @@ impl MobileApp {
         scene.end_import();
         match outcome {
             Ok(_) => {
-                scene.set_notice(tr::messages_soundfont_set_to(&chosen.unwrap_or_default()));
+                scene.set_notice(tr::messages_soundfont_set_to(chosen.unwrap_or_default()));
             }
             Err(SoundFontError::Cancelled) => {
                 scene.set_notice(tr::messages_adding_the_soundfont_was_cancelled().to_owned());

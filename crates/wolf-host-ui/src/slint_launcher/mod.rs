@@ -12,11 +12,11 @@
 //! text is rasterized here, in the UI face the front end gave ([`SlintLauncher::set_font`]) or the
 //! built-in 8x8 font, and shown as an image.
 
-use wolf_text::tr;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use wolf_text::tr;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};

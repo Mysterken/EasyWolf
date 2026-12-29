@@ -16,16 +16,15 @@ pub(super) struct PendingDuplicate {
     pub(super) found: DuplicateMatch,
 }
 
-use wolf_text::tr;
 use super::*;
 use wolf_host::own_saves::OwnSaves;
 use wolf_host::sideload::GameDescriptor;
+use wolf_text::tr;
 /// The bytes of the image `picked` names, for an icon: at most
 /// [`wolf_host::game_metadata::MAX_ICON_BYTES`] of them.
 pub(super) fn read_picked_image(picker: &dyn Picker, picked: &Picked) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let unreadable =
-        |error: &dyn std::fmt::Display| tr::messages_not_read(&picked.name, &error);
+    let unreadable = |error: &dyn std::fmt::Display| tr::messages_not_read(&picked.name, error);
     let max = wolf_host::game_metadata::MAX_ICON_BYTES;
     let source = picker.open_source(picked)?;
     let reader = source.open(0).map_err(|error| unreadable(&error))?;
@@ -124,15 +123,25 @@ pub(super) fn percent_of(progress: &wolf_host::import::Progress, by_bytes: bool)
 pub(super) fn import_status(progress: &wolf_host::import::Progress) -> String {
     if progress.bytes_total > 0 {
         const MB: f64 = 1024.0 * 1024.0;
-        tr::messages_copy_progress(&percent_of(progress, true), format!("{:.1}", progress.bytes_done as f64 / MB), format!("{:.1}", progress.bytes_total as f64 / MB), &progress.files_done, &progress.files_total)
+        tr::messages_copy_progress(
+            percent_of(progress, true),
+            format!("{:.1}", progress.bytes_done as f64 / MB),
+            format!("{:.1}", progress.bytes_total as f64 / MB),
+            progress.files_done,
+            progress.files_total,
+        )
     } else {
-        tr::messages_extracting(progress.files_done as usize)
+        tr::messages_extracting(progress.files_done)
     }
 }
 
 /// The line under the title of the notification of a removal under way.
 pub(super) fn removal_status(progress: &wolf_host::import::Progress) -> String {
-    tr::messages_removal_progress(&percent_of(progress, false), &progress.files_done, &progress.files_total)
+    tr::messages_removal_progress(
+        percent_of(progress, false),
+        progress.files_done,
+        progress.files_total,
+    )
 }
 
 /// The scan of the controls the running game reads, stepped a little each frame.
@@ -274,9 +283,7 @@ impl MobileApp {
         };
         match done {
             Ok(_) => scene.set_notice(tr::messages_title_is_back_to_its(&game.title)),
-            Err(error) => {
-                scene.set_message(Some(tr::messages_the_patches_could_not_be(&error)))
-            }
+            Err(error) => scene.set_message(Some(tr::messages_the_patches_could_not_be(&error))),
         }
     }
 
@@ -596,8 +603,9 @@ impl MobileApp {
         scene.end_import();
         match outcome {
             Ok(done) => scene.set_notice(done.summary()),
-            Err(SaveError::Cancelled) => scene
-                .set_notice(tr::messages_restoring_the_saves_was_cancelled().to_owned()),
+            Err(SaveError::Cancelled) => {
+                scene.set_notice(tr::messages_restoring_the_saves_was_cancelled().to_owned())
+            }
             Err(error) => scene.set_message(Some(error.to_string())),
         }
         if let Some((index, _)) = start {
@@ -641,7 +649,9 @@ impl MobileApp {
             return;
         }
         let Some(picker) = self.picker.clone() else {
-            scene.set_message(Some(tr::messages_installing_games_is_not_possible().to_owned()));
+            scene.set_message(Some(
+                tr::messages_installing_games_is_not_possible().to_owned(),
+            ));
             return;
         };
         let name = game
@@ -689,7 +699,9 @@ impl MobileApp {
             return;
         }
         let (Some(picker), Some(dest)) = (self.picker.clone(), dest) else {
-            scene.set_message(Some(tr::messages_extracting_games_is_not_possible().to_owned()));
+            scene.set_message(Some(
+                tr::messages_extracting_games_is_not_possible().to_owned(),
+            ));
             return;
         };
         if dest.join(&game.slug).exists() {
@@ -789,7 +801,7 @@ impl MobileApp {
                 self.import_replacing = matches!(placement.choice, DuplicateChoice::Replace(_));
                 let job = ImportJob::start_placed(picker.clone(), picked, dest, plan, placement);
                 scene.show_import(job.name());
-                let title = tr::messages_importing_name(&job.name());
+                let title = tr::messages_importing_name(job.name());
                 self.import = Some(job);
                 self.import_notice.reset();
                 // A notice of an earlier import is replaced by this one's.
@@ -888,7 +900,7 @@ impl MobileApp {
             let percent = percent_of(progress, true);
             picker.show_job_notification(
                 NOTIFICATION_IMPORT,
-                &tr::messages_importing_name(&name),
+                &tr::messages_importing_name(name),
                 &status,
                 percent,
                 max,
@@ -1194,7 +1206,7 @@ impl MobileApp {
         match library.removal(&game) {
             Some(Ok(job)) => {
                 scene.show_removal(job.name());
-                let title = tr::messages_removing_name(&job.name());
+                let title = tr::messages_removing_name(job.name());
                 self.active_remove_slug = Some(game.slug.clone());
                 self.remove_job = Some(job);
                 self.remove_notice.reset();
@@ -1330,7 +1342,7 @@ impl MobileApp {
             return;
         };
         match removed {
-            Ok(()) => scene.set_notice(tr::messages_removed_title_its_saves_and(&title)),
+            Ok(()) => scene.set_notice(tr::messages_removed_title_its_saves_and(title)),
             Err(why) => scene.set_message(Some(why)),
         }
     }

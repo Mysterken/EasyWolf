@@ -3,8 +3,8 @@
 //! only takes its line out of the list. Nothing of the player's is ever deleted, moved or changed
 //! from here.
 
-use wolf_text::tr;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use crate::sideload::{ArchiveKind, GameDescriptor};
 
@@ -150,7 +150,7 @@ impl LinkedGames {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&temporary, text))
             .and_then(|()| std::fs::rename(&temporary, &self.file))
-            .map_err(|error| tr::messages_list_not_saved(error))
+            .map_err(tr::messages_list_not_saved)
     }
 }
 

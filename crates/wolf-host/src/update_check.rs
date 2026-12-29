@@ -7,9 +7,9 @@
 //! to is built here from the tag, never taken from the answer, so a changed or forged answer
 //! cannot send the player anywhere but to a page of this repository.
 
-use wolf_text::tr;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
+use wolf_text::tr;
 
 use crate::PlayerSettings;
 

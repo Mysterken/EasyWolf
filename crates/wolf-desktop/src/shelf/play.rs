@@ -1,10 +1,10 @@
 //! Running the chosen game: a program of its own, started beside the shelf, so that closing the
 //! game leaves the player in the library and nothing of one game is left over for the next.
 
-use wolf_text::tr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use wolf_text::tr;
 
 /// What the shelf starts when a game is chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,8 +38,8 @@ impl Play {
     ///
     /// A message for the player: the program cannot be started.
     pub(super) fn start(&self, options: &[OsString]) -> Result<Child, String> {
-        let program = std::env::current_exe()
-            .map_err(|error| tr::messages_the_game_could_not_be(&error))?;
+        let program =
+            std::env::current_exe().map_err(|error| tr::messages_the_game_could_not_be(&error))?;
         self.command(&program, options)
             .spawn()
             .map_err(|error| tr::messages_the_game_could_not_be(&error))

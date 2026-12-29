@@ -1,7 +1,7 @@
 //! Taking a moment of the running game, and going back to one.
 
-use wolf_text::tr;
 use std::fmt;
+use wolf_text::tr;
 
 use wolf_render::FrameBuffer;
 
@@ -62,9 +62,7 @@ impl fmt::Display for GoBackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Moment(problem) => problem.message(),
-            Self::NotKept => {
-                tr::messages_the_place_where_you_are()
-            }
+            Self::NotKept => tr::messages_the_place_where_you_are(),
         })
     }
 }

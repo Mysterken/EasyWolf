@@ -2,8 +2,8 @@
 //! They stop the game as the Settings window does. What they ask of the game is done in
 //! [`SettingsSession::sync_host`], between two ticks.
 
-use wolf_text::tr;
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
 use wolf_host::EngineHost;
 use wolf_host::calendar::Civil;
@@ -36,11 +36,11 @@ enum Question {
 impl Question {
     fn words(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Remove(_) => (tr::panels_remove_this_moment_it_cannot(), tr::panels_remove()),
-            Self::GoBackUnkept(_) => (
-                tr::panels_the_place_where_you_are(),
-                tr::panels_go_back(),
+            Self::Remove(_) => (
+                tr::panels_remove_this_moment_it_cannot(),
+                tr::panels_remove(),
             ),
+            Self::GoBackUnkept(_) => (tr::panels_the_place_where_you_are(), tr::panels_go_back()),
         }
     }
 }
@@ -512,7 +512,8 @@ impl SettingsSession {
                             && let Err(error) = files.remove(&name)
                         {
                             log::warn!("a moment is not removed: {error}");
-                            tr::panels_this_moment_could_not_be_2().clone_into(&mut self.panels.notice);
+                            tr::panels_this_moment_could_not_be_2()
+                                .clone_into(&mut self.panels.notice);
                         }
                         self.panels.stale = true;
                     }

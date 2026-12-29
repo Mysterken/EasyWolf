@@ -5,7 +5,6 @@
 //! packager ships them. Per file they are the last [`LAST_KEPT`] and the newest of each of the
 //! last [`DAYS_KEPT`] days the file was saved on.
 
-use wolf_text::tr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -13,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
+use wolf_text::tr;
 
 use crate::calendar::Civil;
 use crate::files::write_save;

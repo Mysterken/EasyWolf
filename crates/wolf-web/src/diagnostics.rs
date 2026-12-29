@@ -6,8 +6,8 @@
 //! text blob, and a crash report is kept in `localStorage` for the next load to put at the top of
 //! the next export (the page that crashed cannot be asked anything).
 
-use wolf_text::tr;
 use std::sync::Arc;
+use wolf_text::tr;
 
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, BlobPropertyBag, Document, HtmlAnchorElement, Url};

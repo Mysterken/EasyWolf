@@ -2,8 +2,8 @@
 //! the settings file and builds the rows the settings screen shows ([`SettingsRow`]). A new
 //! setting is a new field of [`Settings`] and a new row here.
 
-use wolf_text::tr;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use wolf_host::pack_config::SettingsPolicy;
 use wolf_host::{Settings, SoundFontChoice};
@@ -285,8 +285,12 @@ impl SettingsStore {
 pub fn shared_folder_row(state: &SharedFolderState) -> Option<SettingsRow> {
     let (value, tap) = match state {
         SharedFolderState::Hidden => return None,
-        SharedFolderState::NeedsAndroid11 => (tr::messages_needs_android_11_or_newer().to_owned(), None),
-        SharedFolderState::Unavailable => (tr::messages_not_available_on_this_device().to_owned(), None),
+        SharedFolderState::NeedsAndroid11 => {
+            (tr::messages_needs_android_11_or_newer().to_owned(), None)
+        }
+        SharedFolderState::Unavailable => {
+            (tr::messages_not_available_on_this_device().to_owned(), None)
+        }
         SharedFolderState::Off(_) => (
             tr::messages_off_tap_to_allow().to_owned(),
             Some(LauncherEvent::AllowSharedFolder),

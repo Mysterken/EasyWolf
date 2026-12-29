@@ -11,12 +11,12 @@
 //! The older screen of this module drew itself into the frame pixel by pixel; the Slint launcher
 //! replaced it, and the scene only asks it for the frame ([`LauncherScene::draw`]).
 
-use wolf_text::tr;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use wolf_host::save_history::{CurrentSave, KeptSave};
 use wolf_host_ui::slint_launcher::saves_shown;
+use wolf_text::tr;
 
 use winit::event::TouchPhase;
 use wolf_host::ThemeMode;
@@ -439,18 +439,12 @@ impl LauncherScene {
     pub fn ask_duplicate(&mut self, found: &DuplicateMatch) {
         let exact = found.kind == DuplicateKind::Exact;
         let sentence = if exact {
-            tr::messages_this_exact_game_is_already(&found.existing_title, &found.existing_label)
+            tr::messages_this_exact_game_is_already(&found.existing_title, found.existing_label)
         } else {
             if found.existing_label == "ZIP" {
-                tr::messages_in_library_as_zip(
-                    &found.existing_title,
-                    &found.existing_slug,
-                )
+                tr::messages_in_library_as_zip(&found.existing_title, &found.existing_slug)
             } else {
-                tr::messages_in_library_as_folder(
-                    &found.existing_title,
-                    &found.existing_slug,
-                )
+                tr::messages_in_library_as_folder(&found.existing_title, &found.existing_slug)
             }
         };
         let message = format!(
@@ -767,13 +761,13 @@ impl LauncherScene {
 
     /// Shows the progress of the import of `name`; the Cancel button asks to stop it.
     pub fn show_import(&mut self, name: &str) {
-        self.show_task(tr::messages_adding_name(&name));
+        self.show_task(tr::messages_adding_name(name));
     }
 
     /// Shows the removal of `name`: a progress bar without a Cancel button, as a game half
     /// deleted is no game.
     pub fn show_removal(&mut self, name: &str) {
-        self.show_task(tr::messages_removing_name_2(&name));
+        self.show_task(tr::messages_removing_name_2(name));
         self.set_import_cancellable(false);
     }
 
@@ -1442,7 +1436,10 @@ mod tests {
                 .remove_note(Some(&game))
                 .contains("from shared storage")
         );
-        assert_eq!(scene.remove_note(Some(&descriptor("Own"))), tr::messages_this_deletes_the_game_s());
+        assert_eq!(
+            scene.remove_note(Some(&descriptor("Own"))),
+            tr::messages_this_deletes_the_game_s()
+        );
     }
 
     #[test]

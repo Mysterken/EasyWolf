@@ -1,8 +1,8 @@
 //! The overlay's geometry: the tab flow, the card and row layout, and the gear button's
 //! corner.
 
-use wolf_text::tr;
 use super::*;
+use wolf_text::tr;
 
 /// Whether the window pixel `(x, y)` is inside `bounds`.
 pub(super) fn contains(bounds: HudBounds, x: i32, y: i32) -> bool {

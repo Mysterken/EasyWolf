@@ -6,11 +6,11 @@
 //! The refusal is recognised from the outcome of the plain reading, never by
 //! decoding what is locked.
 
-use wolf_text::tr;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use wolf_text::tr;
 
 use wolf_parsers::protection::{
     PROTECTED_MESSAGE, WolfxKind, dat_is_protected, is_wolfx, is_wolfx_font_name, wolfx_kind,

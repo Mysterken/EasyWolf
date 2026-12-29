@@ -9,8 +9,8 @@
 //! Both orientations are held in memory for the whole session: rotating the device switches the
 //! list that is edited and loses nothing, until Save or Cancel.
 
-use wolf_text::tr;
 use std::path::PathBuf;
+use wolf_text::tr;
 
 use wolf_host::custom_controls::{
     AnchorCorner, BuiltInPreset, ButtonBehavior, ButtonShape, ControlTarget, CustomControlsProfile,
@@ -686,7 +686,7 @@ impl TouchEditor {
             return;
         };
         let name = (1..)
-            .map(|n| tr::messages_custom_n(&n))
+            .map(tr::messages_custom_n)
             .find(|name| !self.presets.iter().any(|p| p.name == *name))
             .unwrap_or_else(|| tr::messages_custom().to_owned());
         let profile = CustomControlsProfile {
@@ -722,17 +722,14 @@ impl TouchEditor {
 
     /// What the chrome shows now.
     pub(super) fn chrome(&self) -> EditorChrome {
-        let status = self
-            .notice
-            .clone()
-            .unwrap_or_else(|| {
-                if self.is_portrait() {
-                    tr::messages_portrait_layout()
-                } else {
-                    tr::messages_landscape_layout()
-                }
-                .to_owned()
-            });
+        let status = self.notice.clone().unwrap_or_else(|| {
+            if self.is_portrait() {
+                tr::messages_portrait_layout()
+            } else {
+                tr::messages_landscape_layout()
+            }
+            .to_owned()
+        });
         let selected = self.selected.and_then(|id| {
             let spec = self.controls().iter().find(|spec| spec.id == id)?;
             Some((spec.clone(), self.item(id)?))

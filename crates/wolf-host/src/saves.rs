@@ -21,8 +21,6 @@
 //! Names are guarded as the game and patch imports guard theirs ([`normalize_path`], the zip-slip
 //! check): nothing leaves the save folder.
 
-#[cfg(not(target_arch = "wasm32"))]
-use wolf_text::tr;
 use crate::save_history::{CurrentSave, SaveHistory};
 use std::fmt;
 use std::fs;
@@ -31,6 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
+#[cfg(not(target_arch = "wasm32"))]
+use wolf_text::tr;
 
 use crate::calendar::Civil;
 use crate::import::{
@@ -121,12 +121,14 @@ impl fmt::Display for SaveError {
         match self {
             Self::NoSaves => f.write_str(tr::messages_there_are_no_saves_in()),
             Self::UnsafeName(name) => f.write_str(&tr::messages_saves_outside(name)),
-            Self::TooManyFiles { found, .. } if *found > MAX_ENTRIES => f.write_str(&tr::messages_saves_pick_own_folder(MAX_ENTRIES)),
+            Self::TooManyFiles { found, .. } if *found > MAX_ENTRIES => {
+                f.write_str(&tr::messages_saves_pick_own_folder(MAX_ENTRIES))
+            }
             Self::TooManyFiles { limit, .. } => f.write_str(&tr::messages_saves_too_many(limit)),
-            Self::TooLarge => f.write_str(&tr::messages_saves_too_large(mebibytes(MAX_RESTORE_BYTES))),
-            Self::ManySaveFolders => f.write_str(
-                tr::messages_there_is_more_than_one(),
-            ),
+            Self::TooLarge => {
+                f.write_str(&tr::messages_saves_too_large(mebibytes(MAX_RESTORE_BYTES)))
+            }
+            Self::ManySaveFolders => f.write_str(tr::messages_there_is_more_than_one()),
             Self::NewerFormat(format) => f.write_str(&tr::messages_saves_newer_format(format)),
             Self::NoSpace { needed, free } => f.write_str(&tr::messages_saves_no_space(
                 size_text(*needed),

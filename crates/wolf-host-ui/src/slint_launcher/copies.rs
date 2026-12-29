@@ -1,8 +1,8 @@
 //! What the game sheet lists of a game's saves and their earlier copies, and what it says when a
 //! copy was put back. The same words on every front end.
 
-use wolf_text::tr;
 use std::io;
+use wolf_text::tr;
 
 use wolf_host::calendar::Civil;
 use wolf_host::save_history::{CurrentSave, KeptSave, save_name, save_number};

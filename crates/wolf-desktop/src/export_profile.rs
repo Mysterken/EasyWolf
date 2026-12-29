@@ -9,8 +9,8 @@
 //! switch left as the preset has it writes nothing, so an untouched profile of a preset is the
 //! manifest `--pack --preset <name>` makes.
 
-use wolf_text::tr;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use wolf_host::pack_config::{
     AndroidOrientation, PACK_CONFIG_FILE, PackConfig, PackPreset, PadButtonLayout, RgbColor,
@@ -378,9 +378,7 @@ impl ProfileSheet {
     pub fn save(&mut self, profile: &ExportProfile) -> Result<PathBuf, String> {
         check_profile(profile)?;
         let Some(dir) = &self.dir else {
-            return Err(tr::messages_archive_no_pack_config(
-                PACK_CONFIG_FILE,
-            ));
+            return Err(tr::messages_archive_no_pack_config(PACK_CONFIG_FILE));
         };
         let config = config_of(&self.base(), profile);
         let path = dir.join(PACK_CONFIG_FILE);

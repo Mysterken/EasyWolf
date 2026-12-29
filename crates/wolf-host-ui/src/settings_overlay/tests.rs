@@ -1,6 +1,6 @@
-use wolf_text::tr;
 use super::*;
 use pretty_assertions::assert_eq;
+use wolf_text::tr;
 
 const SIZES: [(u32, u32); 6] = [
     (640, 480),

@@ -1,7 +1,7 @@
 //! The player's settings: reading them, applying them to the host and writing them back.
 
-use wolf_text::tr;
 use super::*;
+use wolf_text::tr;
 impl MobileApp {
     /// The player's settings as the app holds them now.
     pub fn player_settings(&self) -> &PlayerSettings {

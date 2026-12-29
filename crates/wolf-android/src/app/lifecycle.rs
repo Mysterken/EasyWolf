@@ -1,8 +1,8 @@
 //! The app's life: starting and leaving a game, the surface, resizes, focus, memory trim, suspend and
 //! resume.
 
-use wolf_text::tr;
 use super::*;
+use wolf_text::tr;
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
 /// `Resumed` and the system's `Resized` may never follow, which would leave

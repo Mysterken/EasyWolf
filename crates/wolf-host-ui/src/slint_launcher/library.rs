@@ -1,8 +1,8 @@
 //! The game list: search, labels and items, the rebuilt lists, and the theme and scale
 //! the list is drawn with.
 
-use wolf_text::tr;
 use super::*;
+use wolf_text::tr;
 
 impl SlintLauncher {
     /// Shows the cards the search field's text selects, in the order chosen, when either changed.

@@ -6,10 +6,10 @@
 //! hit-tested against the same `Layout` the drawing uses, so what is drawn is what is clickable.
 //! A closed overlay draws and allocates nothing.
 
-use wolf_text::tr;
 use wolf_host::pack_config::{PackPreset, SettingsPolicy, TargetPlatform};
 use wolf_render::Color;
 use wolf_render::overlay::{HudBounds, OverlayCanvas, VectorIcon, text_width, ui_scale};
+use wolf_text::tr;
 
 pub use wolf_host::SettingsNav;
 use wolf_host::settings::{
@@ -66,7 +66,6 @@ const GEAR_BACKGROUND_BOTTOM: Color = Color::rgba(15, 23, 42, 215);
 
 /// How many tabs the modal has.
 const TAB_COUNT: usize = SettingsTab::ORDER.len();
-
 
 /// Rows every tab reserves room for, so the card keeps its size from tab to tab.
 const MAX_ROWS: u32 = 6;

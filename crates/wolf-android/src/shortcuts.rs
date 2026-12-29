@@ -2,10 +2,10 @@
 //! shows. What a shortcut sends arrives in an intent, which any app can send, so it names a
 //! game of the library by its slug or it names nothing: it is never a path, a file or an option.
 
-use wolf_text::tr;
 use wolf_host::picker::HomeShortcut;
 use wolf_host::sideload::GameDescriptor;
 use wolf_render::Texture;
+use wolf_text::tr;
 
 /// The longest slug looked for: a file name's length.
 const MAX_SLUG: usize = 255;
@@ -30,12 +30,8 @@ impl Refusal {
     pub fn message(self) -> &'static str {
         match self {
             Self::Invalid => tr::messages_that_shortcut_does_not_name(),
-            Self::Missing => {
-                tr::messages_this_game_is_no_longer()
-            }
-            Self::Shared => {
-                tr::messages_several_games_have_the_same_2()
-            }
+            Self::Missing => tr::messages_this_game_is_no_longer(),
+            Self::Shared => tr::messages_several_games_have_the_same_2(),
         }
     }
 }

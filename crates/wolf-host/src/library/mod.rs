@@ -2,11 +2,11 @@
 //! `Games` folders, described without loading them ([`scan_dirs`]), and the
 //! engine started for the one the player picks ([`DiskLibrary::start`]).
 
-use wolf_text::tr;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use wolf_text::tr;
 
 use wolf_core::AudioEngine;
 
@@ -765,9 +765,7 @@ fn seed_random(host: &mut EngineHost) {
 /// in `key_file` (a file in the app's own folder).
 pub fn refusal_message(refusal: crate::Refusal, key_file: Option<&Path>) -> String {
     match key_file {
-        Some(file) if refusal.wants_key() => {
-            tr::messages_passphrase_file(refusal, file.display())
-        }
+        Some(file) if refusal.wants_key() => tr::messages_passphrase_file(refusal, file.display()),
         _ => refusal.to_string(),
     }
 }
@@ -836,8 +834,7 @@ impl DiskLibrary {
             |name| name.to_string_lossy().into_owned(),
         );
         let names = crate::ArchiveNames::of(&self.registry);
-        let game = describe_source(&path, names)
-            .ok_or_else(|| tr::messages_not_a_game(name))?;
+        let game = describe_source(&path, names).ok_or_else(|| tr::messages_not_a_game(name))?;
         let listed = self.scan();
         let canonical = |path: &Path| std::fs::canonicalize(path).ok();
         let same = canonical(&path);
@@ -1008,7 +1005,7 @@ impl GameLibrary for DiskLibrary {
         let edited = edited_metadata(&store.load(&game.slug), game, form);
         store
             .save(&game.slug, edited)
-            .map_err(|error| tr::messages_details_not_saved(error))
+            .map_err(tr::messages_details_not_saved)
     }
 
     fn import_dir(&self) -> Option<PathBuf> {
@@ -1067,9 +1064,7 @@ impl GameLibrary for DiskLibrary {
             return None;
         }
         if !self.holds(game) {
-            return Some(Err(
-                tr::messages_only_a_game_added_to().to_owned()
-            ));
+            return Some(Err(tr::messages_only_a_game_added_to().to_owned()));
         }
         let patches = self
             .patches
@@ -1107,9 +1102,9 @@ impl GameLibrary for DiskLibrary {
         self.forget_identity(game, false);
         // The game's patches go with it; its saves stay.
         if let Some(store) = self.patches.as_ref().filter(|_| !shared) {
-            store.remove_game(&game.slug).map_err(|error| {
-                tr::messages_patches_not_removed(&game.title, error)
-            })?;
+            store
+                .remove_game(&game.slug)
+                .map_err(|error| tr::messages_patches_not_removed(&game.title, error))?;
         }
         Ok(())
     }
@@ -1124,12 +1119,9 @@ impl GameLibrary for DiskLibrary {
                 .any(|known| extension.eq_ignore_ascii_case(known))
         });
         if !is_archive || !path.is_file() || !self.holds_path(path) {
-            return Err(
-                tr::messages_only_a_zip_7z_or().to_owned(),
-            );
+            return Err(tr::messages_only_a_zip_7z_or().to_owned());
         }
-        std::fs::remove_file(path)
-            .map_err(|error| tr::messages_archive_not_deleted(error))?;
+        std::fs::remove_file(path).map_err(tr::messages_archive_not_deleted)?;
         log::info!("Deleted original archive after import: {}", path.display());
         Ok(())
     }

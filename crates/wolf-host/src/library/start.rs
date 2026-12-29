@@ -10,10 +10,10 @@
 //! archives). The playing thread mounts the files again over those (a folder, the archive files
 //! opened once more), which reads no asset and no archive table a second time.
 
-use wolf_text::tr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
 use super::{DiskLibrary, Session, equip_host, font_files_in, refusal_message, seed_random};
 use crate::containers::{ArchiveNames, RegistrySeed};

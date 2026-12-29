@@ -12,8 +12,8 @@
 //! it shows changes ([`QuickBarStamp`]). The [`crate::settings_session::SettingsSession`] owns
 //! one and routes the touches and the drawing.
 
-use wolf_text::tr;
 use std::borrow::Cow;
+use wolf_text::tr;
 
 use wolf_core::{InputSnapshot, QuickKey};
 use wolf_host::pack_config::{PackPreset, RgbColor, SettingsPolicy};

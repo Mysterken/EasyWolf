@@ -5,9 +5,9 @@
 //! place everywhere: the game's own keys first, then the core actions, the common keys, letters,
 //! digits, function keys and, tucked at the bottom, the WOLF pad buttons `P1` to `P15`.
 
-use wolf_text::tr;
 use super::ControlTarget;
 use crate::pack_config::parse_dik_name;
+use wolf_text::tr;
 
 /// A group of the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -2,10 +2,10 @@
 //! global, the tab bar, where a ring lands on a flat sheet, and the lists the key rows and
 //! the `SoundFont` chips offer.
 
-use wolf_text::tr;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use wolf_host::pack_config::SettingsPolicy;
 use wolf_host::settings::PlayerSettings;
+use wolf_text::tr;
 
 use super::{SlintOverlay, index};
 use crate::accent;

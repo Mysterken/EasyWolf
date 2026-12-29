@@ -1,10 +1,10 @@
 //! The launcher's actions and dialogs: the primary press, the saves and patches sheets,
 //! the confirmations, the back key, and the search text input.
 
-use wolf_text::tr;
 use super::*;
 use crate::slint_ui::{SaveRow, SheetKeys};
 use slint::{ModelRc, VecModel};
+use wolf_text::tr;
 
 impl SlintLauncher {
     /// The controller's confirm button: it answers the sheet or the question that is up with its
@@ -423,7 +423,10 @@ impl SlintLauncher {
         if self.has_dialog() {
             return;
         }
-        self.ui.set_shared_ask_text(SharedString::from(tr::dialogs_shared_folder_question(games_dir)));
+        self.ui
+            .set_shared_ask_text(SharedString::from(tr::dialogs_shared_folder_question(
+                games_dir,
+            )));
         self.ui.set_shared_ask_open(true);
     }
 
@@ -518,9 +521,7 @@ impl SlintLauncher {
         } else if ui.get_confirm_saves_open() {
             self.texts.confirm_saves_title.clone()
         } else if ui.get_post_extract_archive_open() {
-            tr::dialogs_installed_delete_archive_question(
-                &self.texts.post_extract_game
-            )
+            tr::dialogs_installed_delete_archive_question(&self.texts.post_extract_game)
         } else if ui.get_shared_ask_open() {
             ui.get_shared_ask_text().to_string()
         } else if ui.get_confirm_remove_open() {

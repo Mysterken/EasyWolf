@@ -15,13 +15,13 @@
 //! when the sheet opens, saved back into the game's folder on "Save easywolf.toml", and handed to
 //! the builds as it stands when "Package" is pressed.
 
-use wolf_text::tr;
 use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use wolf_text::tr;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -270,7 +270,7 @@ impl Shelf {
                 self.show_package(0, &info);
             }
             Err(error) => {
-                let message = tr::messages_cannot_package_display_error(&path.display(), &error);
+                let message = tr::messages_cannot_package_display_error(path.display(), &error);
                 self.screen.set_message(Some(&message), false);
             }
         }
@@ -328,7 +328,7 @@ impl Shelf {
     /// "Save easywolf.toml": writes the distribution profile into the game's folder.
     fn save_profile(&mut self) {
         let (status, failed) = match self.profile.save(&self.screen.export_profile()) {
-            Ok(path) => (tr::messages_saved_display(&path.display()), false),
+            Ok(path) => (tr::messages_saved_display(path.display()), false),
             Err(error) => (error, true),
         };
         self.screen.set_export_profile_status(&status, failed);
@@ -621,7 +621,7 @@ impl Shelf {
     }
 
     fn say_not_found(&mut self, game: &GameDescriptor) {
-        let message = tr::messages_cannot_find_display_it_may(&game.source_path.display());
+        let message = tr::messages_cannot_find_display_it_may(game.source_path.display());
         self.screen.set_message(Some(&message), false);
     }
 

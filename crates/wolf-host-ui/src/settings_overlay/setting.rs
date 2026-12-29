@@ -1,8 +1,8 @@
 //! The settings the overlay edits: their kinds, slider specs and choice cycles, and how
 //! each one reads, adjusts, resets and labels itself.
 
-use wolf_text::tr;
 use std::borrow::Cow;
+use wolf_text::tr;
 
 use super::*;
 

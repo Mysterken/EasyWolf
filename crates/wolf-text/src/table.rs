@@ -126,15 +126,13 @@ impl Table {
                     .iter()
                     .map(|name| format!("{name}: impl std::fmt::Display"))
                     .collect();
-                let mut format = String::new();
-                for piece in &pieces {
-                    match piece {
-                        Piece::Text(text) => format.push_str(text),
-                        Piece::Name(name) => {
-                            let _ = write!(format, "{{{name}}}");
-                        }
-                    }
-                }
+                let format: String = pieces
+                    .iter()
+                    .map(|piece| match piece {
+                        Piece::Text(text) => text.to_string(),
+                        Piece::Name(name) => format!("{{{name}}}"),
+                    })
+                    .collect();
                 let _ = writeln!(
                     out,
                     "#[must_use]\npub fn {name}({}) -> String {{ format!({format:?}) }}",
@@ -151,7 +149,10 @@ impl Table {
                 continue;
             };
             // A pair that fills in more than the count is picked by whoever fills it in.
-            if names(value).union(&names(many_value)).any(|&name| name != "count") {
+            if names(value)
+                .union(&names(many_value))
+                .any(|&name| name != "count")
+            {
                 continue;
             }
             let call = |key: &str, value: &str| {
@@ -245,4 +246,3 @@ fn quoted(text: &str) -> String {
     out.push('"');
     out
 }
-

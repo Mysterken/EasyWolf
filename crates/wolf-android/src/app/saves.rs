@@ -1,8 +1,8 @@
 //! Opening a game's Saves Manager and putting an earlier copy of a save back.
 
-use wolf_text::tr;
 use super::*;
 use wolf_host_ui::slint_launcher::restore_text;
+use wolf_text::tr;
 
 impl MobileApp {
     /// Tells the screen whether the library keeps saves it can export and import, and how many

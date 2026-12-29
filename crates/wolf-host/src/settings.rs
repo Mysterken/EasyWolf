@@ -9,10 +9,10 @@
 //! not know is kept and written back as it was, so a file written by a newer app survives a run of
 //! an older one.
 
-use wolf_text::tr;
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 /// The key of the soundfont choice.
 const SOUNDFONT_KEY: &str = "soundfont";

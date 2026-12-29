@@ -15,12 +15,12 @@
 //! provider or a `.zip` archive ([`crate::zip_source::ZipSource`]), whose needed entries are
 //! inflated once into the same folder.
 
-use wolf_text::tr;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use wolf_text::tr;
 
 use wolf_parsers::extract_pe_icon;
 
@@ -104,24 +104,16 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refusal) => refusal.fmt(f),
-            Self::NoGame => {
-                f.write_str(tr::messages_no_game())
-            }
-            Self::ManyGames => {
-                f.write_str(tr::messages_many_games())
-            }
+            Self::NoGame => f.write_str(tr::messages_no_game()),
+            Self::ManyGames => f.write_str(tr::messages_many_games()),
             Self::TooManyFiles => f.write_str(&tr::messages_game_too_many(MAX_ENTRIES)),
-            Self::AlreadyAdded(slug) => {
-                f.write_str(&tr::messages_already_added(slug))
-            }
+            Self::AlreadyAdded(slug) => f.write_str(&tr::messages_already_added(slug)),
             Self::NoSpace { needed, free } => f.write_str(&tr::messages_game_no_space(
                 size_text(*needed),
                 size_text(*free),
             )),
             Self::Duplicate(found) => match found.kind {
-                DuplicateKind::Exact => f.write_str(&tr::messages_same_game(
-                    &found.existing_title,
-                )),
+                DuplicateKind::Exact => f.write_str(&tr::messages_same_game(&found.existing_title)),
                 DuplicateKind::SameTitle => f.write_str(&tr::messages_same_title(
                     &found.existing_title,
                     &found.existing_slug,

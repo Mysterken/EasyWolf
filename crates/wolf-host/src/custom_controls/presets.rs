@@ -1,10 +1,10 @@
 //! The ready-made touch layouts, the named presets a player saves, and the files they live in:
 //! a game's `controls.toml` and the preset folder.
 
-use wolf_text::tr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use super::format::{self, clean_name};
 use super::{

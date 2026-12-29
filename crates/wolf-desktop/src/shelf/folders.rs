@@ -1,7 +1,7 @@
 //! Where the games of the shelf are and where their saves go, on this computer.
 
-use wolf_text::tr;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use wolf_host::library::{AppFolders, LibraryLocation, LinkedGames, game_folder};
 use wolf_host::sideload::GameDescriptor;

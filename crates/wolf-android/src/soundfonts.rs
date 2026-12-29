@@ -6,12 +6,12 @@
 //! The copy goes to a hidden name first and is renamed into place, like an imported game, so the
 //! folder never holds half a SoundFont; a cancel or an error deletes it and leaves the old choice.
 
-use wolf_text::tr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
 use wolf_host::import::Progress;
 use wolf_host::settings::is_plain_file_name;
@@ -259,9 +259,9 @@ impl Work<'_> {
             .first()
             .map(|entry| entry.size)
             .ok_or_else(|| failed("the file is empty"))?;
-        let mut input = source.open(0).map_err(|error| {
-            failed(tr::messages_not_opened(&self.picked.name, &error))
-        })?;
+        let mut input = source
+            .open(0)
+            .map_err(|error| failed(tr::messages_not_opened(&self.picked.name, &error)))?;
         // The check comes first: a file that is no SoundFont is turned down before a byte of it
         // is kept.
         let mut head = [0u8; 12];

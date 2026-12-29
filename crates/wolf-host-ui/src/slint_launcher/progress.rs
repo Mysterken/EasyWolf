@@ -1,7 +1,7 @@
 //! What the progress bar of a running job says, on every front end that has one.
 
-use wolf_text::tr;
 use wolf_host::import::Progress;
+use wolf_text::tr;
 
 use super::ImportShown;
 

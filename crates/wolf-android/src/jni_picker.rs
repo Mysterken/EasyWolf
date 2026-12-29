@@ -8,11 +8,11 @@
 //! way (`openOutputDocument`). The same object tells the external storage folder
 //! (`externalStoragePath`) and opens the system's All files access page (`openAllFilesSettings`).
 
-use wolf_text::tr;
 use std::fs::File;
 use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
+use wolf_text::tr;
 
 use android_activity::AndroidApp;
 use jni::objects::{JObject, JString, JValue};
