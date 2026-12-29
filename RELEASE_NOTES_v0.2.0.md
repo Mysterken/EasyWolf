@@ -10,6 +10,10 @@ system.
   nothing moves no longer keeps the graphics card busy.
 - Games start a little sooner, most of all those that bring their own fonts.
 
+- On Android the library and the settings menu take less memory, and a game
+  drawn with the phone's own Japanese font no longer keeps a copy of it (about
+  30 MB).
+
 ## Fixed
 
 - The edge around smoothed text (`\E`) is as heavy as the original's: at 1 and
