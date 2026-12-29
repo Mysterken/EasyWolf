@@ -16,6 +16,7 @@ save = "Save"
 messages = "Messages"
 fast = "Fast"
 skip = "Skip"
+sub = "SUB"
 
 [library]
 search-games-with-key = "Search games  ({key})"

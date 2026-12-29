@@ -103,6 +103,7 @@ impl QuickButton {
             Self::FastForward => tr::common_fast().into(),
             // Holding Ctrl runs through messages.
             Self::Key(QuickKey::Ctrl) => tr::common_skip().into(),
+            Self::Key(QuickKey::Sub) => tr::common_sub().into(),
             Self::Key(key) => key.label().to_uppercase().into(),
         }
     }

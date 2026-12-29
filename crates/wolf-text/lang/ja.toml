@@ -32,6 +32,7 @@ save = "セーブ"
 messages = "会話履歴"
 fast = "早送り"
 skip = "スキップ"
+sub = "サブ"
 
 [library]
 search-games-with-key = "ゲームを検索（{key}）"

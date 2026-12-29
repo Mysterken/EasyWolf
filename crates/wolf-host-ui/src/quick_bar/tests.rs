@@ -439,3 +439,12 @@ fn a_row_that_scrolls_fades_at_each_edge_that_holds_more() {
         "{near_left} {near_right}"
     );
 }
+
+#[test]
+fn the_default_sub_label_follows_the_menus_language_and_a_key_name_does_not() {
+    wolf_text::set_language_on_this_thread(Some(wolf_text::Language::Japanese));
+    assert_eq!(QuickButton::Key(QuickKey::Sub).label(), "\u{30b5}\u{30d6}");
+    assert_eq!(QuickButton::Key(QuickKey::PadButton(4)).label(), "P4");
+    wolf_text::set_language_on_this_thread(Some(wolf_text::Language::English));
+    assert_eq!(QuickButton::Key(QuickKey::Sub).label(), "SUB");
+}
