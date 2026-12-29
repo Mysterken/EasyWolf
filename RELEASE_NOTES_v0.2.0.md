@@ -42,6 +42,8 @@ system.
 - On computers the player takes much less graphics memory, and a screen where
   nothing moves no longer keeps the graphics card busy.
 - Games start a little sooner, most of all those that bring their own fonts.
+- On Android and on computers, long sound effects no longer pause the game while
+  they load, and take far less memory.
 
 - On Android the library and the settings menu take less memory, and a game
   drawn with the phone's own Japanese font no longer keeps a copy of it (about
@@ -49,8 +51,6 @@ system.
 - On Android the library appears at once, however many games it holds: it shows
   the list as you left it and checks it for added, removed or changed games
   meanwhile. Listing the games is also much quicker on every system.
-- On Android, long sound effects no longer pause the game while they load, and
-  take far less memory.
 
 ## Fixed
 

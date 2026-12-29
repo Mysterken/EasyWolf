@@ -12,7 +12,7 @@ EasyWolf pairs Rust ownership with explicit cache ceilings so runtime caches can
 flowchart TD
     Load["Map & Asset Load"] --> Owned["Rust Ownership & Drop<br/>Previous map layers freed on transition"]
     Load --> TexLRU["Bounded Texture LRU Cache<br/>512 MiB desktop / 128 MiB web / 96-384 MiB Android"]
-    Load --> AudCap["Capacity-Capped Audio Caches<br/>64 decoded SFX (Arc f32 slices) / 4 BGM tracks (Arc u8 slices)"]
+    Load --> AudCap["Capacity-Capped Audio Caches<br/>64 SFX (long ones kept encoded on desktop) / 4 BGM tracks (Arc u8 slices)"]
     Owned --> Plateau["Bounded Cache Footprint"]
     TexLRU --> Plateau
     AudCap --> Plateau
@@ -25,7 +25,7 @@ flowchart TD
 - **Explicit Cache Ceilings:**
   - **Texture Cache:** LRU budget defaulting to 512 MiB on desktop, 128 MiB on web, and `MemTotal / 16` (read from `/proc/meminfo`, clamped to 96–384 MiB) on Android.
   - **Audio Streams:** Capped at `BGM_CACHE_LIMIT = 4` encoded music files (`Arc<[u8]>`).
-  - **PCM Sound Effects:** Capped at `SOUND_CACHE_LIMIT = 64` decoded sound effects (`Arc<[f32]>`).
+  - **Sound Effects:** Capped at `SOUND_CACHE_LIMIT = 64` effects (32 MiB instead on Android). Short ones are kept decoded (`Arc<[f32]>`); on desktop and Android a long one is kept as its file and decoded as it plays.
 
 ## Bare-Metal Windows 11 Memory & Handle Measurements
 
