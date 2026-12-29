@@ -264,6 +264,15 @@ impl Identities {
     /// The identity of each of `entries`, in their order. A registry that cannot be read leaves
     /// every game under the name it suggests, and writes nothing.
     pub fn assign(&self, entries: &[Entry]) -> Vec<String> {
+        self.name(entries, true)
+    }
+
+    /// The names [`Identities::assign`] would give, writing and copying nothing.
+    pub fn preview(&self, entries: &[Entry]) -> Vec<String> {
+        self.name(entries, false)
+    }
+
+    fn name(&self, entries: &[Entry], keep: bool) -> Vec<String> {
         let suggested = || entries.iter().map(|entry| entry.base.clone()).collect();
         let Ok(mut registry) = self.load() else {
             log::warn!("The names of the games cannot be read; games are not told apart.");
@@ -313,7 +322,7 @@ impl Identities {
                 .filter_map(|entry| Some(field(&entry.dir.as_ref()?.to_string_lossy()))),
         );
         // What is owed is written down before anything is copied.
-        if registry == before || self.store(&registry) {
+        if keep && (registry == before || self.store(&registry)) {
             self.pay(&mut registry);
         }
         records

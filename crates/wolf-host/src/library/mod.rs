@@ -24,6 +24,7 @@ mod identities;
 mod links;
 mod location;
 mod paths;
+mod remembered;
 mod start;
 mod state;
 
@@ -37,6 +38,7 @@ pub use paths::{
     LibraryPaths, NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in, game_folder,
     hide_from_media_scanner, load_game_fonts,
 };
+pub use remembered::{CardCounts, CheckJob, CheckState, Checked, Shelved};
 pub use start::{PreparedStart, StartJob};
 pub use state::LibraryState;
 
@@ -178,6 +180,32 @@ pub struct Session {
 pub trait GameLibrary {
     /// The games now in the library, by title.
     fn scan(&mut self) -> Vec<GameDescriptor>;
+
+    /// The list as it was last kept ([`GameLibrary::remember`]), without the games that are
+    /// gone, found without opening any game: what the screen shows while
+    /// [`GameLibrary::begin_check`] reads them again. `None` when there is none to go by, and
+    /// the library is listed with [`GameLibrary::scan`].
+    fn remembered(&mut self) -> Option<Shelved> {
+        None
+    }
+
+    /// Keeps `list`, the list now shown, for [`GameLibrary::remembered`].
+    fn remember(&mut self, _list: &Shelved) {}
+
+    /// Brings a shown `list` up to date as far as that takes no reading of the games: those
+    /// gone are taken out, and which are new and when each was last played is read again.
+    fn update_known(&mut self, _list: &mut Shelved) {}
+
+    /// Starts listing the games on a worker thread; `None` when the library cannot, and the app
+    /// falls back to [`GameLibrary::scan`].
+    fn begin_check(&mut self) -> Option<CheckJob> {
+        None
+    }
+
+    /// The list a finished check found, on the thread that owns the library.
+    fn finish_check(&mut self, _checked: Checked) -> Shelved {
+        Shelved::default()
+    }
 
     /// The engine for `game`, saves isolated from the other games'.
     ///
@@ -408,6 +436,63 @@ fn identity_name(path: &Path, linked: bool) -> String {
     } else {
         path.file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    }
+}
+
+/// Where the games of a [`DiskLibrary`] are.
+struct Sources {
+    dirs: Vec<PathBuf>,
+    legacy: Option<PathBuf>,
+    links: Vec<LinkedGame>,
+}
+
+impl Sources {
+    /// The games there, as their folders and archives describe them.
+    fn read(&self, names: crate::ArchiveNames<'_>) -> Vec<GameDescriptor> {
+        let mut games = scan_dirs_reading(&self.dirs, self.legacy.as_slice(), names);
+        if !self.links.is_empty() {
+            games.extend(self.links.iter().map(|linked| linked.describe(names)));
+            games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
+        }
+        games
+    }
+}
+
+/// Gives each game that can be played its identity ([`identities`]); `keep` writes down what
+/// was decided, which only the thread that owns the library does.
+fn tell_games_apart(
+    identities: &Identities,
+    games: &mut [GameDescriptor],
+    links: &[LinkedGame],
+    keep: bool,
+) {
+    let mut played: Vec<&mut GameDescriptor> = games
+        .iter_mut()
+        .filter(|game| !game.is_installable)
+        .collect();
+    played.sort_by(|a, b| a.source_path.cmp(&b.source_path));
+    let entries: Vec<Entry> = played
+        .iter()
+        .map(|game| {
+            let linked = links.iter().find(|link| link.path == game.source_path);
+            Entry {
+                name: identity_name(&game.source_path, linked.is_some()),
+                base: linked.map_or_else(|| game.slug.clone(), |link| link.slug.clone()),
+                title: game.title.clone(),
+                dir: match linked {
+                    Some(_) => None,
+                    None => game.source_path.parent().map(Path::to_path_buf),
+                },
+            }
+        })
+        .collect();
+    let names = if keep {
+        identities.assign(&entries)
+    } else {
+        identities.preview(&entries)
+    };
+    for (game, identity) in played.into_iter().zip(names) {
+        game.slug = identity;
     }
 }
 
@@ -780,22 +865,27 @@ impl DiskLibrary {
         Ok(path)
     }
 
+    /// What the games are read from, apart from the registry.
+    fn sources(&self) -> Sources {
+        Sources {
+            dirs: self.location.game_dirs(),
+            legacy: self.legacy.clone(),
+            links: self
+                .location
+                .linked_games()
+                .map(|links| links.list())
+                .unwrap_or_default(),
+        }
+    }
+
     /// What [`GameLibrary::scan`] lists.
     fn listed(&self) -> Vec<GameDescriptor> {
-        let names = crate::ArchiveNames::of(&self.registry);
-        let mut games =
-            scan_dirs_reading(&self.location.game_dirs(), self.legacy.as_slice(), names);
-        let links = self
-            .location
-            .linked_games()
-            .map(|links| links.list())
-            .unwrap_or_default();
-        if !links.is_empty() {
-            games.extend(links.iter().map(|linked| linked.describe(names)));
-            games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
-        }
+        let sources = self.sources();
+        let mut games = sources.read(crate::ArchiveNames::of(&self.registry));
         // Before the player's own titles are applied: the game's own tells it apart.
-        self.tell_games_apart(&mut games, &links);
+        if let Some(identities) = self.identities() {
+            tell_games_apart(&identities, &mut games, &sources.links, true);
+        }
         if let Some(store) = self.metadata_store() {
             store.apply_all(&mut games);
         }
@@ -824,36 +914,6 @@ impl DiskLibrary {
             state_dir: paths.state_dir.clone(),
             data_dirs,
         })
-    }
-
-    /// Gives each game that can be played its identity ([`identities`]).
-    fn tell_games_apart(&self, games: &mut [GameDescriptor], links: &[LinkedGame]) {
-        let Some(identities) = self.identities() else {
-            return;
-        };
-        let mut played: Vec<&mut GameDescriptor> = games
-            .iter_mut()
-            .filter(|game| !game.is_installable)
-            .collect();
-        played.sort_by(|a, b| a.source_path.cmp(&b.source_path));
-        let entries: Vec<Entry> = played
-            .iter()
-            .map(|game| {
-                let linked = links.iter().find(|link| link.path == game.source_path);
-                Entry {
-                    name: identity_name(&game.source_path, linked.is_some()),
-                    base: linked.map_or_else(|| game.slug.clone(), |link| link.slug.clone()),
-                    title: game.title.clone(),
-                    dir: match linked {
-                        Some(_) => None,
-                        None => game.source_path.parent().map(Path::to_path_buf),
-                    },
-                }
-            })
-            .collect();
-        for (game, identity) in played.into_iter().zip(identities.assign(&entries)) {
-            game.slug = identity;
-        }
     }
 
     /// Whether others than `game` keep files under its identity: a `.zip` and its folder, or
@@ -921,6 +981,26 @@ impl GameLibrary for DiskLibrary {
 
     fn scan(&mut self) -> Vec<GameDescriptor> {
         self.listed()
+    }
+
+    fn remembered(&mut self) -> Option<Shelved> {
+        self.remembered_list()
+    }
+
+    fn remember(&mut self, list: &Shelved) {
+        self.remember_list(list);
+    }
+
+    fn update_known(&mut self, list: &mut Shelved) {
+        self.update_list(list);
+    }
+
+    fn begin_check(&mut self) -> Option<CheckJob> {
+        self.start_check()
+    }
+
+    fn finish_check(&mut self, checked: Checked) -> Shelved {
+        self.finish_list(checked)
     }
 
     fn save_details(&mut self, game: &GameDescriptor, form: &DetailsForm) -> Result<(), String> {
