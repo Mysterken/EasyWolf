@@ -4,21 +4,52 @@
 use super::*;
 
 impl Runner {
-    /// While the settings modal is open the gamepads steer it: a new press of the D-pad or the
-    /// stick moves, A confirms and B goes back. It runs every frame, ticks or not, as the game
-    /// stands still behind the modal. The first frame it is open only takes the baseline, so a
-    /// button held when it opened is no press.
+    /// The gamepads at the settings and the panels. Select opens the messages and the right
+    /// stick "Save anywhere"; while either or the settings are up, a new press of the D-pad or
+    /// the stick moves, A confirms and B goes back. It runs every frame, ticks or not, as the
+    /// game stands still behind them.
     pub(in super::super) fn modal_gamepad(&mut self) {
-        if !self.session.is_open() {
-            self.modal_pad = None;
+        let now = poll_gamepads(&self.navigator);
+        let up = self.session.freezes_game();
+        let mut kept = 0;
+        if self.session.panel_allowed(PlayPanelKind::Messages) {
+            kept |= SELECT_BIT;
+        }
+        if self.session.panel_allowed(PlayPanelKind::SaveAnywhere) {
+            kept |= R3_BIT;
+        }
+        self.pad_gate.keep(kept);
+        self.pad_gate.see(&now, up);
+        // The first poll is only the baseline: a button already held is no press.
+        let Some(before) = self.modal_pad.replace(now) else {
+            return;
+        };
+        let down = now.pad_buttons & !before.pad_buttons & kept;
+        let panel = if down & SELECT_BIT != 0 {
+            Some(PlayPanelKind::Messages)
+        } else {
+            (down & R3_BIT != 0).then_some(PlayPanelKind::SaveAnywhere)
+        };
+        if panel.is_some_and(|panel| self.open_panel_from_game(panel)) {
             return;
         }
-        let now = poll_gamepads(&self.navigator);
-        let before = self.modal_pad.replace(now);
-        if let Some(nav) = before.and_then(|before| gamepad_settings_nav(&before, &now)) {
+        if up && let Some(nav) = gamepad_settings_nav(&before, &now) {
             self.session.nav(nav);
             self.settings_touched(true);
         }
+    }
+
+    /// A panel's key or button, unless the input box or the developer HUD has the screen.
+    fn open_panel_from_game(&mut self, panel: PlayPanelKind) -> bool {
+        let was_open = self.session.freezes_game();
+        if self.host.text_entry.is_some()
+            || self.host.hud.is_open()
+            || !self.session.toggle_panel(panel)
+        {
+            return false;
+        }
+        self.settings_touched(was_open);
+        true
     }
 
     /// A key for the settings modal: F2 opens and closes it, and while it is open it takes every
@@ -33,10 +64,19 @@ impl Runner {
         if !pressed {
             return false;
         }
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         let toggle = is_settings_toggle(code);
         if !was_open && (!toggle || self.host.text_entry.is_some()) {
             return false;
+        }
+        if let Some(panel) = self.session.panel()
+            && panel_key(code) == Some(panel)
+        {
+            if !repeat {
+                self.session.close_panel();
+                self.settings_touched(true);
+            }
+            return true;
         }
         if toggle {
             if !repeat {
@@ -64,7 +104,7 @@ impl Runner {
             "pointerdown"
                 if event.button() == 0
                     && self.host.hud.is_open()
-                    && !self.session.is_open()
+                    && !self.session.freezes_game()
                     && self.host.text_entry.is_none() =>
             {
                 self.panel_pointers.insert(id, (x, y));
@@ -105,7 +145,7 @@ impl Runner {
     /// The mouse wheel over the canvas: scrolls the open diagnostic panel's list, and is the
     /// page's otherwise. True when the panel took it.
     pub(in super::super) fn wheel(&mut self, event: &WheelEvent) -> bool {
-        if self.session.is_open() {
+        if self.session.freezes_game() {
             // The open modal scrolls its page under the pointer. The DOM counts down as
             // positive, the modal a turn away from the player: the signs flip. A line is 48
             // pixels, a page ten lines of them.
@@ -180,7 +220,7 @@ impl Runner {
                 if event.button() != 0 || self.host.text_entry.is_some() {
                     return false;
                 }
-                let was_open = self.session.is_open();
+                let was_open = self.session.freezes_game();
                 if !self.session.press(x, y, width, height) {
                     return false;
                 }
@@ -208,7 +248,7 @@ impl Runner {
                 } else {
                     self.session.cancel();
                 }
-                let open = self.session.is_open();
+                let open = self.session.freezes_game();
                 self.settings_touched(open);
                 true
             }
@@ -232,7 +272,7 @@ impl Runner {
                 let client = (f64::from(event.client_x()), f64::from(event.client_y()));
                 let (x, y) = self.overlay.to_buffer(client);
                 let (width, height) = self.overlay.buffer_size();
-                let was_open = self.session.is_open();
+                let was_open = self.session.freezes_game();
                 if !self.session.quick_bar_press(id, x, y, width, height) {
                     return false;
                 }
@@ -242,7 +282,7 @@ impl Runner {
                     .canvas()
                     .set_pointer_capture(event.pointer_id());
                 self.overlay_dirty = true;
-                if self.session.is_open() != was_open {
+                if self.session.freezes_game() != was_open {
                     self.settings_touched(was_open);
                 }
                 true
@@ -295,7 +335,8 @@ impl Runner {
     /// screen and which buttons it holds. The box and the touch gamepad are
     /// not the canvas, so they never reach here.
     pub(in super::super) fn pointer(&mut self, event: &PointerEvent) {
-        if self.panel_pointer(event)
+        if self.side_button(event)
+            || self.panel_pointer(event)
             || self.settings_pointer(event)
             || self.quick_bar_pointer(event)
         {
@@ -388,6 +429,28 @@ impl Runner {
         }
     }
 
+    /// The mouse's back button opens the messages and its forward button "Save anywhere";
+    /// the browser then stays on the page.
+    fn side_button(&mut self, event: &PointerEvent) -> bool {
+        let Some(panel) = side_panel(event.button()) else {
+            return false;
+        };
+        let took = match event.type_().as_str() {
+            "pointerdown" => self.open_panel_from_game(panel),
+            "pointerup" => self.session.panel_allowed(panel),
+            _ => false,
+        };
+        if took {
+            event.prevent_default();
+        }
+        took
+    }
+
+    /// Whether the mouse button `button` is a panel's here.
+    pub(in super::super) fn has_side_button(&self, button: i16) -> bool {
+        side_panel(button).is_some_and(|panel| self.session.panel_allowed(panel))
+    }
+
     /// Opens the settings when three fingers have swiped down on the canvas, the one way to
     /// them on a touch screen with no keys. True when it did. The input box has the screen while
     /// it is open.
@@ -395,7 +458,7 @@ impl Runner {
         if !self.keys.take_settings_gesture() || self.host.text_entry.is_some() {
             return false;
         }
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         self.session.open();
         self.settings_touched(was_open);
         true
@@ -408,7 +471,11 @@ impl Runner {
         if pressed {
             self.audio.resume();
         }
-        if self.settings_key(&event.code(), pressed, event.repeat()) {
+        let code = event.code();
+        if !pressed {
+            self.taken_keys.remove(&code);
+        } else if self.app_key(&code, event.repeat()) {
+            self.taken_keys.insert(code);
             event.prevent_default();
             return;
         }
@@ -434,6 +501,15 @@ impl Runner {
         if bound && (typing || self.owns_keys()) {
             event.prevent_default();
         }
+    }
+
+    /// A press the settings or a panel take from the game: theirs while they are up, the keys
+    /// that open them, and the repeats of a key they took that is still down.
+    fn app_key(&mut self, code: &str, repeat: bool) -> bool {
+        if self.settings_key(code, true, repeat) || (repeat && self.taken_keys.contains(code)) {
+            return true;
+        }
+        !repeat && panel_key(code).is_some_and(|panel| self.open_panel_from_game(panel))
     }
 
     /// Applies the developer keys: `Alt+Ctrl` held is no-clip (the game sees
@@ -485,5 +561,14 @@ impl Runner {
                         .is_some_and(|body| active == JsValue::from(body))
             }
         }
+    }
+}
+
+/// The panel the `MouseEvent.button` `button` opens: back the messages, forward "Save anywhere".
+fn side_panel(button: i16) -> Option<PlayPanelKind> {
+    match button {
+        3 => Some(PlayPanelKind::Messages),
+        4 => Some(PlayPanelKind::SaveAnywhere),
+        _ => None,
     }
 }

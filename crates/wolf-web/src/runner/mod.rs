@@ -53,6 +53,11 @@ pub(super) struct Runner {
     /// What the gamepads held at the last frame the settings modal was open: the baseline a new
     /// press is told from. `None` while the modal is closed.
     pub(super) modal_pad: Option<InputSnapshot>,
+    /// What of the gamepads the game may read.
+    pub(super) pad_gate: wolf_host::gamepad::PadGate,
+    /// The keys the settings or a panel took and that are not up yet: their repeats are not
+    /// the game's.
+    pub(super) taken_keys: HashSet<String>,
     /// The pointers that went down on the open diagnostic panel, with the buffer y the last
     /// scrolled line and the last pan were measured from: the panel owns them until they lift.
     pub(super) panel_pointers: HashMap<u64, (i32, i32)>,
@@ -174,7 +179,8 @@ impl Runner {
             }
             return;
         }
-        self.keys.set_gamepad(poll_gamepads(&self.navigator));
+        self.keys
+            .set_gamepad(self.pad_gate.game(poll_gamepads(&self.navigator)));
         // A finger resting on the canvas turns into a right click.
         self.keys.advance_pointer(self.clock.elapsed(ticks));
         self.keys.set_touch_conversion(self.host.touch_conversion());
@@ -366,7 +372,8 @@ impl Runner {
     /// modal opens (and the page's gamepad gives way to it), the settings reach the host, and the
     /// overlay is drawn again.
     pub(super) fn settings_touched(&mut self, was_open: bool) {
-        let open = self.session.is_open();
+        let open = self.session.freezes_game();
+        self.stamp_moment_time();
         if open != was_open {
             self.keys.release_all();
             self.session.quick_bar_release_all();
@@ -389,6 +396,18 @@ impl Runner {
         self.apply_settings();
         self.save_settings(open && !self.modal_pointers.is_empty());
         self.overlay_dirty = true;
+    }
+
+    /// Tells the session the time: what a new moment is stamped with.
+    fn stamp_moment_time(&mut self) {
+        let now = js_sys::Date::new_0();
+        // The browser counts the offset in minutes west of UTC.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (now_ms, offset) = (
+            now.get_time().max(0.0) as u64,
+            (now.get_timezone_offset() * -60.0) as i32,
+        );
+        self.session.set_moment_time(now_ms, offset);
     }
 
     /// Leaves the page as the game found it: no key held, no input box.
@@ -419,6 +438,7 @@ impl Runner {
             self.fast_forward_held = false;
             self.session.sync_host(&mut self.host, false);
             self.modal_pointers.clear();
+            self.taken_keys.clear();
             self.panel_pointers.clear();
             self.quick_pointers.clear();
             self.save_settings(false);

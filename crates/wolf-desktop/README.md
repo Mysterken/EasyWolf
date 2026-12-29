@@ -20,6 +20,7 @@
 * **In-Game Diagnostics & Settings:**
   * **F1 / F3 / F7 / F8 / F9:** Performance and telemetry HUD overlay tabs (frame time, UPS, active events, variables, memory stats).
   * **F2:** In-game settings modal (display, audio, controls, system).
+  * **Page Down / Page Up:** Save anywhere / message history (also a controller's right stick press / `Select` and the mouse's side buttons). Moments are kept beside the game's `Save` folder.
   * **F12:** Soft reset back to the game title screen.
 
 * **Plug-and-Play Packager (`--pack`):** Turn a game folder into standalone Windows, Linux, macOS, Android (signed APK), and Web (PWA) builds with no compiler or SDK. Released EasyWolf runtimes are downloaded once (verified against `SHA256SUMS.txt`), cached, and repacked in pure Rust through [`wolf-packer`](../wolf-packer).

@@ -6,8 +6,8 @@ use wolf_render::Camera2D;
 
 use super::present_gate::PresentState;
 use super::*;
-use crate::gamepad::{R3_BIT, SELECT_BIT};
 use crate::options::TickSource;
+use wolf_host::gamepad::{R3_BIT, SELECT_BIT};
 
 /// The refresh rate frames between ticks are paced by when the monitor reports none, in
 /// millihertz.

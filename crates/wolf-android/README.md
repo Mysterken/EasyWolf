@@ -30,6 +30,8 @@
 
 * **Home Screen Shortcuts:** A game's menu pins an icon that starts it directly (`src/shortcuts.rs`, `java/`). The shortcut carries only the library's name of the game; an intent that names no game of the library opens nothing.
 
+* **Save Anywhere & Message History:** From the Quick Actions strip, the Settings window or a controller (right stick press / `Select`), over a frozen game; Back closes them.
+
 * **Saves a Game Came With:** Offered for import before the game first starts, when EasyWolf has none for it.
 
 * **SAF Picker, All-Files Storage & `keys.toml`:** Imports `.zip` archives or folders and reads optional `keys.toml` / `game-passphrase.txt` from app storage.

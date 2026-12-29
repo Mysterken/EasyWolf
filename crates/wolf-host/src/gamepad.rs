@@ -133,6 +133,44 @@ pub fn settings_nav(before: &InputSnapshot, now: &InputSnapshot) -> Option<Setti
     .find_map(|(was, is, nav)| (is && !was).then_some(nav))
 }
 
+/// Select's bit among the numbered pad buttons: the message history's, where a game has one.
+pub const SELECT_BIT: u16 = 1 << PAD_SELECT;
+/// The right stick button's bit: "Save anywhere", where a game has it.
+pub const R3_BIT: u16 = 1 << PAD_R3;
+
+/// What of the pads the game may read while the app has some of it: not the buttons the app
+/// keeps for itself, and nothing after a panel or the settings were up until everything is let
+/// go, so the button that closed them is not the game's too.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PadGate {
+    muted: bool,
+    kept: u16,
+}
+
+impl PadGate {
+    /// Takes what the pads hold at this poll; `modal_up`: a panel or the settings are up.
+    pub fn see(&mut self, now: &InputSnapshot, modal_up: bool) {
+        self.muted = modal_up || (self.muted && *now != InputSnapshot::default());
+    }
+
+    /// The numbered buttons of `bits` are the app's from now on.
+    pub fn keep(&mut self, bits: u16) {
+        self.kept = bits;
+    }
+
+    /// What of `held` is the game's.
+    #[must_use]
+    pub fn game(&self, held: InputSnapshot) -> InputSnapshot {
+        if self.muted {
+            return InputSnapshot::default();
+        }
+        InputSnapshot {
+            pad_buttons: held.pad_buttons & !self.kept,
+            ..held
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -184,5 +222,29 @@ mod tests {
         let down = standard_snapshot(&pressed(&[PAD_DOWN]), &[]);
         assert_eq!(settings_nav(&none, &down), Some(SettingsNav::Down));
         assert_eq!(settings_nav(&down, &down), None, "held, not pressed again");
+    }
+}
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    fn pad(indices: &[usize]) -> InputSnapshot {
+        let buttons: Vec<bool> = (0..PAD_BUTTONS).map(|i| indices.contains(&i)).collect();
+        standard_snapshot(&buttons, &[])
+    }
+
+    #[test]
+    fn a_kept_button_and_one_held_over_a_panel_are_not_the_games() {
+        let mut gate = PadGate::default();
+        let held = pad(&[PAD_SELECT, PAD_B]);
+        gate.keep(SELECT_BIT);
+        gate.see(&held, false);
+        assert_eq!(gate.game(held).pad_buttons & SELECT_BIT, 0);
+        assert!(gate.game(held).cancel);
+        gate.see(&held, true);
+        gate.see(&held, false);
+        assert_eq!(gate.game(held), InputSnapshot::default());
+        gate.see(&InputSnapshot::default(), false);
+        assert!(gate.game(held).cancel);
     }
 }

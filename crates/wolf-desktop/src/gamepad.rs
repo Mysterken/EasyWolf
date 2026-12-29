@@ -12,6 +12,7 @@
 //! for a focus step, a firmer pulse for a launched game ([`Pulse::of`]).
 
 use wolf_core::InputSnapshot;
+use wolf_host::gamepad::{PadGate, R3_BIT, SELECT_BIT};
 use wolf_host::ui_feedback::UiCue;
 
 /// One pulse of the pad's two motors: how long, and how hard each motor turns (of `u16::MAX`).
@@ -312,11 +313,8 @@ pub struct PadState {
     /// first frame is on screen, as listing the pads can take a while on some systems).
     pads: Option<Pads>,
     held: InputSnapshot,
-    /// A panel or the settings were up: the game reads nothing until everything is let go, so the
-    /// button that closed them is not the game's too.
-    muted: bool,
-    /// The numbered buttons the app keeps for itself.
-    taken: u16,
+    /// What of them the game may read.
+    gate: PadGate,
 }
 
 /// What a poll of the pads asks of the settings modal.
@@ -334,10 +332,6 @@ pub struct PadPoll {
 
 /// Start's bit among the numbered pad buttons: the app takes it, to open the settings.
 const START_BIT: u16 = 1 << wolf_host::gamepad::PAD_START;
-/// Select's bit: the app takes it where there is a message history.
-pub const SELECT_BIT: u16 = 1 << wolf_host::gamepad::PAD_SELECT;
-/// The right stick's: the app takes it where the game can be saved anywhere.
-pub const R3_BIT: u16 = 1 << wolf_host::gamepad::PAD_R3;
 
 impl PadState {
     /// The pads, none held yet.
@@ -354,8 +348,7 @@ impl PadState {
         Self {
             pads: None,
             held: InputSnapshot::default(),
-            muted: false,
-            taken: 0,
+            gate: PadGate::default(),
         }
     }
 
@@ -391,7 +384,7 @@ impl PadState {
             messages: down(SELECT_BIT),
             save_anywhere: down(R3_BIT),
         };
-        self.muted = modal_up || (self.muted && now != InputSnapshot::default());
+        self.gate.see(&now, modal_up);
         self.held = now;
         poll
     }
@@ -419,19 +412,16 @@ impl PadState {
 
     /// The buttons of `bits` are the app's from now on: the game does not read them.
     pub fn keep(&mut self, bits: u16) {
-        self.taken = bits;
+        self.gate.keep(bits);
     }
 
     /// The game keys the pads held at the last poll, Start and the app's buttons left out;
     /// nothing while what was held over a panel or the settings is still down.
     pub fn held(&self) -> InputSnapshot {
-        if self.muted {
-            return InputSnapshot::default();
-        }
-        InputSnapshot {
-            pad_buttons: self.held.pad_buttons & !(START_BIT | self.taken),
+        self.gate.game(InputSnapshot {
+            pad_buttons: self.held.pad_buttons & !START_BIT,
             ..self.held
-        }
+        })
     }
 }
 

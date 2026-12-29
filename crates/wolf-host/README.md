@@ -18,6 +18,8 @@
 | :--- | :--- | :--- |
 | [`engine`](src/engine/) | Engine game loop, tick pacing, and frame rendering | `EngineHost`, `EnginePrep`, `MemoryPressureLevel`, `PendingTransfer` |
 | [`engine::bug_bundle`](src/engine/bug_bundle.rs) | Developer Mode's recording and the `.ewbug.zip` bundle: a few seconds before the bug, and the save the game was loaded from with every input since | `BundleExtract`, `BundleStart`, `StartAction` |
+| [`moments`](src/moments.rs), [`engine::moments`](src/engine/moments.rs) | "Save anywhere": moment files, their folder, taking a moment and going back to one | `MomentFiles`, `MomentFolder`, `MomentKind`, `CapturedMoment` |
+| [`history`](src/history.rs) | The messages and choices of the session, held in memory | `MessageHistory`, `HistoryEntry` |
 | [`library`](src/library/), [`own_saves`](src/own_saves.rs) | Game shelf discovery, the remembered name each game's files are kept under, the saves a game came with, background start preparation, and sessions | `GameLibrary`, `DiskLibrary`, `StartJob`, `PreparedStart`, `Session` |
 | [`files`](src/files.rs) | Unified Virtual File System (VFS) abstraction | `GameFiles`, `MemoryFiles`, `LayeredFiles`, `DirFiles` |
 | [`file_source`](src/file_source.rs) | Lock-free positional reads of an archive on disk (or a window of a package file) | `FileSource` |

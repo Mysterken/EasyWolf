@@ -193,6 +193,22 @@ fn web_folder(files: Option<Arc<dyn GameFiles>>, title: &str) -> WebFolder {
     }
 }
 
+/// The game's sound. A dropped game starts it at once: the page's drop handler is the last
+/// gesture, and the context made after it would otherwise wait for the next click.
+fn web_audio_of(files: Option<Arc<dyn GameFiles>>, dropped: bool) -> WebAudio {
+    let audio = WebAudio::new(files);
+    if dropped {
+        audio.resume();
+    }
+    audio
+}
+
+/// Gives "Save anywhere" the moments of the game titled `title`, where the browser keeps them.
+fn keep_moments(session: &mut SettingsSession, title: &str) {
+    let moments = crate::moments::WebMoments::open(title);
+    session.set_moment_files(moments.map(|moments| Box::new(moments) as _));
+}
+
 /// The page as the game finds it: focused or not, shown or hidden, under the pack's `[runtime]`
 /// table of `policy`.
 fn page_of(document: &Document, policy: &SettingsPolicy) -> PageRuntime {
@@ -520,18 +536,14 @@ impl WebGame {
         host.set_warning_sink(Box::new(audio::warn));
         host.add_game_fonts(fonts);
         host.set_game_folder(Rc::new(web_folder(files.clone(), &loaded_title)));
-        let web_audio = WebAudio::new(files);
-        if dropped {
-            // The page's drop handler is the last gesture; the context made
-            // after it would otherwise wait for the next click.
-            web_audio.resume();
-        }
+        let web_audio = web_audio_of(files, dropped);
         // The player's settings: the volumes sit in front of the audio, the rest follow below.
         let storage = LocalStorage::open();
         let policy = game_policy(manifest.as_deref());
         let page = page_of(&document, &policy);
         let mut session = web_settings(&window, storage.as_ref(), policy);
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
+        keep_moments(&mut session, &loaded_title);
         configure_web_host(&mut host, &mut session, self.whole_tile_step);
         host.set_window_active(document.has_focus().unwrap_or(true));
         host.render();
@@ -566,6 +578,8 @@ impl WebGame {
             modal_pointers: HashSet::new(),
             quick_pointers: HashSet::new(),
             modal_pad: None,
+            pad_gate: wolf_host::gamepad::PadGate::default(),
+            taken_keys: HashSet::new(),
             panel_pointers: HashMap::new(),
             overlay_dirty: true,
             no_clip_chord: NoClipChord::default(),

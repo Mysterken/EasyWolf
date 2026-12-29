@@ -101,6 +101,15 @@ pub(super) fn listen(
             }
         })?;
     }
+    // The side buttons that open a panel are not the browser's "back" and "forward".
+    {
+        let runner = runner.clone();
+        listeners.add(&canvas, "mouseup", move |event: MouseEvent| {
+            if runner.borrow().has_side_button(event.button()) {
+                event.prevent_default();
+            }
+        })?;
+    }
     listeners.add(&canvas, "contextmenu", |event: Event| {
         event.prevent_default()
     })?;
