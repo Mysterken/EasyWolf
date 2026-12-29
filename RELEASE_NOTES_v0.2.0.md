@@ -15,6 +15,8 @@ system.
   buttons of the Quick Actions strip, or **Settings → System**.
 - Makers of packaged games can turn each off with `save_anywhere` and
   `message_history` under `[ui]`.
+- In the browser, the Quick Actions strip has clear letters instead of pixel ones, and
+  an open menu follows the page when its size changes.
 
 ## Lighter
 
