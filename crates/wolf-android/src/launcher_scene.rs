@@ -441,12 +441,22 @@ impl LauncherScene {
         let sentence = if exact {
             tr::messages_this_exact_game_is_already(&found.existing_title, &found.existing_label)
         } else {
-            format!(
-                "'{}' is already in your library as a {} (saves & patches use slug '{}'). Replacing it keeps them.",
-                found.existing_title, found.existing_label, found.existing_slug
-            )
+            if found.existing_label == "ZIP" {
+                tr::messages_in_library_as_zip(
+                    &found.existing_title,
+                    &found.existing_slug,
+                )
+            } else {
+                tr::messages_in_library_as_folder(
+                    &found.existing_title,
+                    &found.existing_slug,
+                )
+            }
         };
-        let message = format!("Adding '{}'. {sentence}", found.incoming_title);
+        let message = format!(
+            "{} {sentence}",
+            tr::messages_adding_title(&found.incoming_title)
+        );
         self.screen
             .ask_duplicate(&message, exact, found.can_replace && !exact);
         self.dirty = true;
@@ -757,13 +767,13 @@ impl LauncherScene {
 
     /// Shows the progress of the import of `name`; the Cancel button asks to stop it.
     pub fn show_import(&mut self, name: &str) {
-        self.show_task(format!("Adding {name}"));
+        self.show_task(tr::messages_adding_name(&name));
     }
 
     /// Shows the removal of `name`: a progress bar without a Cancel button, as a game half
     /// deleted is no game.
     pub fn show_removal(&mut self, name: &str) {
-        self.show_task(format!("Removing {name}"));
+        self.show_task(tr::messages_removing_name_2(&name));
         self.set_import_cancellable(false);
     }
 

@@ -157,7 +157,11 @@ impl ExistingGame {
 
     /// What the game is, as the question shows it: `ZIP` or `Folder`.
     fn label(&self) -> &'static str {
-        if self.is_archive { "ZIP" } else { "Folder" }
+        if self.is_archive {
+            "ZIP"
+        } else {
+            tr::messages_folder()
+        }
     }
 
     /// The fingerprint of the game, read from its files; `None` for a game not unpacked or one that

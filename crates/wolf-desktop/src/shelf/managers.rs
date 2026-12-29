@@ -384,7 +384,7 @@ impl Shelf {
         };
         self.work.managing.pending = Some((pick.clone(), game.slug));
         let job = SavesPlanJob::start(Arc::new(Paths), pick, name.clone());
-        self.start(Job::Plan(job), format!("Reading {name}"));
+        self.start(Job::Plan(job), tr::messages_reading_name(&name));
     }
 
     /// The player confirmed: restores the pick, keeping the current saves as a backup.
@@ -429,7 +429,7 @@ impl Shelf {
             self.say(tr::messages_the_saves_of_this_game());
             return;
         };
-        let name = "the game's saves".to_owned();
+        let name = tr::messages_the_game_s_saves().to_owned();
         let job =
             SavesImportJob::start_from(Arc::new(Paths), found.source, store, slug.clone(), name);
         self.work.managing.start_after = Some(slug);
@@ -535,7 +535,7 @@ impl Shelf {
             Err(why) => self.say(&why),
             Ok(name) => {
                 let job = PatchJob::start(Arc::new(Paths), pick, store, game.slug, name);
-                let title = format!("Adding {}", job.name());
+                let title = tr::messages_adding_name(&job.name());
                 self.start(Job::Patch(job), title);
             }
         }

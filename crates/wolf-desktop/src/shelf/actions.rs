@@ -193,7 +193,7 @@ impl Shelf {
                     .file_name()
                     .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                 self.screen
-                    .set_message(Some(&format!("Added {name}.")), true);
+                    .set_message(Some(&tr::messages_added_name(&name)), true);
                 self.offer_dropped(&added);
             }
             Err(error) => self.screen.set_message(Some(&error), false),

@@ -328,7 +328,7 @@ impl Shelf {
     /// "Save easywolf.toml": writes the distribution profile into the game's folder.
     fn save_profile(&mut self) {
         let (status, failed) = match self.profile.save(&self.screen.export_profile()) {
-            Ok(path) => (format!("Saved {}.", path.display()), false),
+            Ok(path) => (tr::messages_saved_display(&path.display()), false),
             Err(error) => (error, true),
         };
         self.screen.set_export_profile_status(&status, failed);
@@ -696,7 +696,7 @@ impl Shelf {
                 let message = if linked {
                     tr::messages_removed_title_from_the_library(&game.title)
                 } else {
-                    format!("Removed {}.", game.title)
+                    tr::messages_removed_title(&game.title)
                 };
                 self.screen.set_message(Some(&message), true);
             }

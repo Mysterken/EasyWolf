@@ -1,5 +1,6 @@
 //! Taking a moment of the running game, and going back to one.
 
+use wolf_text::tr;
 use std::fmt;
 
 use wolf_render::FrameBuffer;
@@ -38,12 +39,12 @@ pub enum MomentBlocker {
 
 impl MomentBlocker {
     /// What the player is told.
-    pub const fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
-            Self::Stopped => "The game has stopped.",
-            Self::Loading => "Wait until the game has finished loading.",
-            Self::Transition => "Wait until the screen has finished changing.",
-            Self::Typing => "Finish typing first.",
+            Self::Stopped => tr::messages_the_game_has_stopped(),
+            Self::Loading => tr::messages_wait_until_the_game_has(),
+            Self::Transition => tr::messages_wait_until_the_screen_has(),
+            Self::Typing => tr::messages_finish_typing_first(),
         }
     }
 }
@@ -62,7 +63,7 @@ impl fmt::Display for GoBackError {
         f.write_str(match self {
             Self::Moment(problem) => problem.message(),
             Self::NotKept => {
-                "The place where you are now could not be saved and will be lost. Go back anyway?"
+                tr::messages_the_place_where_you_are()
             }
         })
     }

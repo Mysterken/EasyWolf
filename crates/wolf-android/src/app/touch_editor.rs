@@ -676,7 +676,7 @@ impl TouchEditor {
             .clone()
             .unwrap_or_else(|| self.baseline.clone());
         self.custom = true;
-        self.notice = Some(format!("Applied {name}"));
+        self.notice = Some(tr::messages_applied_name(&name));
     }
 
     /// Keeps the layout as a preset with the next free name, "Custom 1", "Custom 2"...
@@ -686,7 +686,7 @@ impl TouchEditor {
             return;
         };
         let name = (1..)
-            .map(|n| format!("Custom {n}"))
+            .map(|n| tr::messages_custom_n(&n))
             .find(|name| !self.presets.iter().any(|p| p.name == *name))
             .unwrap_or_else(|| tr::messages_custom().to_owned());
         let profile = CustomControlsProfile {

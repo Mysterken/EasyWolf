@@ -11,8 +11,8 @@ use wolf_host::update_check::{
 pub(super) fn games_folder_rows(chosen: Option<String>) -> Vec<crate::launcher_scene::SettingsRow> {
     use crate::launcher_scene::SettingsRow;
     let mut rows = vec![SettingsRow {
-        label: "Change Shared Games Folder",
-        value: chosen.clone().unwrap_or_else(|| "Default".to_owned()),
+        label: tr::messages_change_shared_games_folder(),
+        value: chosen.clone().unwrap_or_else(|| tr::messages_default().to_owned()),
         choices: Vec::new(),
         tap: Some(LauncherEvent::ChangeSharedFolder),
     }];

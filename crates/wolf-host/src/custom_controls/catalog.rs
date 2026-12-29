@@ -5,6 +5,7 @@
 //! place everywhere: the game's own keys first, then the core actions, the common keys, letters,
 //! digits, function keys and, tucked at the bottom, the WOLF pad buttons `P1` to `P15`.
 
+use wolf_text::tr;
 use super::ControlTarget;
 use crate::pack_config::parse_dik_name;
 
@@ -56,15 +57,15 @@ impl TargetCategory {
     }
 
     /// The group's section header.
-    pub const fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
-            Self::Game => "Game Keys",
-            Self::Core => "Core Actions",
-            Self::Common => "Common Keys",
-            Self::Letters => "Letters A–Z",
-            Self::Numbers => "Numbers 0–9",
-            Self::Function => "Function Keys F1–F12",
-            Self::Pad => "WOLF Pad P1–P15",
+            Self::Game => tr::messages_game_keys(),
+            Self::Core => tr::messages_core_actions(),
+            Self::Common => tr::messages_common_keys(),
+            Self::Letters => tr::messages_letters_a_z(),
+            Self::Numbers => tr::messages_numbers_0_9(),
+            Self::Function => tr::messages_function_keys_f1_f12(),
+            Self::Pad => tr::messages_wolf_pad_p1_p15(),
         }
     }
 

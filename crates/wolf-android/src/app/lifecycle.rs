@@ -1,6 +1,7 @@
 //! The app's life: starting and leaving a game, the surface, resizes, focus, memory trim, suspend and
 //! resume.
 
+use wolf_text::tr;
 use super::*;
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
@@ -104,7 +105,7 @@ impl MobileApp {
             .or_else(|| cache.as_ref()?.load(&game.slug));
         match library.prepare_start(&game, known.is_none()) {
             Some(Ok(job)) => {
-                scene.show_task(format!("Starting {}...", game.title));
+                scene.show_task(tr::messages_starting_title(&game.title));
                 scene.set_import_cancellable(false);
                 self.start_job = Some(StartGameJob {
                     job,

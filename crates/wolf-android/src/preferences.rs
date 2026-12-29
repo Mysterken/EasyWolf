@@ -12,9 +12,6 @@ use crate::launcher_scene::{LauncherEvent, RowChoice, SettingsRow};
 use crate::location::SharedFolderState;
 use crate::soundfonts::delete_copy;
 
-/// What the SoundFont row says while the SoundFont the app carries plays.
-const BUILTIN_VALUE: &str = "Built-in (microGM)";
-
 /// The SoundFont file the player chose, as it lies in the app's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChosenSoundFont {
@@ -248,11 +245,11 @@ impl SettingsStore {
             choices.push(RowChoice {
                 label: tr::messages_use_the_built_in_one(),
                 event: LauncherEvent::UseBuiltinSoundFont,
-                detail: Some("Soundfont: Built-in (microGM)"),
+                detail: Some(tr::messages_soundfont_built_in_microgm()),
             });
         }
         let value = chosen.map_or_else(
-            || BUILTIN_VALUE.to_owned(),
+            || tr::messages_built_in_microgm().to_owned(),
             |chosen| format!("{} ({})", chosen.name, size_label(chosen.bytes)),
         );
         vec![SettingsRow {

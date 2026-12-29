@@ -396,7 +396,7 @@ impl MobileApp {
             now,
         };
         let name = if created.name.is_empty() {
-            "the file".to_owned()
+            tr::messages_the_file().to_owned()
         } else {
             created.name.clone()
         };
@@ -471,7 +471,7 @@ impl MobileApp {
         };
         let job = SavesPlanJob::start(picker, picked.clone(), name.clone());
         if let Mode::Launcher(scene) = &mut self.mode {
-            scene.show_task(format!("Reading {name}"));
+            scene.show_task(tr::messages_reading_name(&name));
         }
         self.saves_pending = Some(PendingSaves {
             picked,
@@ -544,7 +544,7 @@ impl MobileApp {
             self.say(tr::messages_the_app_cannot_keep_saves());
             return;
         };
-        let name = "the game's saves".to_owned();
+        let name = tr::messages_the_game_s_saves().to_owned();
         let job = SavesImportJob::start_from(picker, found.source, store, slug.clone(), name);
         if let Mode::Launcher(scene) = &mut self.mode {
             scene.show_task(tr::messages_importing_saves().to_owned());
@@ -789,7 +789,7 @@ impl MobileApp {
                 self.import_replacing = matches!(placement.choice, DuplicateChoice::Replace(_));
                 let job = ImportJob::start_placed(picker.clone(), picked, dest, plan, placement);
                 scene.show_import(job.name());
-                let title = format!("Importing {}...", job.name());
+                let title = tr::messages_importing_name(&job.name());
                 self.import = Some(job);
                 self.import_notice.reset();
                 // A notice of an earlier import is replaced by this one's.
@@ -888,7 +888,7 @@ impl MobileApp {
             let percent = percent_of(progress, true);
             picker.show_job_notification(
                 NOTIFICATION_IMPORT,
-                &format!("Importing {name}..."),
+                &tr::messages_importing_name(&name),
                 &status,
                 percent,
                 max,
@@ -1194,7 +1194,7 @@ impl MobileApp {
         match library.removal(&game) {
             Some(Ok(job)) => {
                 scene.show_removal(job.name());
-                let title = format!("Removing {}...", job.name());
+                let title = tr::messages_removing_name(&job.name());
                 self.active_remove_slug = Some(game.slug.clone());
                 self.remove_job = Some(job);
                 self.remove_notice.reset();
@@ -1271,7 +1271,7 @@ impl MobileApp {
                 let max = if progress.files_total > 0 { 100 } else { 0 };
                 picker.show_job_notification(
                     NOTIFICATION_REMOVE,
-                    &format!("Removing {title}..."),
+                    &tr::messages_removing_title(&title),
                     &status,
                     percent_of(&progress, false),
                     max,
