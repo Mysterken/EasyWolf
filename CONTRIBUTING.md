@@ -20,6 +20,9 @@ These are refused in issues and pull requests alike, whatever the reason:
   skip when a local game is absent. (A bug report is not the repository: the
   bug template asks for the save and the log, and the developer panel's
   **Report** block, so the bug can be reproduced.)
+- **Code taken from the original player.** Nothing copied or translated from its
+  program, by hand or with a tool. Describe what it does in your own words, and
+  write the code from that.
 - **Wording that describes the player as something else.** Say "plays",
   "reads games packaged by the editor".
 
