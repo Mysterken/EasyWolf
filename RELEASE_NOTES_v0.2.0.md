@@ -204,6 +204,7 @@ changes on every system.
 - Games whose folder names EasyWolf could not tell apart, such as two named only
   in Japanese, kept one set of saves, settings, details and patches between
   them. Each now has its own.
+  Two folders with the same title are still one game and share them, on purpose.
 - If you already have such games, each starts from a copy of what they shared,
   and the shared files are left as they are. A game that was alone under its
   name is not touched.
