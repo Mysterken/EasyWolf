@@ -642,6 +642,8 @@ pub struct TouchTracker {
     options: PadOptions,
     /// Which action buttons the game wants.
     mode: PadMode,
+    /// A mode asked for while a finger held a button it would change.
+    next_mode: Option<PadMode>,
     /// In the order the fingers landed.
     touches: Vec<Touch>,
     /// While off (an input box is open), new touches are ignored.
@@ -711,6 +713,7 @@ impl TouchTracker {
             screen: (width, height),
             options: PadOptions::default(),
             mode: PadMode::Classic,
+            next_mode: None,
             touches: Vec::new(),
             enabled: true,
             gesture: Gesture::default(),
@@ -897,6 +900,7 @@ impl TouchTracker {
             custom.latches.clear();
             custom.settings_requested = false;
         }
+        self.apply_next_mode();
     }
 
     /// Lets go of the buttons no finger holds any more.
@@ -1014,22 +1018,33 @@ impl TouchTracker {
         Some(items)
     }
 
-    /// The buttons the game wants. A finger on a button that is gone is let go of, as when the
-    /// player hides the pad.
+    /// The buttons the game wants. A press under way is never ended or changed by it: while a
+    /// finger (or a latched Dash) holds a button the new mode would take away or turn into
+    /// another one, the pad waits for it to be let go of.
     pub fn set_mode(&mut self, mode: PadMode) {
-        if self.mode == mode {
+        self.next_mode = Some(mode);
+        self.apply_next_mode();
+    }
+
+    fn apply_next_mode(&mut self) {
+        let Some(mode) = self.next_mode else {
+            return;
+        };
+        let held = |control| self.touches.iter().any(|touch| touch.control == control);
+        // Dash is pad button 4 under `Four`.
+        let dash_changes = !mode.shows(TouchControl::Dash)
+            || (mode == PadMode::Four) != (self.mode == PadMode::Four);
+        if mode != self.mode
+            && ((dash_changes && (self.dash_latched || held(TouchControl::Dash)))
+                || (!mode.shows(TouchControl::Sub) && held(TouchControl::Sub)))
+        {
             return;
         }
-        self.mode = mode;
-        self.relayout();
-        let layout = self.layout;
-        self.touches.retain(|touch| match touch.control {
-            TouchControl::Confirm
-            | TouchControl::Cancel
-            | TouchControl::Sub
-            | TouchControl::Dash => layout.mode.shows(touch.control),
-            TouchControl::Dpad | TouchControl::Custom(_) | TouchControl::GameArea => true,
-        });
+        self.next_mode = None;
+        if self.mode != mode {
+            self.mode = mode;
+            self.relayout();
+        }
     }
 
     /// Returns how the pad currently reads touches.
@@ -1164,6 +1179,7 @@ impl TouchTracker {
             self.hud_tap |= self.gesture.is_tap();
             self.gesture = Gesture::default();
         }
+        self.apply_next_mode();
         self.sync_dynamic_joystick();
     }
 

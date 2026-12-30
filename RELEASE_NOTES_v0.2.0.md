@@ -93,6 +93,9 @@ changes on every system.
 
 ## Fixed
 
+- On Android, a button you are holding stays the same button while EasyWolf
+  learns which buttons a new game needs. A finger on Shift could turn into Y
+  and open the game's menu.
 - On Android, EasyWolf no longer stops answering ("EasyWolf isn't responding")
   when the system rebuilds its screen, for example after a theme change. Most
   changes, the font size among them, no longer rebuild it. When one still does,
