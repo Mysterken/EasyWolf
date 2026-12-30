@@ -42,6 +42,24 @@ struct PicturePose {
     moving: bool,
 }
 
+impl PicturePose {
+    /// Whether a frame between `self` and `other` would look unlike either: a picture nothing
+    /// shows in both has no look to differ.
+    fn looks_unlike(&self, other: &Self) -> bool {
+        let look = |pose: &Self| {
+            (
+                pose.x,
+                pose.y,
+                pose.zoom_x,
+                pose.zoom_y,
+                pose.angle,
+                pose.opacity,
+            )
+        };
+        (self.opacity > 0.0 || other.opacity > 0.0) && look(self) != look(other)
+    }
+}
+
 /// What one tick left to be seen.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct TickSnapshot {
@@ -70,7 +88,12 @@ impl TickSnapshot {
             || self.events != other.events
             || self.panorama_accum != other.panorama_accum
             || self.fog_offset != other.fog_offset
-            || self.pictures != other.pictures
+            || self.pictures.iter().any(|(id, pose)| {
+                other
+                    .pictures
+                    .get(id)
+                    .is_some_and(|other| pose.looks_unlike(other))
+            })
     }
 }
 
@@ -958,6 +981,40 @@ mod tests {
             settled(pose(0.0, true, false), pose(20.0, true, true)),
             20.0
         );
+    }
+
+    #[test]
+    fn only_a_change_the_player_can_see_asks_for_frames_between_ticks() {
+        let pose = |zoom_x: f32, opacity: f32, moving: bool| PicturePose {
+            x: 0.0,
+            y: 0.0,
+            zoom_x,
+            zoom_y: 100.0,
+            angle: 0.0,
+            opacity,
+            map_scroll: false,
+            moving,
+        };
+        let differs = |from: PicturePose, to: PicturePose| {
+            let snapshot = |pose| TickSnapshot {
+                pictures: HashMap::from([(1, pose)]),
+                ..TickSnapshot::default()
+            };
+            snapshot(from).differs_in_view(&snapshot(to))
+        };
+        // A picture nothing shows may zoom and turn all it likes.
+        assert!(!differs(pose(100.0, 0.0, true), pose(115.0, 0.0, true)));
+        // A move that has not moved anything yet, or has just ended, draws the same frame.
+        assert!(!differs(pose(100.0, 255.0, false), pose(100.0, 255.0, true)));
+        assert!(differs(pose(100.0, 0.0, true), pose(100.0, 20.0, true)));
+        assert!(differs(pose(100.0, 20.0, true), pose(100.0, 0.0, true)));
+        assert!(differs(pose(100.0, 255.0, true), pose(115.0, 255.0, true)));
+        // A picture there in one tick only is drawn where it is: there is nothing between.
+        let one = TickSnapshot {
+            pictures: HashMap::from([(1, pose(100.0, 255.0, false))]),
+            ..TickSnapshot::default()
+        };
+        assert!(!one.differs_in_view(&TickSnapshot::default()));
     }
 
     #[test]
