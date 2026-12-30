@@ -3,8 +3,9 @@
 # leave the machine. A push of many commits is where a broken build used to slip through: the
 # pre-commit hook runs no cargo command, so nothing else looks at the code before CI does.
 #
-# It runs `just quick` (fmt, workspace clippy, `lint-lib`, boundaries, complexity, wasm32 clippy)
-# when the pushed commits change Rust code, a manifest, the justfile or the workflows, then
+# It runs `just test-tools` (the Python tool tests, which read the workflows too) and `just quick`
+# (fmt, workspace clippy, `lint-lib`, boundaries, complexity, wasm32 clippy) when the pushed
+# commits change Rust code, a tool, a manifest, the justfile or the workflows, then
 # `just android-check` when they change wolf-android or a crate it uses and an NDK is there. The checks
 # read the working tree, so commit or stash an unrelated edit first. After them, `just target-size`
 # warns (never blocks) when target/ has grown past its limit.
@@ -55,6 +56,12 @@ if [ -n "$(git status --porcelain --untracked-files=no -- crates Cargo.toml Carg
     echo "pre-push: warning: uncommitted changes under crates/ are part of what the checks see" >&2
 fi
 
+echo "pre-push: running 'just test-tools' (the Python tool tests)..." >&2
+if ! just test-tools; then
+    echo "ERROR [pre-push hook]: 'just test-tools' failed; CI would fail the same way." >&2
+    echo "Fix it and push again." >&2
+    exit 1
+fi
 echo "pre-push: running 'just quick' (the CI lint, lint-lib and wasm32 checks)..." >&2
 if ! just quick; then
     echo "ERROR [pre-push hook]: 'just quick' failed; CI would fail the same way." >&2
