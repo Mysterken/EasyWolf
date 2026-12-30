@@ -105,7 +105,8 @@ class Version(unittest.TestCase):
         docker = (check_release.ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
         for workflow in (RELEASE_YML, docker):
             for name, text in jobs(workflow).items():
-                if name not in ("version", "release"):
+                # linux-start builds nothing and waits for builds that wait for the version.
+                if name not in ("version", "release", "linux-start"):
                     self.assertIn("needs: version\n", text, name)
             self.assertIn('check_release.py version "$TAG"', jobs(workflow)["version"])
 
@@ -126,6 +127,15 @@ class Workflow(unittest.TestCase):
         builders = {name for name, text in all_jobs.items() if "actions/upload-artifact@" in text}
         needs = re.search(r"needs: \[([^\]]*)\]", all_jobs["release"]).group(1)
         self.assertLessEqual(builders, {n.strip() for n in needs.split(",")})
+
+    def test_the_linux_files_are_started_before_the_draft(self):
+        all_jobs = jobs(RELEASE_YML)
+        self.assertIn("needs: [linux, linux-arm64]\n", all_jobs["linux-start"])
+        self.assertIn("check_linux_release.sh start", all_jobs["linux-start"])
+        self.assertIn("linux-start,", all_jobs["release"])
+        for name in ("linux", "linux-arm64"):
+            self.assertIn("container: ubuntu:22.04\n", all_jobs[name], name)
+            self.assertIn("check_linux_release.sh glibc", all_jobs[name], name)
 
     def test_the_files_are_checked_before_the_draft(self):
         release = jobs(RELEASE_YML)["release"]

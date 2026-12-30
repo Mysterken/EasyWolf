@@ -70,8 +70,27 @@ jobs:
     name: Linux x86_64
     needs: version
     runs-on: ubuntu-24.04
+    # Built on the oldest Ubuntu LTS in standard support, so the programs start on every newer
+    # system. A container, not a runner image of that version, which GitHub retires sooner.
+    container: ubuntu:22.04
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
+      # rodio links ALSA, gilrs (gamepads) links udev and the UI's font search links fontconfig; the
+      # windowing libraries are loaded at run time.
+      - name: Install system libraries
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+            pkg-config python3 libasound2-dev libudev-dev libfontconfig1-dev \
+            file patchelf appstream libxkbcommon-x11-0
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -81,12 +100,6 @@ jobs:
         with:
           save-if: false
           cache-on-failure: true
-      # rodio links ALSA, gilrs (gamepads) links udev and the UI's font search links fontconfig; the
-      # windowing libraries are loaded at run time.
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libfontconfig1-dev pkg-config
       - run: cargo build --release -p wolf-desktop
       # appimagetool and the runtime it puts in front of the AppImage come from numbered
       # releases, each checked against its SHA-256. Without --runtime-file, appimagetool
@@ -96,6 +109,7 @@ jobs:
           APPIMAGETOOL_VERSION: 1.9.1
           APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
           APPIMAGE_RUNTIME_VERSION: "20251108"
+          MAX_GLIBC: "2.35"
           APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
         run: |
           mkdir -p out AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps
@@ -120,6 +134,29 @@ jobs:
           exec "${HERE}/usr/bin/easywolf" "$@"
           EOF
           chmod +x AppDir/AppRun
+
+          # The window code loads libxkbcommon-x11 while it runs and minimal desktops lack it, so
+          # the AppImage carries it with the libxkbcommon of the same build and libxcb-xkb. The
+          # rest comes from the system, as AppImage's exclude list asks: libX11, libxcb, libGL,
+          # Wayland, ALSA and fontconfig belong to its display server, drivers and settings, and so
+          # does the keyboard data in /usr/share/X11. The programs find the copies by a path of
+          # their own (DT_RPATH), not by LD_LIBRARY_PATH, which the programs EasyWolf starts
+          # (the file chooser, speech commands, games) would inherit.
+          libdir="/usr/lib/$(gcc -dumpmachine)"
+          mkdir -p AppDir/usr/lib
+          for soname in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            cp -L "$libdir/$soname" AppDir/usr/lib/
+            patchelf --force-rpath --set-rpath "\$ORIGIN" "AppDir/usr/lib/$soname"
+          done
+          patchelf --force-rpath --set-rpath "\$ORIGIN/../lib" AppDir/usr/bin/easywolf
+          for package in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do
+            install -Dm644 "/usr/share/doc/$package/copyright" \
+              "AppDir/usr/share/doc/$package/copyright"
+          done
+          install -Dm644 AppDir/easywolf.desktop AppDir/usr/share/applications/easywolf.desktop
+          install -Dm644 .github/linux/easywolf.appdata.xml AppDir/usr/share/metainfo/easywolf.appdata.xml
+          appstreamcli validate --no-net AppDir/usr/share/metainfo/easywolf.appdata.xml
+          bash tools/check_linux_release.sh glibc "$MAX_GLIBC" target/release/wolf-desktop AppDir/usr/lib/*
 
           base="https://github.com/AppImage"
           curl -fsSL --retry 5 -o appimagetool "$base/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
@@ -146,49 +183,45 @@ jobs:
   linux-arm64:
     name: Linux ARM64
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
+    # Built on the oldest Ubuntu LTS in standard support, so the programs start on every newer
+    # system. A container, not a runner image of that version, which GitHub retires sooner.
+    container: ubuntu:22.04
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
+      # rodio links ALSA, gilrs (gamepads) links udev and the UI's font search links fontconfig; the
+      # windowing libraries are loaded at run time.
+      - name: Install system libraries
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+            pkg-config python3 libasound2-dev libudev-dev libfontconfig1-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Rust (rust-toolchain.toml)
-        run: |
-          rustup toolchain install
-          rustup target add aarch64-unknown-linux-gnu
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
           cache-on-failure: true
-      - name: Install cross compilation libraries
-        run: |
-          # archive/security.ubuntu.com only serve amd64; arm64 lives on ports.ubuntu.com.
-          sudo sed -i '/^Types: deb$/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
-          sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources >/dev/null <<'SRC'
-          Types: deb
-          URIs: http://ports.ubuntu.com/ubuntu-ports
-          Suites: noble noble-updates noble-backports noble-security
-          Components: main universe restricted multiverse
-          Architectures: arm64
-          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          SRC
-          sudo dpkg --add-architecture arm64
-          sudo apt-get update
-          # --no-install-recommends skips the cross libc headers gcc needs for C build scripts.
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross libasound2-dev:arm64 libudev-dev:arm64 libfontconfig-dev:arm64 pkg-config
-      - name: Build
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          PKG_CONFIG_ALLOW_CROSS: "1"
-          PKG_CONFIG_PATH: /usr/lib/aarch64-linux-gnu/pkgconfig
-        run: cargo build --release -p wolf-desktop --target aarch64-unknown-linux-gnu
+      - run: cargo build --release -p wolf-desktop
       - name: Package
         run: |
           mkdir -p out
-          cp target/aarch64-unknown-linux-gnu/release/wolf-desktop "out/easywolf-linux-arm64"
+          bash tools/check_linux_release.sh glibc 2.35 target/release/wolf-desktop
+          cp target/release/wolf-desktop "out/easywolf-linux-arm64"
           chmod +x "out/easywolf-linux-arm64"
           python3 tools/third_party_notices.py THIRD-PARTY-NOTICES.txt
-          tar -czf "out/easywolf-linux-arm64.tar.gz" -C target/aarch64-unknown-linux-gnu/release wolf-desktop \
+          tar -czf "out/easywolf-linux-arm64.tar.gz" -C target/release wolf-desktop \
             -C "$PWD" LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -198,6 +231,40 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  # The files as a player of a minimal system starts them: nothing of the build is installed.
+  linux-start:
+    name: Linux start (${{ matrix.arch }})
+    needs: [linux, linux-arm64]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            artifact: linux
+            files: out/easywolf-linux-x86_64 out/easywolf-linux-x86_64.AppImage
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            artifact: linux-arm64
+            files: out/easywolf-linux-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: out
+      - name: Start the programs on Ubuntu 22.04
+        env:
+          FILES: ${{ matrix.files }}
+        run: |
+          read -ra files <<< "$FILES"
+          docker run --rm -v "$PWD:/work" -w /work ubuntu:22.04 \
+            bash tools/check_linux_release.sh start "${files[@]}"
 
   windows:
     name: Windows ${{ matrix.arch }}
@@ -468,7 +535,7 @@ jobs:
   release:
     name: Draft release
     if: github.ref_type == 'tag'
-    needs: [version, linux, linux-arm64, windows, macos, web, android]
+    needs: [version, linux, linux-arm64, linux-start, windows, macos, web, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
