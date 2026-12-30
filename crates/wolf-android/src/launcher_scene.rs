@@ -623,6 +623,23 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Words again what was worded when it was shown, the language having changed: the games'
+    /// notes and the save rows of the open sheet.
+    pub(crate) fn reword(&mut self) {
+        self.push_games();
+        if self.is_saves_open() {
+            self.list_saves(self.saves_view.clone());
+        }
+    }
+
+    /// The name and the date of each row the sheet lists.
+    #[cfg(test)]
+    pub(crate) fn save_rows_text(&self) -> Vec<(String, String)> {
+        let rows = self.screen.saves().rows.iter();
+        rows.map(|row| (row.name.clone(), row.when.clone()))
+            .collect()
+    }
+
     /// Returns the saves view of the open game.
     pub fn saves_view(&self) -> &SavesView {
         &self.saves_view

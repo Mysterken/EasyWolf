@@ -513,7 +513,13 @@ impl MobileApp {
     /// are drawn again in whatever they follow now.
     pub(super) fn on_configuration_changed(&mut self) {
         if let Some(follow) = &self.follow_locale {
+            let before = wolf_text::language();
             follow();
+            if wolf_text::language() != before
+                && let Mode::Launcher(scene) = &mut self.mode
+            {
+                scene.reword();
+            }
             self.overlay_dirty = true;
             if let Some(presenter) = &self.presenter {
                 presenter.window.request_redraw();

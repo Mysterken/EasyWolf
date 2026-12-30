@@ -4862,6 +4862,35 @@ fn a_sheet_opened_by_a_long_press_has_its_saves_before_the_next_touch() {
 }
 
 #[test]
+fn a_change_of_language_rewords_the_saves_of_the_open_sheet() {
+    use wolf_text::{Language, set_language_on_this_thread};
+    set_language_on_this_thread(Some(Language::English));
+    let mut rig = PatchRig::new();
+    hold_card(&mut rig.app, 0);
+    tick(&mut rig.app);
+    let Mode::Launcher(scene) = &mut rig.app.mode else {
+        panic!("the library is up");
+    };
+    scene.set_saves_view(crate::launcher_scene::SavesView {
+        current: vec![wolf_host::save_history::CurrentSave {
+            file: "Save/SaveData01.sav".to_owned(),
+            saved_millis: 0,
+        }],
+        ..SavesView::default()
+    });
+    let english = rig.scene().save_rows_text();
+    rig.app
+        .set_locale(|| set_language_on_this_thread(Some(Language::Japanese)));
+
+    rig.app.on_configuration_changed();
+
+    let japanese = rig.scene().save_rows_text();
+    set_language_on_this_thread(Some(Language::English));
+    assert_ne!(english[0].0, japanese[0].0, "the row's name");
+    assert_ne!(english[0].1, japanese[0].1, "when it was saved");
+}
+
+#[test]
 fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     let mut rig = PatchRig::new();
     rig.open_saves();
