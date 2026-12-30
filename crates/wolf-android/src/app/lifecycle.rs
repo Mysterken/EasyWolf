@@ -118,6 +118,9 @@ impl MobileApp {
                 });
                 self.sync_wake_lock();
                 self.sync_orientation();
+                if let Some(presenter) = &mut self.presenter {
+                    presenter.prepare_scene_renderer();
+                }
             }
             Some(Err(message)) => scene.set_message(Some(format!("{}: {message}", game.title))),
             None => {

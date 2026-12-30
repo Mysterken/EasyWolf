@@ -378,7 +378,7 @@ fn the_joystick_the_adapter_draws_is_within_two_levels_of_the_mask() {
         eprintln!("skipped: no wgpu adapter (GPU or software rasterizer) on this machine");
         return;
     };
-    let mut overlay = HudOverlay::new(&gpu.device, TARGET);
+    let mut overlay = HudOverlay::new(&gpu.device, TARGET, None);
     // The stick alone, and with buttons over it.
     let mut tallies = [Tally::default(), Tally::default()];
     let mut check = |what: Gamepad, counts| {
@@ -482,7 +482,7 @@ fn measure_the_joystick_the_adapter_draws() {
             println!("no adapter");
             continue;
         };
-        let mut overlay = HudOverlay::new(&gpu.device, TARGET);
+        let mut overlay = HudOverlay::new(&gpu.device, TARGET, None);
         for kind in KINDS {
             // The stick alone, and with buttons over it.
             let mut tallies = [Tally::default(), Tally::default()];

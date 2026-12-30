@@ -204,6 +204,9 @@ mod entry {
     pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
         let external = app.external_data_path();
         let internal = app.internal_data_path();
+        if let Some(internal) = &internal {
+            crate::gpu::set_pipeline_folder(internal.join("pipelines"));
+        }
         let key_file = load_keys(&registry, external.as_deref(), internal.as_deref());
         let registry = Rc::new(registry);
         #[cfg(feature = "all-files")]

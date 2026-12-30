@@ -19,10 +19,12 @@ use wolf_host::{
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
+use wolf_host::pipeline_cache::PipelineCacheFile;
+
 use crate::options::{PacingOptions, PresentModeChoice, RendererChoice, TickSource};
 use crate::overlay_pass::OverlayPass;
 use crate::pacing_session::PresentTiming;
-use crate::pipeline_cache::PipelineCacheFile;
+use crate::templates::{CacheOs, user_cache_dir};
 
 /// Why the GPU pipeline could not be set up.
 #[derive(Debug)]
@@ -927,6 +929,18 @@ impl DisplayPass {
     }
 }
 
+/// The pipelines kept in the user's cache directory, for the scene renderer and this presenter's
+/// two passes.
+fn open_pipeline_cache(
+    device: &wgpu::Device,
+    adapter: &wgpu::AdapterInfo,
+) -> Option<PipelineCacheFile> {
+    let env = |name: &str| std::env::var(name).ok();
+    let folder = user_cache_dir(CacheOs::current(), &env)?.join("pipelines");
+    let passes = [include_str!("display.wgsl"), include_str!("overlay.wgsl")];
+    PipelineCacheFile::open(device, adapter, &folder, &passes)
+}
+
 /// Presents the engine's frame through `wgpu`: Vulkan, Metal or DirectX 12,
 /// else OpenGL.
 pub struct WgpuPresenter {
@@ -1030,7 +1044,7 @@ impl WgpuPresenter {
         };
         surface.configure(&device, &config);
         let adapter_info = adapter.get_info();
-        let pipeline_cache = PipelineCacheFile::open_default(&device, &adapter_info);
+        let pipeline_cache = open_pipeline_cache(&device, &adapter_info);
         let cache = pipeline_cache.as_ref().map(PipelineCacheFile::cache);
         let display = DisplayPass::new(&device, format, settings.look, cache);
         let overlay = OverlayPass::new(&device, format, cache);

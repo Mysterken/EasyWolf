@@ -29,7 +29,7 @@ mem-stats = ["wolf-render/mem-stats"]
 # The hardware scene rasterizer: `EngineHost::attach_gpu_renderer` draws the frames
 # with `wolf_render::gpu::GpuRenderer`. The native front ends enable it; the browser front end and
 # the headless tools draw every frame on the CPU.
-gpu = ["wolf-render/gpu"]
+gpu = ["wolf-render/gpu", "dep:wgpu", "dep:sha2", "dep:tempfile"]
 
 [dependencies]
 winit = { version = "0.30.13", default-features = false, optional = true }
@@ -63,6 +63,11 @@ fontdb = { version = "0.24", default-features = false, features = ["std"] }
 # system font folders and fontconfig's configuration, in pure Rust.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontdb = { version = "0.24", features = ["fs", "memmap", "fontconfig"] }
+# The pipeline cache file of the hardware rasterizer (`gpu`): the key it is checked against, and
+# the write that replaces it whole.
+wgpu = { version = "31.0.1", optional = true }
+sha2 = { version = "0.11", optional = true }
+tempfile = { version = "3", optional = true }
 # Android's system fonts are mapped, not read (`fonts::mapped`); `fontdb` uses it too.
 memmap2 = "0.9"
 # Texture decoding runs on all cores; wasm32 has no threads and decodes in

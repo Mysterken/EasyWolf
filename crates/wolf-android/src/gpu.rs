@@ -41,12 +41,16 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
     FilterMode, LayerRect, LayerSlide, LayerUpload, OverlayLayer, PortraitPosition, ScaleMode,
     VsyncMode,
 };
+
+use wolf_host::pipeline_cache::PipelineCacheFile;
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
@@ -253,6 +257,15 @@ fn bind_group_layout(
     })
 }
 
+/// Where the compiled pipelines are kept; unset (tests), they are compiled every run.
+static PIPELINE_FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keeps the pipelines the GPU driver compiles in `folder`, for the presenters made after this.
+#[cfg_attr(not(all(target_os = "android", feature = "entry")), allow(dead_code))]
+pub(crate) fn set_pipeline_folder(folder: PathBuf) {
+    let _ = PIPELINE_FOLDER.set(folder);
+}
+
 /// A pipeline drawing a quad with `source` (`vs_main`, `fs_main`) into targets of `format`.
 fn quad_pipeline(
     device: &wgpu::Device,
@@ -261,6 +274,7 @@ fn quad_pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -294,7 +308,7 @@ fn quad_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -531,7 +545,11 @@ struct PicturePass {
 }
 
 impl PicturePass {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout =
             picture_bind_group_layout(device, "picture layout", size_of::<FrameUniforms>());
         let pipeline = quad_pipeline(
@@ -541,6 +559,7 @@ impl PicturePass {
             &layout,
             target,
             None,
+            cache,
         );
         Self {
             pipeline,
@@ -732,7 +751,11 @@ struct HudOverlay {
 }
 
 impl HudOverlay {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = bind_group_layout(device, "hud layout", size_of::<HudUniforms>());
         let pipeline = quad_pipeline(
             device,
@@ -741,6 +764,7 @@ impl HudOverlay {
             &layout,
             target,
             Some(premultiplied_blend()),
+            cache,
         );
         let stick_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stick layout"),
@@ -762,6 +786,7 @@ impl HudOverlay {
             &stick_layout,
             target,
             Some(premultiplied_blend()),
+            cache,
         );
         Self {
             pipeline,
@@ -914,6 +939,8 @@ pub struct GpuPresenter {
     filter_mode: FilterMode,
     /// The present modes the surface offers.
     supported_modes: Vec<wgpu::PresentMode>,
+    /// The pipelines the driver compiled, kept between runs ([`set_pipeline_folder`]).
+    pipeline_cache: Option<PipelineCacheFile>,
     /// The backend, device and surface format, for the log.
     summary: String,
 }
@@ -973,7 +1000,8 @@ impl GpuPresenter {
         let info = adapter.get_info();
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wolf-android"),
-            required_features: wgpu::Features::empty(),
+            // Keeps what the driver compiled for the next run, where it can.
+            required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
             // Downlevel limits run everywhere; the texture size limit is
             // raised to what the adapter has so the foldable's 2344 pixels
             // fit (the downlevel limit is 2048).
@@ -1022,9 +1050,19 @@ impl GpuPresenter {
             // sRGB as before: the frame's bytes are sRGB already, no wide-gamut or HDR output.
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let pass = PicturePass::new(&device, format);
-        let hud = HudOverlay::new(&device, format);
-        let layer = LayerOverlay::new(&device, format);
+        let pipeline_cache = PIPELINE_FOLDER.get().and_then(|folder| {
+            let passes = [
+                include_str!("frame.wgsl"),
+                include_str!("hud.wgsl"),
+                include_str!("stick.wgsl"),
+                include_str!("layer.wgsl"),
+            ];
+            PipelineCacheFile::open(&device, &info, folder, &passes)
+        });
+        let cache = pipeline_cache.as_ref().map(PipelineCacheFile::cache);
+        let pass = PicturePass::new(&device, format, cache);
+        let hud = HudOverlay::new(&device, format, cache);
+        let layer = LayerOverlay::new(&device, format, cache);
         Ok(Self {
             surface,
             window: window.clone(),
@@ -1035,6 +1073,7 @@ impl GpuPresenter {
             pass,
             hud,
             layer,
+            pipeline_cache,
             game: None,
             launcher: None,
             uploaded: None,
@@ -1174,7 +1213,27 @@ impl GpuPresenter {
     /// The hardware scene rasterizer on this presenter's own device: a host
     /// drawing its frames with it is presented by [`Self::present_scene`], a copy in VRAM.
     pub fn scene_renderer(&self) -> GpuRenderer {
-        GpuRenderer::new(&self.device, &self.queue)
+        GpuRenderer::new_with_cache(&self.device, &self.queue, self.cache())
+    }
+
+    /// [`Self::scene_renderer`], to be run on another thread.
+    pub fn scene_renderer_builder(&self) -> impl FnOnce() -> GpuRenderer + Send + use<> {
+        let (device, queue, cache) = (self.device.clone(), self.queue.clone(), self.cache());
+        move || GpuRenderer::new_with_cache(&device, &queue, cache)
+    }
+
+    fn cache(&self) -> Option<wgpu::PipelineCache> {
+        self.pipeline_cache
+            .as_ref()
+            .map(|file| file.cache().clone())
+    }
+
+    /// Writes the pipelines compiled so far, on a thread of its own, when they differ from
+    /// what the file holds. Nothing without a pipeline cache.
+    pub fn save_pipeline_cache(&mut self) {
+        if let Some(file) = &mut self.pipeline_cache {
+            file.save();
+        }
     }
 
     /// [`Self::present_game`] for a frame the scene renderer drew (`frame`, its output, of the

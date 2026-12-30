@@ -106,6 +106,8 @@ pub mod patches;
 pub mod perf_hint;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod picker;
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub mod pipeline_cache;
 pub mod pointer;
 pub mod precise_wait;
 pub mod preferences;

@@ -1,7 +1,7 @@
 //! The GPU driver's compiled pipelines, kept between runs: compiling them is the slow part of a
 //! renderer's start on some drivers.
 //!
-//! One file per adapter, `<cache>/easywolf/pipelines/<adapter key>.bin`. Its header names what the
+//! One file per adapter, `<folder>/<adapter key>.bin`, in the folder the front end names. Its header names what the
 //! data was compiled by and from (adapter, driver, `EasyWolf` version and shader sources) and the
 //! digest of the data itself; a file that does not match is ignored and overwritten. Only adapters
 //! with [`wgpu::Features::PIPELINE_CACHE`] (Vulkan) keep one; on the others nothing is read or
@@ -14,19 +14,14 @@ use std::thread::{self, JoinHandle};
 use sha2::{Digest, Sha256};
 use wolf_render::gpu::{block_on, shaders};
 
-use crate::templates::{CacheOs, user_cache_dir};
+/// The scene renderer's WGSL sources; a front end adds those of its own passes.
+const SCENE_SHADERS: [&str; 3] = [shaders::QUAD, shaders::QUAD_YUV, shaders::EFFECT];
 
-/// Every WGSL source a pipeline of the player is compiled from.
-const SHADER_SOURCES: [&str; 5] = [
-    shaders::QUAD,
-    shaders::QUAD_YUV,
-    shaders::EFFECT,
-    include_str!("display.wgsl"),
-    include_str!("overlay.wgsl"),
-];
-
-/// [`hash_sources`] of [`SHADER_SOURCES`], computed by the compiler.
-const SHADER_HASH: u64 = hash_sources(&SHADER_SOURCES);
+/// [`hash_sources`] of [`SCENE_SHADERS`] and then `front_end`'s.
+fn shader_hash(front_end: &[&str]) -> u64 {
+    let sources: Vec<&str> = SCENE_SHADERS.iter().chain(front_end).copied().collect();
+    hash_sources(&sources)
+}
 
 /// The first bytes of a cache file; the digit is the version of the layout after them.
 const MAGIC: &[u8; 8] = b"EWPSO1\0\0";
@@ -145,7 +140,7 @@ fn create_cache(device: &wgpu::Device, data: Option<&[u8]>) -> Option<wgpu::Pipe
     // write there already runs code as the player.
     let cache = unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("wolf-desktop pipelines"),
+            label: Some("wolf pipelines"),
             data,
             fallback: true,
         })
@@ -172,21 +167,18 @@ pub struct PipelineCacheFile {
 }
 
 impl PipelineCacheFile {
-    /// The cache of `device` (on `adapter`) kept in the player's cache folder; `None` where the
-    /// adapter keeps none or the system names no cache folder.
-    pub fn open_default(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Option<Self> {
-        let env = |name: &str| std::env::var(name).ok();
-        let folder = user_cache_dir(CacheOs::current(), &env)?.join("pipelines");
-        Self::open(device, adapter, &folder)
-    }
-
-    /// [`Self::open_default`] with the file in `folder`. `None` when `device` was made without
-    /// [`wgpu::Features::PIPELINE_CACHE`].
-    fn open(device: &wgpu::Device, adapter: &wgpu::AdapterInfo, folder: &Path) -> Option<Self> {
+    /// The cache of `adapter` kept in `folder`, for the scene renderer and the passes whose WGSL
+    /// `front_end_shaders` holds; `None` where `device` has no pipeline cache.
+    pub fn open(
+        device: &wgpu::Device,
+        adapter: &wgpu::AdapterInfo,
+        folder: &Path,
+        front_end_shaders: &[&str],
+    ) -> Option<Self> {
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
-        let key = cache_key(adapter, SHADER_HASH)?;
+        let key = cache_key(adapter, shader_hash(front_end_shaders))?;
         let path = folder.join(&key.file_name);
         let data = load(&path, &key.digest);
         let saved = data.as_deref().map(digest_of);
@@ -257,7 +249,7 @@ impl Drop for PipelineCacheFile {
 mod tests {
     use wolf_render::Color;
     use wolf_render::gpu::draw_list::{DrawList, Effect, Paint, Source};
-    use wolf_render::gpu::{GpuRenderer, TextureKey};
+    use wolf_render::gpu::{GpuRenderer, TextureKey, headless_device};
 
     use super::*;
 
@@ -304,11 +296,8 @@ mod tests {
         assert_eq!(hash_sources(&["ab", "c"]), hash_sources(&["ab", "c"]));
         assert_ne!(hash_sources(&["ab", "c"]), hash_sources(&["a", "bc"]));
         assert_ne!(hash_sources(&["ab", "c"]), hash_sources(&["ab", "d"]));
-        for changed in 0..SHADER_SOURCES.len() {
-            let mut sources = SHADER_SOURCES;
-            sources[changed] = "";
-            assert_ne!(hash_sources(&sources), SHADER_HASH);
-        }
+        assert_ne!(shader_hash(&["one pass"]), shader_hash(&[]));
+        assert_ne!(shader_hash(&["one pass"]), shader_hash(&["another"]));
     }
 
     #[test]
@@ -410,14 +399,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let plain = drawn(&mut GpuRenderer::new(&device, &queue));
 
-        let mut file = PipelineCacheFile::open(&device, &adapter, folder.path()).unwrap();
+        let mut file = PipelineCacheFile::open(&device, &adapter, folder.path(), &[]).unwrap();
         assert_eq!(file.saved, None);
         let mut cached = GpuRenderer::new_with_cache(&device, &queue, Some(file.cache().clone()));
         assert_eq!(drawn(&mut cached), plain);
         file.save();
         drop(file);
 
-        let file = PipelineCacheFile::open(&device, &adapter, folder.path()).unwrap();
+        let file = PipelineCacheFile::open(&device, &adapter, folder.path(), &[]).unwrap();
         assert!(file.saved.is_some(), "the second run starts from the first");
         let mut again = GpuRenderer::new_with_cache(&device, &queue, Some(file.cache().clone()));
         assert_eq!(drawn(&mut again), plain);
@@ -431,11 +420,11 @@ mod tests {
             return;
         };
         let folder = tempfile::tempdir().unwrap();
-        let key = cache_key(&adapter, SHADER_HASH).unwrap();
+        let key = cache_key(&adapter, shader_hash(&[])).unwrap();
         let path = folder.path().join(&key.file_name);
         std::fs::write(&path, vec![0xa5; 4096]).unwrap();
 
-        let mut file = PipelineCacheFile::open(&device, &adapter, folder.path()).unwrap();
+        let mut file = PipelineCacheFile::open(&device, &adapter, folder.path(), &[]).unwrap();
         assert_eq!(file.saved, None);
         file.save_data(b"new data".to_vec());
         drop(file);
@@ -448,7 +437,7 @@ mod tests {
             return;
         };
         let folder = tempfile::tempdir().unwrap();
-        let mut file = PipelineCacheFile::open(&device, &adapter, folder.path()).unwrap();
+        let mut file = PipelineCacheFile::open(&device, &adapter, folder.path(), &[]).unwrap();
         file.save_data(b"data".to_vec());
         file.wait();
         std::fs::remove_file(&file.path).unwrap();
@@ -464,11 +453,11 @@ mod tests {
 
     #[test]
     fn a_device_without_the_feature_keeps_no_cache() {
-        let Some((device, _queue)) = wolf_render::gpu::headless_device() else {
+        let Some((device, _queue)) = headless_device() else {
             eprintln!("no adapter: skipping");
             return;
         };
         let folder = tempfile::tempdir().unwrap();
-        assert!(PipelineCacheFile::open(&device, &vulkan_adapter(), folder.path()).is_none());
+        assert!(PipelineCacheFile::open(&device, &vulkan_adapter(), folder.path(), &[]).is_none());
     }
 }

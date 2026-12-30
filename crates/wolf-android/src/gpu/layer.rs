@@ -56,7 +56,11 @@ pub(super) struct LayerOverlay {
 }
 
 impl LayerOverlay {
-    pub(super) fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = bind_group_layout(device, "layer layout", size_of::<LayerUniforms>());
         let pipeline = quad_pipeline(
             device,
@@ -65,6 +69,7 @@ impl LayerOverlay {
             &layout,
             target,
             Some(layer_blend()),
+            cache,
         );
         Self {
             pipeline,
