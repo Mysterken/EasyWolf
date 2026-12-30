@@ -231,6 +231,8 @@ pub struct LauncherScene {
     shared_games_dir: Option<std::path::PathBuf>,
     /// The finger that is down.
     finger: Option<u64>,
+    /// Whether a sheet or a question was already up when that finger landed.
+    pressed_on_dialog: bool,
     /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
     /// The message is good news, not an error.
@@ -256,6 +258,7 @@ impl LauncherScene {
             home: None,
             shared_games_dir: None,
             finger: None,
+            pressed_on_dialog: false,
             message: None,
             notice: false,
             import: None,
@@ -858,6 +861,7 @@ impl LauncherScene {
     /// Time passes: Slint's timers (a long press on a card) and animations (a flick) run.
     pub fn advance(&mut self, elapsed: Duration) {
         self.screen.advance(elapsed);
+        self.drop_covered_finger();
         // A notice that went by itself is gone from here too.
         if self.notice && self.message.is_some() && !self.screen.has_message() {
             self.message = None;
@@ -902,6 +906,16 @@ impl LauncherScene {
         self.screen.size()
     }
 
+    /// Takes the finger away when a sheet or a question came up under it, as a long press on a
+    /// card brings the game's sheet up: what it pressed is covered, so the screen lets go of it
+    /// now and hears no more of it. The next tap then belongs to the sheet, whether or not this
+    /// finger's lift ever arrives.
+    fn drop_covered_finger(&mut self) {
+        if !self.pressed_on_dialog && self.screen.has_dialog() {
+            self.release();
+        }
+    }
+
     /// Lets go of the finger that is down (the activity went to the background).
     pub fn release(&mut self) {
         if self.finger.take().is_some() {
@@ -915,9 +929,14 @@ impl LauncherScene {
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
         #[allow(clippy::cast_possible_truncation)]
         let (x, y) = (x as f32, y as f32);
+        // A press in between two ticks can find the sheet already up.
+        if phase != TouchPhase::Started {
+            self.drop_covered_finger();
+        }
         match phase {
             TouchPhase::Started if self.finger.is_none() => {
                 self.finger = Some(id);
+                self.pressed_on_dialog = self.screen.has_dialog();
                 self.screen.dispatch_pointer(x, y, PointerPhase::Press);
             }
             TouchPhase::Moved if self.finger == Some(id) => {
@@ -1167,11 +1186,38 @@ mod tests {
             // Slint's long press runs on the wall clock: tick in steps, as frames do.
             for _ in 0..7 {
                 std::thread::sleep(Duration::from_millis(100));
+                scene.on_touch(1, TouchPhase::Moved, x, y);
                 scene.advance(Duration::from_millis(100));
+                scene.take_dirty();
             }
         }
         scene.on_touch(1, TouchPhase::Ended, x, y);
         scene.take_dirty();
+    }
+
+    /// The phone lost the tap after a long press, or started the game under the sheet with it.
+    /// Once a sheet is up the finger that was down before it is no longer the screen's: its
+    /// lift does nothing, and the next tap works even if that lift never comes.
+    #[test]
+    fn a_long_press_takes_the_finger_so_the_next_tap_is_the_sheets() {
+        for count in [3, 30] {
+            let mut scene = scene(count);
+            scene.take_dirty();
+            let (x, y) = scene.spot(LauncherSpot::Card(1));
+            scene.on_touch(1, TouchPhase::Started, x, y);
+            for _ in 0..7 {
+                std::thread::sleep(Duration::from_millis(100));
+                scene.advance(Duration::from_millis(100));
+                scene.take_dirty();
+            }
+            assert!(scene.has_dialog(), "{count} games: the sheet is up");
+            while scene.take_event().is_some() {}
+            tap(&mut scene, LauncherSpot::FavoriteRow);
+            assert!(
+                matches!(scene.take_event(), Some(LauncherEvent::ToggleFavorite(_))),
+                "{count} games: the tap on the sheet's row"
+            );
+        }
     }
 
     #[test]
