@@ -118,6 +118,8 @@ fn a_games_own_saves_are_imported_when_the_player_says_so() {
     let mut app = root.app();
     app.start_game(0);
     assert!(question(&app).contains("came with 1 save"));
+    let note = app.scene().unwrap().saves_note_for_test();
+    assert!(note.starts_with("It is copied;"), "{note}");
     tap_spot(&mut app, LauncherSpot::ReplaceSaves);
     let kept = root.0.join("internal/Saves/sample/Save/SaveData01.sav");
     tick_until(&mut app, |app| app.own_saves_start.is_none());

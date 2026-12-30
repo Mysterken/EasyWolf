@@ -362,11 +362,12 @@ impl SlintLauncher {
         } else {
             tr::dialogs_own_saves_question(files)
         };
-        self.ask_saves_question(
-            title,
-            tr::dialogs_own_saves_note(),
-            (tr::dialogs_not_now(), tr::dialogs_import()),
-        );
+        let note = if files == 1 {
+            tr::dialogs_own_save_note()
+        } else {
+            tr::dialogs_own_saves_note()
+        };
+        self.ask_saves_question(title, note, (tr::dialogs_not_now(), tr::dialogs_import()));
     }
 
     fn ask_saves_question(&mut self, title: String, detail: &str, buttons: (&str, &str)) {
@@ -510,6 +511,11 @@ impl SlintLauncher {
             self.cues.push(UiCue::SheetThud);
         }
         self.cues.take()
+    }
+
+    /// The note under the question about saves that is up.
+    pub fn saves_note(&self) -> String {
+        self.ui.get_confirm_saves_detail().to_string()
     }
 
     /// The words of the question or sheet that is up, empty when none has any: what the player is

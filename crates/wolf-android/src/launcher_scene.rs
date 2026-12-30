@@ -993,6 +993,11 @@ impl LauncherScene {
         self.screen.dialog_text()
     }
 
+    #[cfg(test)]
+    pub fn saves_note_for_test(&self) -> String {
+        self.screen.saves_note()
+    }
+
     /// Closes the question about a game that is in the library already.
     pub fn close_duplicate(&mut self) {
         self.dirty = true;

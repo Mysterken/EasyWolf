@@ -291,6 +291,7 @@ own-save-question = "このゲームにはセーブが 1件付いています。
 own-saves-question = "このゲームにはセーブが {count}件付いています。読み込みますか？"
 saves-backup-note = "今のセーブはバックアップされます。「読み込みを取り消す」で元に戻せます。"
 replace = "置き換える"
+own-save-note = "セーブはコピーされ、ゲームのファイルは変わりません。後からでも読み込めます。"
 own-saves-note = "セーブはコピーされ、ゲームのファイルは変わりません。後からでも読み込めます。"
 import = "読み込む"
 game-extracted = "展開しました"
