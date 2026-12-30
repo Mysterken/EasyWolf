@@ -7492,6 +7492,25 @@ fn a_panel_opened_without_a_change_is_drawn_with_the_time_of_now() {
 }
 
 #[test]
+fn a_change_of_language_is_read_while_the_app_runs() {
+    // Undeclared, Android restarts the activity for it instead, and nothing changes.
+    let manifest = include_str!("../../Cargo.toml");
+    let declared = manifest
+        .lines()
+        .find(|line| line.starts_with("config_changes"))
+        .expect("the activity's config_changes");
+    assert!(declared.contains("locale|layoutDirection|"));
+
+    let mut app = app();
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    app.set_locale(move || counted.set(counted.get() + 1));
+    app.on_configuration_changed();
+    assert_eq!(reads.get(), 1);
+    assert!(app.overlay_dirty);
+}
+
+#[test]
 fn a_controller_opens_the_panels_and_back_closes_them() {
     let pad_key = |code| Key::Unidentified(NativeKey::Android(code));
     let mut app = app();

@@ -297,6 +297,8 @@ mod entry {
             mobile.set_picker(picker);
         }
         configure_mobile(&mut mobile, &app, external.as_deref(), internal.as_deref());
+        let (locale, spoken) = (app.clone(), platform.clone());
+        mobile.set_locale(move || spoken.follow_locale(locale.config().language().as_deref()));
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())

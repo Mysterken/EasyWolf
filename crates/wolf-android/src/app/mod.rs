@@ -143,6 +143,21 @@ struct StartGameJob {
     known: Option<wolf_core::KeyRequirements>,
 }
 
+/// The settings of a touch screen, before a packaged game's manifest has its say.
+fn touch_session() -> SettingsSession {
+    // The touch screen has always assisted taps; the defaults keep that on every target. A
+    // packaged game's manifest comes later ([`MobileApp::set_policy`]).
+    let mut session = SettingsSession::with_policy(
+        PlayerSettings {
+            tap_assist: true,
+            ..PlayerSettings::default()
+        },
+        SettingsPolicy::unpackaged(TargetPlatform::Android),
+    );
+    session.set_soft_keyboard(true);
+    session
+}
+
 /// The mobile host: touches and keys to the engine, ticked at a fixed rate,
 /// each new frame presented scaled to the screen. With a [`GameLibrary`] it
 /// starts as the library screen and returns to it from a game's title.
@@ -267,6 +282,8 @@ pub struct MobileApp {
     system_ui: Option<Box<dyn Fn()>>,
     /// How far a display cutout reaches down from the window's top, in pixels
     /// ([`crate::system_ui::safe_inset_top`]); read with the bars.
+    /// Reads the device's language again ([`Self::set_locale`]).
+    follow_locale: Option<Box<dyn Fn()>>,
     safe_top: Option<Box<dyn Fn() -> u32>>,
     /// Keeps the screen on or lets it sleep ([`crate::system_ui::set_keep_screen_on`]); run when
     /// what the pack and the screen ask for changes.
@@ -373,16 +390,7 @@ impl MobileApp {
     /// (command 122 source 3) open the input box and wait for the player.
     pub fn new(host: EngineHost, fps: u32) -> Self {
         let host = prepared(host);
-        // The touch screen has always assisted taps; the defaults keep that on every target. A
-        // packaged game's manifest comes later ([`Self::set_policy`]).
-        let mut session = SettingsSession::with_policy(
-            PlayerSettings {
-                tap_assist: true,
-                ..PlayerSettings::default()
-            },
-            SettingsPolicy::unpackaged(TargetPlatform::Android),
-        );
-        session.set_soft_keyboard(true);
+        let session = touch_session();
         let epoch = Instant::now();
         let mut app = Self {
             host,
@@ -441,6 +449,7 @@ impl MobileApp {
             long_press_ticks: 0,
             exit_requested: false,
             system_ui: None,
+            follow_locale: None,
             safe_top: None,
             keep_screen_on: None,
             keep_screen_on_applied: None,
@@ -493,6 +502,23 @@ impl MobileApp {
     /// size).
     pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
         self.system_ui = Some(Box::new(apply));
+    }
+
+    /// Sets what reads the device's language again, run when the configuration changes.
+    pub fn set_locale(&mut self, follow: impl Fn() + 'static) {
+        self.follow_locale = Some(Box::new(follow));
+    }
+
+    /// The device's configuration changed while the app runs, its language maybe: the menus
+    /// are drawn again in whatever they follow now.
+    pub(super) fn on_configuration_changed(&mut self) {
+        if let Some(follow) = &self.follow_locale {
+            follow();
+            self.overlay_dirty = true;
+            if let Some(presenter) = &self.presenter {
+                presenter.window.request_redraw();
+            }
+        }
     }
 
     /// Sets what reads how far a display cutout reaches down from the window's top.
@@ -659,6 +685,8 @@ impl ApplicationHandler for MobileApp {
             WindowEvent::Ime(Ime::Commit(text)) => self.on_ime_commit(text),
             // Lifts are not delivered once the window loses focus.
             WindowEvent::Focused(focused) => self.on_focus(focused),
+            // What winit sends for every change of the device's configuration on Android.
+            WindowEvent::ScaleFactorChanged { .. } => self.on_configuration_changed(),
             WindowEvent::Resized(size) => {
                 self.on_resize(size);
                 if let Some(presenter) = &self.presenter {

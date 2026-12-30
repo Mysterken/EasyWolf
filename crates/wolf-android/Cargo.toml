@@ -122,7 +122,7 @@ name = "com.easywolf.player.EasyWolfActivity"
 # `tools/package_apk.py` puts `sensorLandscape` here for an APK packaged with one game, which the
 # activity leaves alone, and this line back afterwards.
 orientation = "fullUser"
-config_changes = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+config_changes = "locale|layoutDirection|orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
 # Tapping the launcher icon while a game runs brings the running task back instead of starting a
 # new activity that resets it to the library; `tools/package_apk.py` checks both in the manifest.
 launch_mode = "singleTask"
