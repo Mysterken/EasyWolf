@@ -5,7 +5,7 @@ or the Semibold (`selawksb.ttf`), which the headings are set in.
     python3 tools/make_ui_font.py selawk.ttf crates/wolf-ui/fonts/EasyWolfUI-Regular.ttf
     python3 tools/make_ui_font.py selawksb.ttf crates/wolf-ui/fonts/EasyWolfUI-Semibold.ttf
 
-Needs fontTools. It adds U+25CF, the password dot Slint always embeds, and
+Needs fontTools, and skia-pathops for the Japanese faces. It adds U+25CF, the password dot Slint always embeds, and
 renames the font: "Selawik" is a reserved name under its licence (OFL 1.1).
 
 The faces the menus are drawn with also hold Japanese, taken from Noto Sans JP
@@ -15,7 +15,8 @@ The faces the menus are drawn with also hold Japanese, taken from Noto Sans JP
 
 which writes `EasyWolfUI-Japanese-Regular.ttf` and `-Semibold.ttf` beside them. They hold only
 the characters the menus' text uses, so run it again when a translation brings in a new one: the
-build of `wolf-ui` fails and names this command when they lack one.
+build of `wolf-ui` fails and names this command when they lack one. Noto's strokes are drawn as
+contours that overlap; they are merged here, as a build draws an overlap as a blot.
 """
 
 import io
@@ -28,6 +29,7 @@ from fontTools import subset
 from fontTools.merge import Merger
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.removeOverlaps import removeOverlaps
 from fontTools.ttLib.scaleUpem import scale_upem
 from fontTools.varLib.instancer import instantiateVariableFont
 
@@ -73,6 +75,8 @@ def japanese(noto):
         subsetter.populate(unicodes=sorted(missing))
         subsetter.subset(face)
         scale_upem(face, base["head"].unitsPerEm)
+        # After scaling, so that rounding cannot cross two contours again.
+        removeOverlaps(face)
         # The two have to hold the same tables to be joined: the menus use neither the shaping
         # tables nor the hints.
         for tag in ("GDEF", "GPOS", "GSUB", "DSIG", "STAT", "FFTM", "fpgm", "prep", "cvt ", "gasp", "hdmx", "LTSH", "VDMX"):

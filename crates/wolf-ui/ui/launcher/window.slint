@@ -17,6 +17,9 @@ import { Tr } from "tr.slint";
 export component LauncherWindow inherits Window {
     // The menu face of `fonts/`, the same on every build machine.
     default-font-family: "EasyWolf UI";
+    // Never seen: a build embeds every glyph at two thirds of the largest size written here, and
+    // at the sizes the menus use, a dense character scaled up for a phone turns to grey.
+    Text { visible: false; font-size: 48px; }
     // ----- what the host shows -----
     in property <[GameItem]> games: [];
     // How many games the library holds, whatever the search shows.

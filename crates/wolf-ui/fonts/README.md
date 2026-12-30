@@ -22,6 +22,10 @@ with Japanese added from [Noto Sans JP](https://github.com/google/fonts/tree/mai
 by the Noto project, under the SIL Open Font License 1.1 (`OFL-NotoSansJP.txt`). To keep the
 programs small they hold only the characters the menus' text uses. A translation that brings in a
 new one fails the build of `wolf-ui`, which names it; make the faces again with the command below.
+Noto draws many characters as strokes that overlap. The tool merges them, which needs skia-pathops
+beside fontTools: a build embeds each glyph as its distance to the nearest edge, so an overlap left
+in shows as a grey blot, and `wolf-ui`'s build refuses such a face.
+
 Made from `NotoSansJP[wght].ttf` (SHA-256
 `c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f`):
 

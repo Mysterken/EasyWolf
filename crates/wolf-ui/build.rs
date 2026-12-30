@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, MetadataProvider};
 use slint_build::{CompilerConfiguration, EmbedResourcesKind};
 
@@ -10,10 +12,15 @@ const FACES: [(&str, u16); 2] = [
     ("fonts/EasyWolfUI-Japanese-Semibold.ttf", 600),
 ];
 const FAMILY: &str = "EasyWolf UI";
+/// The least pixels to the em the glyphs are embedded at. A phone draws the menus some 40 pixels
+/// tall; from far fewer, the strokes of a dense character run into each other.
+const FIELD_PIXELS: u16 = 32;
 
 fn main() {
     let text = write_text();
-    check_menu_characters(&text);
+    let used = menu_characters(&text);
+    check_menu_characters(&used);
+    check_outlines(&used);
     let config = CompilerConfiguration::new()
         // `tr.slint`, the text of the menus, is written from `wolf-text`'s tables.
         .with_include_paths(vec![text])
@@ -36,9 +43,8 @@ fn write_text() -> PathBuf {
     out
 }
 
-/// Fails the build if the menus' text holds a character a face of [`FACES`] lacks: the faces hold
-/// only the characters in use, so a new word can need them made again.
-fn check_menu_characters(text: &Path) {
+/// The characters past ASCII in the menus' text: the tables' and the `.slint` files' own.
+fn menu_characters(text: &Path) -> BTreeSet<char> {
     let mut sources = vec![text.join("tr.slint")];
     let mut folders = vec![PathBuf::from("ui")];
     while let Some(folder) = folders.pop() {
@@ -68,6 +74,12 @@ fn check_menu_characters(text: &Path) {
             }
         }
     }
+    used
+}
+
+/// Fails the build if the menus' text holds a character a face of [`FACES`] lacks: the faces hold
+/// only the characters in use, so a new word can need them made again.
+fn check_menu_characters(used: &BTreeSet<char>) {
     for (path, _) in FACES {
         let bytes = std::fs::read(path).expect("the menu font");
         let font = FontRef::new(&bytes).expect("the menu font parses");
@@ -81,6 +93,134 @@ fn check_menu_characters(text: &Path) {
              python3 tools/make_ui_font.py --japanese NotoSansJP.ttf (see \
              crates/wolf-ui/fonts/README.md)"
         );
+    }
+}
+
+/// Fails the build if a glyph the menus draw has contours that overlap. A build embeds each glyph
+/// as its distance to the nearest edge, so an edge buried in the ink shows as a grey blot in the
+/// middle of a stroke, though a face that fills the outline itself draws it right.
+fn check_outlines(used: &BTreeSet<char>) {
+    for (path, _) in FACES {
+        let bytes = std::fs::read(path).expect("the menu font");
+        let font = FontRef::new(&bytes).expect("the menu font parses");
+        let em = f32::from(
+            font.metrics(Size::unscaled(), LocationRef::default())
+                .units_per_em,
+        );
+        let blotted: String = (' '..='~')
+            .chain(used.iter().copied())
+            .filter(|&c| has_buried_edge(&edges(&font, c), em / 500.0))
+            .collect();
+        assert!(
+            blotted.is_empty(),
+            "{path} has overlapping contours in {blotted:?}, which a build draws as blots. Make \
+             the faces again: python3 tools/make_ui_font.py --japanese NotoSansJP.ttf \
+             (see crates/wolf-ui/fonts/README.md)"
+        );
+    }
+}
+
+type Point = (f32, f32);
+
+/// The outline of a character as straight edges, in font units.
+fn edges(font: &FontRef<'_>, character: char) -> Vec<(Point, Point)> {
+    let mut outline = Edges::default();
+    let glyph = font
+        .charmap()
+        .map(character)
+        .and_then(|id| font.outline_glyphs().get(id));
+    if let Some(glyph) = glyph {
+        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+        glyph.draw(settings, &mut outline).expect("the glyph draws");
+    }
+    outline.edges
+}
+
+/// Whether an edge lies buried where strokes overlap: there is ink `reach` units out on both
+/// sides of its middle, wound a different number of times. (A notch narrower than the reach has
+/// ink on both sides too, wound the same.)
+fn has_buried_edge(edges: &[(Point, Point)], reach: f32) -> bool {
+    edges.iter().any(|&((x0, y0), (x1, y1))| {
+        let length = (x1 - x0).hypot(y1 - y0);
+        if length < 4.0 * reach {
+            return false;
+        }
+        let (middle_x, middle_y) = (f32::midpoint(x0, x1), f32::midpoint(y0, y1));
+        let (out_x, out_y) = ((y0 - y1) / length * reach, (x1 - x0) / length * reach);
+        let one = winding(edges, (middle_x + out_x, middle_y + out_y));
+        let other = winding(edges, (middle_x - out_x, middle_y - out_y));
+        one != 0 && other != 0 && one != other
+    })
+}
+
+/// How many times the edges wind around `point`: not at all outside the glyph.
+fn winding(edges: &[(Point, Point)], (x, y): Point) -> i32 {
+    let mut winding = 0;
+    for &((x0, y0), (x1, y1)) in edges {
+        if (y0 <= y) != (y1 <= y) && x < x0 + (y - y0) / (y1 - y0) * (x1 - x0) {
+            winding += if y1 > y0 { 1 } else { -1 };
+        }
+    }
+    winding
+}
+
+/// Collects a glyph's outline, each curve cut into straight edges.
+#[derive(Default)]
+struct Edges {
+    edges: Vec<(Point, Point)>,
+    start: Point,
+    at: Point,
+}
+
+impl Edges {
+    const STEPS: u8 = 8;
+
+    fn curve(&mut self, point: impl Fn(f32) -> Point) {
+        for step in 1..=Self::STEPS {
+            let (x, y) = point(f32::from(step) / f32::from(Self::STEPS));
+            self.line_to(x, y);
+        }
+    }
+}
+
+impl OutlinePen for Edges {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start = (x, y);
+        self.at = (x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.edges.push((self.at, (x, y)));
+        self.at = (x, y);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let (ax, ay) = self.at;
+        self.curve(|t| {
+            let u = 1.0 - t;
+            (
+                u * u * ax + 2.0 * u * t * cx0 + t * t * x,
+                u * u * ay + 2.0 * u * t * cy0 + t * t * y,
+            )
+        });
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (ax, ay) = self.at;
+        self.curve(|t| {
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            (
+                a * ax + b * cx0 + c * cx1 + d * x,
+                a * ay + b * cy0 + c * cy1 + d * y,
+            )
+        });
+    }
+
+    fn close(&mut self) {
+        if self.at != self.start {
+            self.line_to(self.start.0, self.start.1);
+        }
     }
 }
 
@@ -122,6 +262,12 @@ fn check_embedded_glyphs() {
                 );
             }
         }
+        let pixels = field_pixels(face);
+        assert!(
+            pixels >= FIELD_PIXELS,
+            "the glyphs are embedded at {pixels} pixels, under {FIELD_PIXELS}: see the hidden \
+             `Text` of ui/launcher/window.slint"
+        );
         weights.push(weight(face));
         held = Some(match held {
             Some(held) => &held & &characters,
@@ -140,6 +286,14 @@ fn check_embedded_glyphs() {
         format!("const MENU_CHARS: &[char] = &{held:?};\n"),
     )
     .expect("writes the menu characters");
+}
+
+/// The `pixel_size : Ni16` a face's glyphs are embedded at.
+fn field_pixels(face: &str) -> u16 {
+    face.split_once("pixel_size : ")
+        .and_then(|(_, rest)| rest.split_once("i16"))
+        .and_then(|(pixels, _)| pixels.parse().ok())
+        .expect("a face has a pixel size: update the glyph check in build.rs")
 }
 
 /// The `weight : Nu16` of a face.
