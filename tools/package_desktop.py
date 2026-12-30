@@ -205,50 +205,77 @@ def prepare_release_dir(release, game_dir):
     return game_dir
 
 
-def copy_game_files(game_dir, data_dir, destination, include_saves=False):
-    """Copies what is the game's into `destination`: Game.ini (else the default one), the Data
-    folder without junk, the .wolf archives and the documents beside the game. Save files are
-    left out and named unless `include_saves`; EasyWolf's own files and keys always are."""
+def copy_ini(game_dir, destination):
+    """Copies the game's Game.ini into `destination`, or writes the default one."""
     ini = child(game_dir, "Game.ini")
     if ini is not None and ini.is_file():
         shutil.copy2(ini, destination / "Game.ini")
     else:
         (destination / "Game.ini").write_bytes(DEFAULT_GAME_INI.replace("\n", "\r\n").encode("ascii"))
 
-    if data_dir is not None:
-        private = release_files.ignore(data_dir, include_saves)
-        shutil.copytree(data_dir, destination / "Data",
-                        ignore=lambda folder, names: ignore_junk(folder, names) + private(folder, names))
-    for archive in sorted(game_dir.iterdir()):
-        if archive.is_file() and archive.suffix.lower() == ".wolf":
-            shutil.copy2(archive, destination / archive.name)
 
-    for doc in sorted(game_dir.iterdir()):
-        if is_doc(doc) and not release_files.is_private_file(doc.name, doc):
-            shutil.copy2(doc, destination / doc.name)
+def copy_data_folder(data_dir, destination, include_saves):
+    """Copies the Data folder `data_dir` without junk and private files."""
+    private = release_files.ignore(data_dir, include_saves)
+    shutil.copytree(data_dir, destination / "Data",
+                    ignore=lambda folder, names: ignore_junk(folder, names) + private(folder, names))
 
-    for asset in sorted(game_dir.iterdir()):
-        if is_game_asset(asset):
-            shutil.copy2(asset, destination / asset.name)
 
+def is_archive(path):
+    return path.is_file() and path.suffix.lower() == ".wolf"
+
+
+def is_shared_doc(path):
+    return is_doc(path) and not release_files.is_private_file(path.name, path)
+
+
+def copy_beside(game_dir, destination):
+    """Copies the files beside the game that are its own: archives, documents, extra assets."""
+    for wanted in (is_archive, is_shared_doc, is_game_asset):
+        for path in sorted(game_dir.iterdir()):
+            if wanted(path):
+                shutil.copy2(path, destination / path.name)
+
+
+def write_version_record(game_dir, data_dir, destination):
     record = package_apk.version_record(game_dir, data_dir)
     if record is not None:
         folder = destination / "Data" if data_dir is not None else destination
         (folder / package_apk.EXE_VERSION_RECORD).write_bytes(record)
 
-    # Saves beside the Data folder: named when left out, else copied to their own places. The
-    # folder the releases are written to may lie in the game's.
+
+def releases_folder(game_dir, destination):
+    """The folder of `game_dir` that holds `destination`; `destination` itself when outside."""
     made = Path(destination).resolve()
-    out_dir = next((path for path in (made, *made.parents) if path.parent == Path(game_dir).resolve()), made)
-    if include_saves:
-        skip = [out_dir] + ([data_dir] if data_dir is not None else [])
-        for relative, save in release_files.saves_in(game_dir, skip=skip):
-            (destination / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(save, destination / relative)
-    else:
+    game = Path(game_dir).resolve()
+    return next((path for path in (made, *made.parents) if path.parent == game), made)
+
+
+def handle_saves(game_dir, data_dir, destination, include_saves):
+    """Saves beside the Data folder: named when left out, else copied to their own places. The
+    folder the releases are written to may lie in the game's."""
+    out_dir = releases_folder(game_dir, destination)
+    if not include_saves:
         saves = [relative for relative, _ in release_files.saves_in(game_dir, skip=[out_dir])]
         if saves:
             print(release_files.left_out_line(saves))
+        return
+    skip = [out_dir] + ([data_dir] if data_dir is not None else [])
+    for relative, save in release_files.saves_in(game_dir, skip=skip):
+        (destination / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(save, destination / relative)
+
+
+def copy_game_files(game_dir, data_dir, destination, include_saves=False):
+    """Copies what is the game's into `destination`: Game.ini (else the default one), the Data
+    folder without junk, the .wolf archives and the documents beside the game. Save files are
+    left out and named unless `include_saves`; EasyWolf's own files and keys always are."""
+    copy_ini(game_dir, destination)
+    if data_dir is not None:
+        copy_data_folder(data_dir, destination, include_saves)
+    copy_beside(game_dir, destination)
+    write_version_record(game_dir, data_dir, destination)
+    handle_saves(game_dir, data_dir, destination, include_saves)
 
 
 def copy_executable(exe, destination):
