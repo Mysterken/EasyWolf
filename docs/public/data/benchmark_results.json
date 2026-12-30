@@ -2686,5 +2686,150 @@
         }
       }
     ]
+  },
+  "key_response": {
+    "timestamp": "2026-12-30",
+    "order": "versions taking turns, one run at a time",
+    "keys": "benchmark scripts, each press moved by 0 to 16 ms",
+    "cases": [
+      {
+        "case": "sample-card",
+        "version": "0.1.0",
+        "runs": 4,
+        "keys": 95,
+        "mean_ms": 10.83,
+        "median_ms": 12.37,
+        "p95_ms": 16.64,
+        "p99_ms": 16.65,
+        "run_means_ms": [
+          10.23,
+          9.35,
+          12.01,
+          11.69
+        ]
+      },
+      {
+        "case": "sample-card",
+        "version": "0.2.0",
+        "runs": 4,
+        "keys": 96,
+        "mean_ms": 10.64,
+        "median_ms": 11.16,
+        "p95_ms": 17.18,
+        "p99_ms": 17.87,
+        "run_means_ms": [
+          9.52,
+          11.61,
+          10.76,
+          10.65
+        ]
+      },
+      {
+        "case": "sample-card",
+        "version": "0.2.0, every frame presented",
+        "runs": 4,
+        "keys": 96,
+        "mean_ms": 10.03,
+        "median_ms": 9.27,
+        "p95_ms": 16.66,
+        "p99_ms": 17.86,
+        "run_means_ms": [
+          9.38,
+          10.16,
+          9.52,
+          11.07
+        ]
+      },
+      {
+        "case": "rewot16-software",
+        "version": "0.1.0",
+        "runs": 4,
+        "keys": 54,
+        "mean_ms": 11.38,
+        "median_ms": 12.03,
+        "p95_ms": 20.69,
+        "p99_ms": 21.27,
+        "run_means_ms": [
+          10.91,
+          11.66,
+          11.77,
+          11.11
+        ]
+      },
+      {
+        "case": "rewot16-software",
+        "version": "0.2.0",
+        "runs": 4,
+        "keys": 45,
+        "mean_ms": 12.46,
+        "median_ms": 11.5,
+        "p95_ms": 25.52,
+        "p99_ms": 32.01,
+        "run_means_ms": [
+          10.72,
+          10.99,
+          12.65,
+          15.24
+        ]
+      },
+      {
+        "case": "rewot16-software",
+        "version": "0.2.0, every frame presented",
+        "runs": 4,
+        "keys": 56,
+        "mean_ms": 11.58,
+        "median_ms": 11.01,
+        "p95_ms": 23.02,
+        "p99_ms": 25.26,
+        "run_means_ms": [
+          10.96,
+          12.82,
+          10.85,
+          11.71
+        ]
+      },
+      {
+        "case": "madfather-software",
+        "version": "0.1.0",
+        "runs": 2,
+        "keys": 35,
+        "mean_ms": 10.64,
+        "median_ms": 10.44,
+        "p95_ms": 16.68,
+        "p99_ms": 17.71,
+        "run_means_ms": [
+          11.34,
+          9.98
+        ]
+      },
+      {
+        "case": "madfather-software",
+        "version": "0.2.0",
+        "runs": 2,
+        "keys": 16,
+        "mean_ms": 11.52,
+        "median_ms": 12.33,
+        "p95_ms": 19.92,
+        "p99_ms": 19.92,
+        "run_means_ms": [
+          11.8,
+          11.25
+        ]
+      },
+      {
+        "case": "madfather-software",
+        "version": "0.2.0, every frame presented",
+        "runs": 2,
+        "keys": 36,
+        "mean_ms": 11.8,
+        "median_ms": 11.71,
+        "p95_ms": 19.71,
+        "p99_ms": 19.82,
+        "run_means_ms": [
+          10.62,
+          12.98
+        ]
+      }
+    ]
   }
 }

@@ -61,7 +61,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 | **Present Jitter (P50 / P95 / P99)** | — *(uninstrumented)* | 0.02 / 1.04 / 12.90 ms | 0.44 / 12.45 / 13.74 ms |
 | **Render Time (P50 / P99)** | — *(uninstrumented)* | 0.33 / 1.66 ms | 1.08 / 5.95 ms |
 | **Tick Time per Frame (P95 / P99)** | — *(uninstrumented)* | 0.18 / 1.59 ms | 0.21 / 1.85 ms |
-| **Input-to-Present (P50 / P95 / P99)** | — *(uninstrumented)* | 9.95 / 17.93 / 23.69 ms | 13.55 / 21.43 / 27.13 ms |
+| **Input-to-Present (P50 / P95 / P99)** | — *(uninstrumented)* | 9.95 / 17.93 / 23.69 ms | 11.50 / 25.52 / 32.01 ms † |
 
   </div>
 
@@ -83,7 +83,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 | **Present Jitter (P50 / P95 / P99)** | — *(uninstrumented)* | 0.02 / 0.08 / 0.97 ms | 0.32 / 0.83 / 1.11 ms |
 | **Render Time (P50 / P99)** | — *(uninstrumented)* | 0.66 / 1.02 ms | 2.83 / 3.29 ms |
 | **Tick Time per Frame (P95 / P99)** | — *(uninstrumented)* | 0.16 / 0.39 ms | 0.12 / 0.37 ms |
-| **Input-to-Present (P50 / P95 / P99)** | — *(uninstrumented)* | 8.31 / 16.70 / 17.80 ms | 15.21 / 19.61 / 20.14 ms |
+| **Input-to-Present (P50 / P95 / P99)** | — *(uninstrumented)* | 8.31 / 16.70 / 17.80 ms | 12.33 / 19.92 / 19.92 ms † |
 
   </div>
 
@@ -105,7 +105,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 | **Present Jitter (P50 / P95 / P99)** | — *(uninstrumented)* | 0.05 / 12.63 / 12.98 ms | 0.30 / 12.49 / 12.62 ms |
 | **Render Time (P50 / P99)** | — *(uninstrumented)* | 0.44 / 1.34 ms | 0.27 / 2.22 ms |
 | **Tick Time per Frame (P95 / P99)** | — *(uninstrumented)* | 0.10 / 0.13 ms | 0.09 / 0.13 ms |
-| **Input-to-Present (P50 / P95 / P99)** | — *(uninstrumented)* | 10.29 / 17.34 / 17.63 ms | 10.28 / 17.96 / 18.47 ms |
+| **Input-to-Present (P50 / P95 / P99)** | — *(uninstrumented)* | 11.16 / 17.18 / 17.87 ms † | 10.28 / 17.96 / 18.47 ms |
 
   </div>
 </div>
@@ -122,7 +122,7 @@ Values below show **Mean ± σ** across `N = 5` iterations unless labeled as **M
 
 - **GPU:** Hardware needs less video memory than `Game.exe` on the sample game (`43` against `87 MiB` at the highest) and Mad Father (`72` against `80 MiB`), and the same on Rewot.16 (`88` against `89 MiB`). During play it uses less of the graphics card on Rewot.16 and Mad Father (`1.6%` and `2.1%` against `2.0%` and `2.4%`), but more on the sample game (`6.6%` against `1.2%`). On the title screens `Game.exe` uses less on all three: `1.1%`, `4.2%` and `2.0%` against `3.1%`, `5.0%` and `10.6%`.
 
-- **Frame pacing:** While the picture changes, both renderers present a frame every `4.1` to `4.4 ms` at the median, the 240 Hz refresh of this display, and the game runs at 60 ticks per second. Median input-to-present time is `8.3` to `10.3 ms` with Hardware and `10.3` to `15.2 ms` with Software. This figure rests on few key presses, and on 0.1.0 it moved by up to 3.8 ms between two measurements that handled keys the same way. Differences of a few milliseconds, such as the 2 to 3 ms rises against 0.1.0 in three of the six cases, are therefore not shown to be real.
+- **Frame pacing:** While the picture changes, both renderers present a frame every `4.1` to `4.4 ms` at the median, the 240 Hz refresh of this display, and the game runs at 60 ticks per second. Median input-to-present time is `8.3` to `11.2 ms` with Hardware and `10.3` to `12.3 ms` with Software. The cells marked † come from a separate measurement, in which 0.1.0 and 0.2.0 took turns and the key presses were spread across the tick: the sample game with Hardware `11.2 ms` against `12.4` for 0.1.0, Rewot.16 with Software `11.5 ms` against `12.0`, Mad Father with Software `12.3 ms` against `10.4`. Runs of one version differ by about as much as the two versions do, so no case is shown to be slower than 0.1.0. A difference of about 1 ms cannot be ruled out, and on Rewot.16 the slowest key took longer in 0.2.0 (`32 ms` against `21`, one key in 45).
 
 ## Architectural Stack Comparison
 
