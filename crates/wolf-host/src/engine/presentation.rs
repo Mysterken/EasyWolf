@@ -1005,7 +1005,10 @@ mod tests {
         // A picture nothing shows may zoom and turn all it likes.
         assert!(!differs(pose(100.0, 0.0, true), pose(115.0, 0.0, true)));
         // A move that has not moved anything yet, or has just ended, draws the same frame.
-        assert!(!differs(pose(100.0, 255.0, false), pose(100.0, 255.0, true)));
+        assert!(!differs(
+            pose(100.0, 255.0, false),
+            pose(100.0, 255.0, true)
+        ));
         assert!(differs(pose(100.0, 0.0, true), pose(100.0, 20.0, true)));
         assert!(differs(pose(100.0, 20.0, true), pose(100.0, 0.0, true)));
         assert!(differs(pose(100.0, 255.0, true), pose(115.0, 255.0, true)));
