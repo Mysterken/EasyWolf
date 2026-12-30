@@ -455,8 +455,9 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # Holds the signing key: no other job can read it.
-    environment: release
+    # Holds the signing key: no other job can read it. It admits only master and version tags, so a
+    # manual run on another branch goes without it and signs with a throwaway key (see below).
+    environment: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/master') && 'release' || '' }}
     env:
       CARGO_APK_VERSION: 0.10.0
       # oboe's C++ runtime is linked statically, so the APK needs no
