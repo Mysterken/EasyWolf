@@ -137,6 +137,16 @@ changes on every system.
 - **Variable Operation+** reads whether a character has a fixed direction and
   whether it is drawn above characters.
 
+## Linux starts on more systems
+
+- The AppImage now brings the X11 keyboard library. On a system without it,
+  0.1.0 crashed at start.
+- The other Linux downloads still use the system's library. When it is missing
+  they now name it and stop: install `libxkbcommon-x11-0` (Debian, Ubuntu) or
+  `libxkbcommon-x11` (Fedora, Arch).
+- The Linux downloads are built on Ubuntu 22.04 and need glibc 2.35 or newer.
+  0.1.0 was built on Ubuntu 24.04.
+
 ## A message when a new version is out
 
 - When a newer release is out, the library says so on one line below the games,

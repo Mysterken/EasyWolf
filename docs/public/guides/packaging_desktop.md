@@ -4,7 +4,7 @@ Package an EasyWolf game into a portable standalone release for Windows, Linux, 
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
 
-You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry (in `<game>-linux/`, so it never replaces the Windows build `<game>/` of the same run), macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents.
+You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry (in `<game>-linux/`, so it never replaces the Windows build `<game>/` of the same run), macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents. On Linux the `Game` binary needs `libxkbcommon-x11` installed under X11 (`libxkbcommon-x11-0` on Debian and Ubuntu) and glibc 2.35 or newer.
 
 ```bash
 # Build the Windows and macOS versions, headless

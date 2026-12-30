@@ -11,7 +11,7 @@ Download the package for your computer from [GitHub Releases](https://github.com
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
 | **Windows (64-bit)** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Runs as it is (no installer needed). A `.zip` with the licences (the program inside is named `wolf-desktop.exe`) and 32-bit/ARM64 builds are also on Releases. |
-| **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Works on SteamOS and desktop Linux. A standalone `wolf-desktop` `.tar.gz` archive is also on Releases. |
+| **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Works on SteamOS and desktop Linux with glibc 2.35 or newer (Ubuntu 22.04), and brings the X11 keyboard library. A standalone `wolf-desktop` `.tar.gz` archive is also on Releases; it needs that library installed (see below). |
 | **macOS (Universal)** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Contains the universal `wolf-desktop` binary for both Apple Silicon (M1–M4) and Intel Macs. |
 
 Want to compile from source instead? Follow [Building EasyWolf from Source](building_from_source.md).
@@ -23,6 +23,8 @@ Open EasyWolf with no game selected to launch the **Console Shelf** library, whi
 - **Windows:** Drag your game folder or `.zip` archive onto the downloaded `easywolf-windows-x86_64.exe`, or run `.\easywolf-windows-x86_64.exe "C:\Path\To\MyGame\"` in PowerShell. If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway**.
 
 - **Linux and Steam Deck:** First mark the AppImage as executable (right-click it → **Properties** → enable **Executable**, or run `chmod +x easywolf-linux-x86_64.AppImage`), then launch it or pass a game path: `./easywolf-linux-x86_64.AppImage path/to/MyGame/`. On Steam Deck, switch to Desktop Mode, mark the AppImage executable, right-click it, and choose **Add to Steam** to launch from Gaming Mode with controller support.
+
+  The `.tar.gz` and bare Linux programs, and games packaged for Linux, load `libxkbcommon-x11` from the system under X11. If it is missing they say so and stop. Install `libxkbcommon-x11-0` (Debian, Ubuntu) or `libxkbcommon-x11` (Fedora, Arch).
 
 - **macOS:** Open the `.dmg` disk image, copy `wolf-desktop` into a folder (such as `Applications`), then right-click `wolf-desktop` → **Open** on first launch to allow the unsigned binary past macOS Gatekeeper (or allow it in **System Settings → Privacy & Security**). From Terminal, run `./wolf-desktop /path/to/MyGame/`.
 

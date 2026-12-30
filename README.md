@@ -74,6 +74,8 @@ Download pre-built binaries from [GitHub Releases](https://github.com/Mysterken/
 | **macOS** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Apple Silicon (M1–M4) and Intel Macs | Open DMG, copy `wolf-desktop`, and run it or drop a game on it |
 | **Web Browser** | [**Live Web Player**](https://mysterken.github.io/EasyWolf/play/) | Chrome, Edge, Safari, Firefox | Drag and drop a game `.zip` or folder onto the page |
 
+On Linux, EasyWolf needs glibc 2.35 or newer (Ubuntu 22.04). The AppImage brings the X11 keyboard library. The other Linux downloads need it installed: `libxkbcommon-x11-0` on Debian and Ubuntu, `libxkbcommon-x11` on Fedora and Arch.
+
 Releases after 0.1.0 carry a signed record of the build that made each file. With the [GitHub CLI](https://cli.github.com/), check a download before you run it:
 
 ```bash
