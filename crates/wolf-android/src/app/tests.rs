@@ -1872,6 +1872,20 @@ fn text_typed_while_the_search_is_not_focused_goes_nowhere() {
 }
 
 #[test]
+fn a_destroyed_activity_ends_the_loop_whatever_shows() {
+    let destroyed = Rc::new(Cell::new(false));
+    let mut app = app();
+    assert!(!app.ends_with_activity(), "nothing tells of the activity");
+    let seen = destroyed.clone();
+    app.set_activity_ending(move || seen.get());
+    assert!(!app.ends_with_activity());
+    // A destroyed activity has no window: the check does not wait for one.
+    app.suspend();
+    destroyed.set(true);
+    assert!(app.ends_with_activity());
+}
+
+#[test]
 fn back_on_the_library_ends_the_app() {
     let (mut app, _, _) = launcher(2);
     assert!(!app.exit_requested());
@@ -7538,7 +7552,9 @@ fn a_change_of_language_is_read_while_the_app_runs() {
         .lines()
         .find(|line| line.starts_with("config_changes"))
         .expect("the activity's config_changes");
-    assert!(declared.contains("locale|layoutDirection|"));
+    for kind in ["locale", "layoutDirection"] {
+        assert!(declared.split(['"', '|']).any(|named| named == kind), "{kind}");
+    }
 
     let mut app = app();
     let reads = std::rc::Rc::new(std::cell::Cell::new(0));

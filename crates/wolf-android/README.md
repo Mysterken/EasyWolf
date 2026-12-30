@@ -50,6 +50,15 @@
 | [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |
 | [`preferences.rs`](src/preferences.rs) | Persistent Android user settings and audio presets |
 
+### One activity per process
+
+The process ends with its activity. winit builds one event loop per process and does not end it
+when the activity is destroyed, while Android's main thread waits in `onDestroy` for the native
+thread. So `EasyWolfActivity.onDestroy` tells the app, which writes its settings and returns, and
+`ProcessEnd` ends the process after one second if it has not. A relaunch of the activity on screen
+starts the app again, at most once in three seconds (`RestartRule`). The manifest's
+`config_changes` names every kind of change, so that few of them relaunch it.
+
 ## Building & Packaging from Source
 
 Always package Android APKs with `tools/package_apk.py` (or the `just apk*` recipes). Running `cargo apk build` directly omits `classes.dex` (`EasyWolfActivity`) and `assets/soundfont.sf2`, so a raw `cargo-apk` output will not start.

@@ -87,6 +87,11 @@ changes on every system.
 
 ## Fixed
 
+- On Android, EasyWolf no longer stops answering ("EasyWolf isn't responding")
+  when the system rebuilds its screen, for example after a theme change. Most
+  changes, the font size among them, no longer rebuild it. When one still does,
+  EasyWolf starts again at the library, and a running game loses what you had
+  not saved.
 - Text and windows that slide onto the screen keep all their letters, numbers
   and sides. When the graphics card draws, some could stay missing from a menu
   until it was drawn again.

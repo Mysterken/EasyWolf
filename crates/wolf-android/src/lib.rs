@@ -415,6 +415,11 @@ mod entry {
             Err(e) => log::warn!("No synthetic voice, spoken text stays unspoken: {e}"),
         }
         mobile.set_ui_font(wolf_host::FontLibrary::system_ui_font());
+        match JniPicker::new(app) {
+            Ok(activity) => mobile.set_activity_ending(move || activity.activity_ending()),
+            // The process is then ended by the Java side's limit, unsaved.
+            Err(e) => log::warn!("The app will not hear that its activity ends: {e}"),
+        }
         if mobile.is_launcher() {
             // Indexing the device's fonts takes seconds on a phone: it runs while the library is
             // on screen, and a game started at once finds it done or joins it
@@ -477,8 +482,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Err(e) = run(app, wolf_plugin::container_registry()) {
         log::error!("EasyWolf stopped: {e}");
     }
-    // Returning leaves the process alive on a dead activity glue, and the next launch reuses it
-    // and never shows: end the process so that the next start is a fresh one.
+    // One event loop can be built per process, so a later activity could not run here, and the
+    // main thread may be waiting in `onDestroy` for this one: end the process, so that the next
+    // start is a fresh one.
     log::logger().flush();
     std::process::exit(0);
 }

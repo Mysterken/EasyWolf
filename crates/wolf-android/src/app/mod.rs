@@ -284,6 +284,8 @@ pub struct MobileApp {
     /// ([`crate::system_ui::safe_inset_top`]); read with the bars.
     /// Reads the device's language again ([`Self::set_locale`]).
     follow_locale: Option<Box<dyn Fn()>>,
+    /// True once the activity is being destroyed ([`Self::set_activity_ending`]).
+    activity_ending: Option<Box<dyn Fn() -> bool>>,
     safe_top: Option<Box<dyn Fn() -> u32>>,
     /// Keeps the screen on or lets it sleep ([`crate::system_ui::set_keep_screen_on`]); run when
     /// what the pack and the screen ask for changes.
@@ -450,6 +452,7 @@ impl MobileApp {
             exit_requested: false,
             system_ui: None,
             follow_locale: None,
+            activity_ending: None,
             safe_top: None,
             keep_screen_on: None,
             keep_screen_on_applied: None,
@@ -507,6 +510,21 @@ impl MobileApp {
     /// Sets what reads the device's language again, run when the configuration changes.
     pub fn set_locale(&mut self, follow: impl Fn() + 'static) {
         self.follow_locale = Some(Box::new(follow));
+    }
+
+    /// Sets what tells that the activity is being destroyed. The event loop ends itself then:
+    /// winit does not end it, and Android waits in `onDestroy` until it has ended.
+    pub fn set_activity_ending(&mut self, ending: impl Fn() -> bool + 'static) {
+        self.activity_ending = Some(Box::new(ending));
+    }
+
+    /// True once the activity is being destroyed; the settings are written then, as on a pause.
+    fn ends_with_activity(&mut self) -> bool {
+        let ending = self.activity_ending.as_ref().is_some_and(|ending| ending());
+        if ending {
+            self.flush_settings();
+        }
+        ending
     }
 
     /// The device's configuration changed while the app runs, its language maybe: the menus
@@ -730,6 +748,11 @@ impl ApplicationHandler for MobileApp {
     /// Runs the ticks that are due, requests a redraw if any ran, and sleeps
     /// until the next one. With no window the loop just waits for `Resumed`.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // First: a destroyed activity has no window left.
+        if self.ends_with_activity() {
+            event_loop.exit();
+            return;
+        }
         if self.presenter.is_none() {
             event_loop.set_control_flow(self.background_flow());
             return;

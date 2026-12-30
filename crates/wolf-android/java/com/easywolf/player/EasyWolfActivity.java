@@ -69,6 +69,9 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
     /** The device has no text-to-speech, or the activity is ending. */
     private static final int SPEECH_UNAVAILABLE = 2;
 
+    /** The activity is being destroyed; read from the native thread. */
+    private volatile boolean ending;
+
     /** The system's text-to-speech; null before {@link #onCreate} and once shut down. */
     private TextToSpeech speech;
     private int speechState = SPEECH_STARTING;
@@ -127,8 +130,16 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
 
     @Override
     protected void onDestroy() {
+        // Set before super.onDestroy() wakes the native side, which then saves and closes.
+        ending = true;
+        ProcessEnd.begin(this);
         shutdownSpeech();
         super.onDestroy();
+    }
+
+    /** True once the activity is being destroyed. */
+    public boolean isEnding() {
+        return ending;
     }
 
     /** Called by the app when its screen changes between the launcher and a game. */

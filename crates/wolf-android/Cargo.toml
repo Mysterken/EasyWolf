@@ -100,8 +100,10 @@ assets = "assets"
 # APK is built with its own title and icon in the same files (`tools/package_apk.py`).
 resources = "res"
 
-# Folding or unfolding changes the screen size and layout; handling them here
-# keeps Android from relaunching the NativeActivity.
+# The activity names every kind of configuration change it can, so that Android keeps it rather
+# than relaunching it: a relaunch ends the process (java/, `ProcessEnd`) and a running game with
+# it. The text is sized from the screen's density alone, so the system's font size and weight
+# change nothing.
 [package.metadata.android.application]
 label = "@string/app_name"
 # cargo-apk has no key for the round variant (`ic_launcher_round.xml` in `res` is not named).
@@ -122,7 +124,7 @@ name = "com.easywolf.player.EasyWolfActivity"
 # `tools/package_apk.py` puts `sensorLandscape` here for an APK packaged with one game, which the
 # activity leaves alone, and this line back afterwards.
 orientation = "fullUser"
-config_changes = "locale|layoutDirection|orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+config_changes = "mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|fontScale|grammaticalGender|fontWeightAdjustment"
 # Tapping the launcher icon while a game runs brings the running task back instead of starting a
 # new activity that resets it to the library; `tools/package_apk.py` checks both in the manifest.
 launch_mode = "singleTask"

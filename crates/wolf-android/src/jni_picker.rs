@@ -168,6 +168,17 @@ impl JniPicker {
     }
 }
 
+impl JniPicker {
+    /// True once the activity is being destroyed.
+    pub(crate) fn activity_ending(&self) -> bool {
+        self.call(|env, activity| {
+            env.call_method(activity, jni_str!("isEnding"), jni_sig!("()Z"), &[])?
+                .z()
+        })
+        .unwrap_or(false)
+    }
+}
+
 impl Picker for JniPicker {
     fn can_pin_shortcuts(&self) -> bool {
         self.call(|env, activity| {
