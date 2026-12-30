@@ -287,6 +287,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # Some tool tests run cargo, and they run side by side: without this, each would install
+      # the toolchain at the same time and break the others' copy.
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
       - run: python3 tools/lint_boundaries.py
       - run: python3 tools/lint_complexity.py
       - name: Python tool tests
