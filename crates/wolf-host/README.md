@@ -28,6 +28,7 @@
 | [`custom_controls`](src/custom_controls/), [`game_controls`](src/game_controls.rs) | Per-game keyboard/gamepad remapping, Hold/Toggle latching, touch layout editor state, and `controls.toml` persistence | `CustomControlsProfile`, `ControlTarget`, `TouchControlSpec`, `GamepadBinding`, `ButtonLatch` |
 | [`pack_config`](src/pack_config.rs) | Commercial distribution manifest (`easywolf.toml`), presets, locked settings, Quick Actions, and embedded trailer parsing | `PackConfig`, `PackPreset`, `UiOverrides`, `DesktopWindowConfig` |
 | [`perf_hint`](src/perf_hint.rs) | Frame work reports to the OS scheduler (Android ADPF) | `PerformanceHint`, `NoHint`, `frame_work` |
+| [`pipeline_cache`](src/pipeline_cache.rs) | The GPU driver's compiled pipelines, kept between runs (feature `gpu`) | `PipelineCacheFile` |
 | [`containers`](src/containers.rs) | Archive registry (`.zip`, `.7z`, `.rar`, `.wolf`) & key config | `ContainerRegistry`, `ContainerProvider`, `ArchiveKeyConfig`, `ArchiveNames` (the archive names name-only checks ask about) |
 | [`container_keys`](src/container_keys.rs) | Where a container was found: its game's executables and the files beside it | `ContainerContext`, `ContainerSiblings`, `GameExecutables` |
 | [`saves`](src/saves.rs), [`save_history`](src/save_history.rs) | Save export, import and undo; earlier copies of the save files a game writes over, kept beside its `Save` folder and restored from the Saves Manager (native only) | `SaveStore`, `SaveHistory`, `KeptSave` |

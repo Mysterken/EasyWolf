@@ -84,6 +84,8 @@ changes on every system.
 - On Android the library appears at once, however many games it holds: it shows
   the list as you left it and checks it for added, removed or changed games
   meanwhile. Listing the games is also much quicker on every system.
+- On Android a game starts sooner: the graphics are set up while it is read, and
+  what the graphics driver prepares is kept for the next time.
 
 ## Fixed
 
