@@ -23,5 +23,9 @@ wolf-text = { path = "../wolf-text", features = ["table"] }
 wolf-text = { path = "../wolf-text", features = ["table"] }
 skrifa = "0.50"
 
+# `i-slint-core` is only there to switch on its `unicode` feature.
+[package.metadata.cargo-machete]
+ignored = ["i-slint-core"]
+
 [lints]
 workspace = true
