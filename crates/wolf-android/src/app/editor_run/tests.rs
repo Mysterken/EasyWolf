@@ -1,6 +1,9 @@
 use pretty_assertions::assert_eq;
 use wolf_core::InputSnapshot;
+use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, PictureSource};
 use wolf_host::AssetLoader;
+use wolf_render::gpu::{GpuRenderer, headless_device};
+use wolf_render::{Color, Texture};
 
 use super::*;
 use wolf_host_ui::EditorEvent;
@@ -168,4 +171,51 @@ fn every_tap_on_the_label_asks_for_the_keyboard() {
         app.editor.as_mut().unwrap().state.event(EditorEvent::Label);
         assert_eq!(app.keyboard_change(), Some(true));
     }
+}
+
+/// The phone draws the game on its graphics card and leaves the CPU's frame as it was, so the
+/// chooser has to fetch the card's frame for its small pictures of the game.
+#[test]
+fn the_preset_pictures_show_the_frame_the_graphics_card_drew() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut app = editing();
+    app.host
+        .attach_gpu_renderer(GpuRenderer::new(&device, &queue));
+    let white = Texture::from_rgba(320, 240, vec![Color::WHITE; 320 * 240]).unwrap();
+    app.host
+        .picture_textures_mut()
+        .insert("Picture/A.png".to_owned(), white);
+    app.host.events.world.pictures.apply(PictureCommand {
+        ids: (1, 1),
+        delay: 0,
+        action: PictureAction::Show {
+            source: PictureSource::File("Picture/A.png".to_owned()),
+            change: PictureChange::default(),
+        },
+    });
+    app.host.render();
+    assert!(app.host.gpu_frame().is_some(), "the card drew the frame");
+
+    let outcome = app
+        .editor
+        .as_mut()
+        .unwrap()
+        .state
+        .event(EditorEvent::Presets);
+    app.after_editor(outcome);
+
+    let picture = run(&app)
+        .state
+        .chrome()
+        .popup
+        .and_then(|popup| popup.picture)
+        .expect("a picture");
+    let white = picture.rgba.chunks(4).filter(|p| p[0] > 200).count();
+    assert!(
+        white * 2 > picture.rgba.len() / 4,
+        "{white} of {} pixels are bright",
+        picture.rgba.len() / 4
+    );
 }

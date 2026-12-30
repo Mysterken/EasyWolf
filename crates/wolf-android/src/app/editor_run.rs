@@ -323,6 +323,9 @@ impl MobileApp {
 
     /// The game's last frame at [`PICTURE_WIDTH`], with where a sideways window would draw it.
     fn paused_picture(&mut self) -> Option<EditorPicture> {
+        // The graphics card draws the game on a phone and leaves the CPU's frame as it was:
+        // fetch the card's before reading it.
+        self.host.sync_cpu_frame();
         let frame = self.host.presentation();
         if frame.width == 0 || frame.height == 0 {
             return None;
