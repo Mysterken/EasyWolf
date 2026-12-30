@@ -284,6 +284,11 @@ impl DesktopApp {
     /// took to draw this redraw, when it was drawn, and `locked` whether the ticks follow
     /// the display.
     fn present_frame(&mut self, rendered: Option<Duration>, locked: bool) {
+        // The list of moments can be opened by ways that change no setting: it is told the
+        // time before it is first drawn, or it dates them as of 1970, in UTC.
+        if self.session.panel().is_some() {
+            self.stamp_moment_time();
+        }
         let Some(presenter) = &mut self.presenter else {
             return;
         };

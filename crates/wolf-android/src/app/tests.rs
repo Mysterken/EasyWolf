@@ -7482,6 +7482,16 @@ fn an_earlier_copy_of_a_save_is_restored_after_asking() {
 }
 
 #[test]
+fn a_panel_opened_without_a_change_is_drawn_with_the_time_of_now() {
+    let mut app = app();
+    assert_eq!(app.session.moment_time(), (0, 0), "nothing has told it yet");
+    // As the quick bar opens it: no setting is touched.
+    assert!(app.session.open_panel(PlayPanelKind::Messages));
+    app.redraw_game();
+    assert!(app.session.moment_time().0 > 0);
+}
+
+#[test]
 fn a_controller_opens_the_panels_and_back_closes_them() {
     let pad_key = |code| Key::Unidentified(NativeKey::Android(code));
     let mut app = app();

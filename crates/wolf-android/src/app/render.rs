@@ -113,6 +113,11 @@ impl MobileApp {
                 top,
             );
         }
+        // The list of moments can be opened by ways that change no setting: it is told the
+        // time before it is first drawn, or it dates them as of 1970, in UTC.
+        if self.session.panel().is_some() {
+            self.stamp_moment_time();
+        }
         self.draw_game_frame();
         let Some(presenter) = &mut self.presenter else {
             return;

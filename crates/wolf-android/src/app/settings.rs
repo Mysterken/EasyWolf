@@ -216,7 +216,7 @@ impl MobileApp {
     }
 
     /// Tells the session the time: what a new moment is stamped with.
-    fn stamp_moment_time(&mut self) {
+    pub(super) fn stamp_moment_time(&mut self) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();

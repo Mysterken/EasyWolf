@@ -264,6 +264,11 @@ impl Runner {
         self.overlay_size = (width, height);
         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
         let stats = self.host.overlay_stats(detailed);
+        // The list of moments can be opened by ways that change no setting: it is told the
+        // time before it is first drawn, or it dates them as of 1970, in UTC.
+        if self.session.panel().is_some() {
+            self.stamp_moment_time();
+        }
         let layer = self
             .session
             .compose_with_host(width, height, &stats, Some(&self.host));

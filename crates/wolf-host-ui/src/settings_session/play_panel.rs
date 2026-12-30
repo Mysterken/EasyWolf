@@ -312,6 +312,11 @@ impl SettingsSession {
         self.panels.clock = (now_ms, utc_offset);
     }
 
+    /// The time last told by [`Self::set_moment_time`].
+    pub fn moment_time(&self) -> (u64, i32) {
+        self.panels.clock
+    }
+
     /// Whether this build and game have `panel`: what its button and keys are shown for.
     pub fn panel_allowed(&self, panel: PlayPanelKind) -> bool {
         match panel {
