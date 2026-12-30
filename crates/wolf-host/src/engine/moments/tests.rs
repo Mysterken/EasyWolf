@@ -53,6 +53,19 @@ fn kept_automatically(files: &Files) -> usize {
 }
 
 #[test]
+fn the_picture_is_the_frame_the_player_saw() {
+    // A screen of 320 x 240 or less has its windows drawn on an enlarged frame, which alone
+    // holds them.
+    let mut host = busy_game();
+    host.set_ui_scale(2);
+    run(&mut host, 30);
+    host.render();
+    let taken = host.capture_moment(1).unwrap();
+    assert_eq!(taken.frame.width, host.framebuffer.width * 2);
+    assert_eq!(taken.frame.pixels, host.shown_frame().pixels);
+}
+
+#[test]
 fn going_back_returns_to_the_moment_and_keeps_the_one_left() {
     let mut host = busy_game();
     let files = Files::default();

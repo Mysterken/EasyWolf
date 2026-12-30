@@ -74,7 +74,7 @@ impl std::error::Error for GoBackError {}
 #[derive(Debug)]
 pub struct CapturedMoment {
     header: MomentHeader,
-    frame: FrameBuffer,
+    pub(super) frame: FrameBuffer,
     state: Vec<u8>,
 }
 
@@ -155,7 +155,8 @@ impl EngineHost {
         };
         Ok(CapturedMoment {
             header,
-            frame: self.framebuffer.clone(),
+            // Not the framebuffer: at a UI scale that is the scene alone, under the windows.
+            frame: self.shown_frame().clone(),
             state: builder.finish(),
         })
     }

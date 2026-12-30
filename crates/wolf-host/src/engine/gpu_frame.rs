@@ -1675,6 +1675,27 @@ mod tests {
     }
 
     #[test]
+    fn a_moments_picture_is_the_frame_the_card_drew_windows_and_all() {
+        for aspect in [None, Some(2.0)] {
+            let Some(mut host) = host() else { return };
+            run(&mut host, 2);
+            host.set_ui_scale(2);
+            host.set_extend_aspect(aspect);
+            let picture = Texture::from_rgba(24, 24, vec![Color::RED; 24 * 24]).unwrap();
+            host.picture_textures.insert("a.png".to_owned(), picture);
+            show_file(&mut host, 1, "a.png", 10);
+            host.render();
+            let seen = gpu_pixels(&host);
+            let taken = host.capture_moment(1).unwrap();
+            assert_eq!(
+                (taken.frame.width, taken.frame.height),
+                (seen.width, seen.height)
+            );
+            assert_eq!(taken.frame.pixels, seen.pixels, "{aspect:?}");
+        }
+    }
+
+    #[test]
     fn a_display_sized_frame_reads_back_as_the_frame_at_the_games_size() {
         let Some(mut host) = host() else { return };
         open_choices(&mut host);
