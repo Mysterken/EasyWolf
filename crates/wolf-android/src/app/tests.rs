@@ -4851,6 +4851,16 @@ fn a_library_that_keeps_no_saves_offers_none() {
     assert!(rig.scene().saves_available());
 }
 
+/// The sheet's saves come with the frame that opens it: left for the next touch, they were
+/// filled in under that tap.
+#[test]
+fn a_sheet_opened_by_a_long_press_has_its_saves_before_the_next_touch() {
+    let mut rig = PatchRig::new();
+    hold_card(&mut rig.app, 0);
+    tick(&mut rig.app);
+    assert_eq!(rig.scene().saves_game(), Some(0));
+}
+
 #[test]
 fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     let mut rig = PatchRig::new();

@@ -74,6 +74,9 @@ impl MobileApp {
             scene.set_theme(settings.theme_mode, self.system_light);
             scene.advance(elapsed);
         }
+        // A long press that ran out opened a sheet: it asks for its rows now, not at the
+        // next touch.
+        self.run_launcher_events();
         self.poll_picker();
         self.poll_start();
         self.poll_import();

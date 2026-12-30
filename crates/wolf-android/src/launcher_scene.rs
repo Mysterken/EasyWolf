@@ -308,7 +308,7 @@ impl LauncherScene {
         let count = self.games.len();
         self.patch_counts.resize(count, 0);
         self.save_counts.resize(count, 0);
-        self.finger = None;
+        self.release();
         self.push_games();
     }
 
@@ -526,9 +526,9 @@ impl LauncherScene {
     /// Shows the patches of game `game` of the list, `rows` in the order they are laid (the top
     /// one first), on the patches sheet.
     pub fn show_patches(&mut self, game: usize, rows: Vec<PatchRow>) {
-        self.finger = None;
         self.patch_rows = rows;
         self.screen.show_patches(game, &self.patch_data());
+        self.drop_covered_finger();
         self.dirty = true;
     }
 
@@ -594,8 +594,8 @@ impl LauncherScene {
 
     /// Shows the saves sheet of game `game` of the list.
     pub fn show_saves(&mut self, game: usize, view: SavesView) {
-        self.finger = None;
         self.screen.show_saves(game, view.can_undo);
+        self.drop_covered_finger();
         self.list_saves(view);
         self.dirty = true;
     }
@@ -1223,6 +1223,85 @@ mod tests {
                 "{count} games: the tap on the sheet's row"
             );
         }
+    }
+
+    /// Answers the screen as the app does after a touch: a sheet that came up asks for its
+    /// saves and patches. Returns whether a game was asked for.
+    fn answer(scene: &mut LauncherScene) -> bool {
+        let mut launched = false;
+        while let Some(event) = scene.take_event() {
+            match event {
+                LauncherEvent::OpenSaves(at) => scene.show_saves(at, SavesView::default()),
+                LauncherEvent::OpenPatches(at) => scene.show_patches(at, Vec::new()),
+                LauncherEvent::Launch(_) => launched = true,
+                _ => {}
+            }
+        }
+        launched
+    }
+
+    /// On a phone the long press is as likely to run out as a finger's own movement arrives as
+    /// between two frames. The sheet's saves then come in with the finger still down, and the
+    /// next tap over the held tile started its game.
+    #[test]
+    fn a_long_press_that_runs_out_as_the_finger_moves_leaves_no_press_behind() {
+        let mut scene = scene(3);
+        scene.set_saves_available(true);
+        scene.set_patches_available(true);
+        scene.take_dirty();
+        let (x, y) = scene.spot(LauncherSpot::Card(1));
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        answer(&mut scene);
+        std::thread::sleep(Duration::from_millis(600));
+        scene.on_touch(1, TouchPhase::Moved, x, y);
+        answer(&mut scene);
+        assert!(scene.has_dialog(), "the sheet is up");
+        scene.on_touch(1, TouchPhase::Ended, x, y);
+        answer(&mut scene);
+        scene.take_dirty();
+
+        // Over the held tile, under the sheet.
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        let mut launched = answer(&mut scene);
+        scene.on_touch(1, TouchPhase::Ended, x, y);
+        launched |= answer(&mut scene);
+        assert!(!launched, "the tap went to the card under the sheet");
+    }
+
+    #[test]
+    fn a_sheet_filled_while_a_finger_is_on_it_keeps_the_finger() {
+        let mut scene = scene(3);
+        scene.show_saves(1, SavesView::default());
+        scene.take_dirty();
+        let (x, y) = scene.spot(LauncherSpot::FavoriteRow);
+        while scene.take_event().is_some() {}
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        scene.show_saves(1, SavesView::default());
+        scene.show_patches(1, Vec::new());
+        scene.on_touch(1, TouchPhase::Ended, x, y);
+        let events: Vec<LauncherEvent> = std::iter::from_fn(|| scene.take_event()).collect();
+        assert!(
+            events.contains(&LauncherEvent::ToggleFavorite(1)),
+            "the tap was lost: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_library_read_again_under_a_finger_on_a_sheet_leaves_no_press_behind() {
+        let mut scene = scene(3);
+        scene.show_saves(1, SavesView::default());
+        scene.take_dirty();
+        let row = scene.spot(LauncherSpot::FavoriteRow);
+        scene.on_touch(1, TouchPhase::Started, row.0, row.1);
+        scene.set_games(scene.games().to_vec());
+        assert!(scene.has_dialog(), "the sheet stays up");
+        scene.on_touch(1, TouchPhase::Ended, row.0, row.1);
+        scene.take_dirty();
+        while scene.take_event().is_some() {}
+
+        // Away from the row that was held: the press must not still be that row's.
+        tap(&mut scene, LauncherSpot::Play);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::Launch(1)));
     }
 
     #[test]
