@@ -87,6 +87,9 @@ changes on every system.
 
 ## Fixed
 
+- Text and windows that slide onto the screen keep all their letters, numbers
+  and sides. When the graphics card draws, some could stay missing from a menu
+  until it was drawn again.
 - Your volume, key and screen filter settings stay after a game returns to its
   title screen or restarts itself. They were set back to the defaults and could
   be saved that way. After a restart, touch menus, no clip and the memory limit

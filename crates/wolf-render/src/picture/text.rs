@@ -295,6 +295,57 @@ fn blend_square(canvas: &mut FrameBuffer, (left, top): (u32, u32), size: u32, co
     }
 }
 
+/// The box, relative to the text's top-left, that holds what `laid_out` draws: `(left, top,
+/// right, bottom)`, `None` when nothing is drawn. Each character has its own square, grown by
+/// a quarter for a glyph that leans out of it and by the border and shadow. A blank has none, so
+/// the box is where the letters are rather than the whole layout box.
+pub(super) fn ink_bounds(
+    laid_out: TextView<'_>,
+    fonts: &FontEngine,
+) -> Option<(i64, i64, i64, i64)> {
+    let shadow = i64::from(fonts.shadow_distance());
+    let square = |(x, y): (i32, i32), size: i32, (w, h): (i64, i64), border: i64| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let lean = i64::from(size.max(0)) / 4 + border;
+        (
+            x - lean,
+            y - lean,
+            x + w + lean + shadow,
+            y + h + lean + shadow,
+        )
+    };
+    let border = |width: u8| i64::from(width.min(MAX_BORDER_WIDTH));
+    let widest = laid_out
+        .glyphs
+        .iter()
+        .map(|glyph| border(glyph.style.border_width))
+        .max()
+        .unwrap_or(0);
+    let glyphs = laid_out
+        .glyphs
+        .iter()
+        .filter(|glyph| !glyph.c.is_whitespace())
+        .map(|glyph| {
+            let side = i64::from(glyph.size.max(0));
+            let border = border(glyph.style.border_width);
+            square((glyph.x, glyph.y), glyph.size, (side, side), border)
+        });
+    let rubies = laid_out.rubies.iter().map(|ruby| {
+        let side = i64::from(ruby.size.max(0));
+        let along = ruby.offsets.iter().copied().max().unwrap_or(0);
+        let width = side + i64::from(along.max(0));
+        square((ruby.x, ruby.y), ruby.size, (width, side), widest)
+    });
+    let images = laid_out.images.iter().map(|image| {
+        let size = (i64::from(image.width), i64::from(image.height));
+        square((image.x, image.y), 0, size, 0)
+    });
+    glyphs
+        .chain(rubies)
+        .chain(images)
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+}
+
 /// How far a stroke of `laid_out` can reach past its layout box on any side:
 /// a glyph's size (a large glyph's outline rises above or hangs below the
 /// line, and the box is only as tall as the line), plus the widest border

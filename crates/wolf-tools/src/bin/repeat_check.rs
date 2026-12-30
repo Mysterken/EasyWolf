@@ -7,7 +7,7 @@
 //! ```
 //!
 //! The inputs are fixed by the tick: the confirm key now and then, a direction held for a while,
-//! the cancel key for the menu. Prints how many frames were left out, and fails at the first
+//! and the menu opened, closed and opened again after a pause. Prints how many frames were left out, and fails at the first
 //! stale frame. A game whose two runs differ from each other (one that reads the real clock)
 //! cannot be judged this way and is reported as such.
 //!
@@ -30,16 +30,21 @@ const TICKS: u32 = 7200;
 
 /// The inputs of `tick`.
 fn input(tick: u32) -> InputSnapshot {
+    // Every fifteen seconds the menu is opened, closed, and opened again after longer than the
+    // renderer keeps a picture it has not drawn: what slides in is then drawn from nothing,
+    // part way onto the screen. Nothing else is pressed meanwhile.
+    let phase = tick % 900;
+    let in_menu = (500..860).contains(&phase);
     // A direction for half a second in every two, a different one each time.
-    let walking = tick % 120 < 30;
+    let walking = !in_menu && tick % 120 < 30;
     let direction = (tick / 120).wrapping_mul(7) % 4;
     InputSnapshot {
         up: walking && direction == 0,
         down: walking && direction == 1,
         left: walking && direction == 2,
         right: walking && direction == 3,
-        action: tick % 45 == 44,
-        cancel: tick % 900 == 700,
+        action: !in_menu && tick % 45 == 44,
+        cancel: matches!(phase, 520 | 580 | 780 | 840),
         ..InputSnapshot::default()
     }
 }
