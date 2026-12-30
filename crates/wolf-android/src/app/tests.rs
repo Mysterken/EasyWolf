@@ -7553,7 +7553,10 @@ fn a_change_of_language_is_read_while_the_app_runs() {
         .find(|line| line.starts_with("config_changes"))
         .expect("the activity's config_changes");
     for kind in ["locale", "layoutDirection"] {
-        assert!(declared.split(['"', '|']).any(|named| named == kind), "{kind}");
+        assert!(
+            declared.split(['"', '|']).any(|named| named == kind),
+            "{kind}"
+        );
     }
 
     let mut app = app();
