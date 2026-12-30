@@ -500,20 +500,15 @@
     .dpad-hub,
     .dpad-knob {
       display: none;
+      background: var(--pad-glass);
+      border: 1px solid var(--pad-edge);
+      box-shadow: inset 0 1px 0 var(--pad-spec);
+      transition: transform 60ms ease-out, background-color 60ms ease-out;
     }
 
     :root[data-dpad-style="cross_4way"] .dpad-disc,
     :root[data-dpad-style="joystick"] .dpad-disc {
       display: none;
-    }
-
-    .dpad-arm,
-    .dpad-hub,
-    .dpad-knob {
-      background: var(--pad-glass);
-      border: 1px solid var(--pad-edge);
-      box-shadow: inset 0 1px 0 var(--pad-spec);
-      transition: transform 60ms ease-out, background-color 60ms ease-out;
     }
 
     @supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
@@ -639,6 +634,14 @@
       position: absolute;
       width: var(--btn);
       height: var(--btn);
+      margin: 0;
+      padding: 0;
+      border: 1.5px solid var(--pad-ring);
+      border-radius: 50%;
+      background: var(--pad-disc);
+      color: var(--pad-ink);
+      font: 600 calc(var(--btn) * 0.33) / 1 system-ui, sans-serif;
+      transition: transform 60ms ease-out, background-color 60ms ease-out;
     }
 
     /* The Shift arrow, the same path as the native apps draw. */
@@ -756,17 +759,6 @@
     :root[data-pad-buttons="three"] .buttons button[data-button="dash"] {
       visibility: hidden;
       pointer-events: none;
-    }
-
-    .buttons button {
-      margin: 0;
-      padding: 0;
-      border: 1.5px solid var(--pad-ring);
-      border-radius: 50%;
-      background: var(--pad-disc);
-      color: var(--pad-ink);
-      font: 600 calc(var(--btn) * 0.33) / 1 system-ui, sans-serif;
-      transition: transform 60ms ease-out, background-color 60ms ease-out;
     }
 
     /* The game's input box takes the keyboard through this hidden input,
