@@ -377,6 +377,15 @@ impl MobileApp {
             self.screen.0,
             self.screen.1,
         )
+        .below(self.game_top(), self.screen.0, self.screen.1)
+    }
+
+    /// The row the game starts at or below on an upright screen with room to spare: under the
+    /// camera hole and the closed handle of the quick bar, which would else cover the top of the
+    /// game's own menus. The touch controls are placed against the screen and do not move.
+    pub(super) fn game_top(&self) -> u32 {
+        self.session
+            .quick_bar_closed_height(self.screen.0, self.screen.1)
     }
 
     /// Gives the host the shape of the screen when "Extend Map" is on, so it draws the map out

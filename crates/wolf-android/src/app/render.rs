@@ -103,12 +103,14 @@ impl MobileApp {
     pub(super) fn redraw_game(&mut self) {
         self.sync_extend_aspect();
         // Before the frame is drawn: its display size follows where the presenter places it.
+        let top = self.game_top();
         if let Some(presenter) = &mut self.presenter {
             let settings = self.session.settings();
             presenter.set_display(
                 settings.scale_mode,
                 settings.portrait_position,
                 settings.filter_mode,
+                top,
             );
         }
         self.draw_game_frame();

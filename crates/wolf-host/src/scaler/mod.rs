@@ -166,6 +166,19 @@ impl Viewport {
         }
     }
 
+    /// This viewport moved down to start at row `top`, or as near to it as the room under it
+    /// allows, on a screen taller than wide: a phone held upright keeps the game clear of what
+    /// hangs from the top edge. A viewport that already starts lower, one that fills the
+    /// screen's height and any viewport on a wider screen stay where they are.
+    #[must_use]
+    pub fn below(mut self, top: u32, screen_width: u32, screen_height: u32) -> Self {
+        if screen_height > screen_width {
+            let lowest = screen_height.saturating_sub(self.height);
+            self.y = self.y.max(top.min(lowest));
+        }
+        self
+    }
+
     /// The viewport as the rectangle the pointer is mapped through.
     pub fn rect(&self) -> ViewRect {
         ViewRect::from_pixels(
@@ -198,6 +211,7 @@ pub fn blit_framebuffer(
     blit_framebuffer_mode(
         ScaleMode::AspectFit,
         PortraitPosition::Center,
+        0,
         src,
         dst,
         dst_width,
@@ -206,10 +220,11 @@ pub fn blit_framebuffer(
 }
 
 /// [`blit_framebuffer`] placing the frame as the player's scale `mode` says
-/// ([`Viewport::for_mode`]).
+/// ([`Viewport::for_mode`]), no higher than row `top` where there is room ([`Viewport::below`]).
 pub fn blit_framebuffer_mode(
     mode: ScaleMode,
     portrait: PortraitPosition,
+    top: u32,
     src: &FrameBuffer,
     dst: &mut [u32],
     dst_width: u32,
@@ -226,7 +241,8 @@ pub fn blit_framebuffer_mode(
     if src.pixels.len() < sw * sh {
         return empty;
     }
-    let viewport = Viewport::for_mode(mode, portrait, src.width, src.height, dst_width, dst_height);
+    let viewport = Viewport::for_mode(mode, portrait, src.width, src.height, dst_width, dst_height)
+        .below(top, dst_width, dst_height);
     if viewport.width == 0 {
         return viewport;
     }
@@ -581,6 +597,26 @@ mod tests {
     }
 
     #[test]
+    fn an_upright_screen_moves_the_game_below_the_top_bar_only_where_there_is_room() {
+        let place = |mode, portrait, sw, sh| Viewport::for_mode(mode, portrait, 640, 480, sw, sh);
+        // A tall phone: 4:3 is 810 rows of 2400, and starts 48 rows down.
+        let tall = place(ScaleMode::AspectFit, PortraitPosition::Top, 1080, 2400);
+        assert_eq!(tall.y, 48);
+        assert_eq!(tall.below(126, 1080, 2400), Viewport { y: 126, ..tall });
+        // Already lower than asked: nothing moves.
+        let centered = place(ScaleMode::AspectFit, PortraitPosition::Center, 1080, 2400);
+        assert_eq!(centered.below(126, 1080, 2400), centered);
+        // Less room than asked: as low as the screen allows. None: it stays.
+        let close = place(ScaleMode::AspectFit, PortraitPosition::Top, 400, 401);
+        assert_eq!(close.below(126, 400, 401).y, 101);
+        let full = place(ScaleMode::Stretch, PortraitPosition::Top, 1080, 2400);
+        assert_eq!(full.below(126, 1080, 2400), full);
+        // Sideways stays as it is, though the game has room under it.
+        let sideways = place(ScaleMode::IntegerScale, PortraitPosition::Top, 2400, 1080);
+        assert_eq!(sideways.below(126, 2400, 1080), sideways);
+    }
+
+    #[test]
     fn a_portrait_screen_pins_the_game_to_the_top_when_asked_and_centers_it_otherwise() {
         let top = |mode, sw, sh| Viewport::for_mode(mode, PortraitPosition::Top, 640, 480, sw, sh);
         let center =
@@ -630,6 +666,7 @@ mod tests {
         let v = blit_framebuffer_mode(
             ScaleMode::AspectFit,
             PortraitPosition::Top,
+            0,
             &quad(),
             &mut dst,
             20,
@@ -685,6 +722,7 @@ mod tests {
         let v = blit_framebuffer_mode(
             ScaleMode::Stretch,
             PortraitPosition::Top,
+            0,
             &quad(),
             &mut dst,
             6,
@@ -697,6 +735,7 @@ mod tests {
         blit_framebuffer_mode(
             ScaleMode::AspectFit,
             PortraitPosition::Center,
+            0,
             &quad(),
             &mut fitted,
             6,

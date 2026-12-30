@@ -140,6 +140,8 @@ pub(crate) struct Presenter {
     /// follows both; the CPU path places the frame as asked and copies the nearest texel.
     scale_mode: ScaleMode,
     portrait_position: PortraitPosition,
+    /// The row the game starts at or below on an upright screen.
+    game_top: u32,
     filter_mode: FilterMode,
     /// How the GPU presents a frame (the player's vsync setting); the CPU path has no choice.
     vsync_mode: VsyncMode,
@@ -166,6 +168,7 @@ impl Presenter {
             gpu_rebuilds: 0,
             scale_mode: ScaleMode::default(),
             portrait_position: PortraitPosition::default(),
+            game_top: 0,
             filter_mode: FilterMode::default(),
             vsync_mode: VsyncMode::default(),
             frame_rate: None,
@@ -178,19 +181,21 @@ impl Presenter {
     }
 
     /// Shows the game's frame placed by `scale` (and, on a portrait screen, by `portrait`) and
-    /// sampled by `filter` from the next frame on (the player's settings). Cheap enough to give
-    /// on every frame.
+    /// sampled by `filter` from the next frame on (the player's settings), starting no higher
+    /// than row `top` where there is room. Cheap enough to give on every frame.
     pub(crate) fn set_display(
         &mut self,
         scale: ScaleMode,
         portrait: PortraitPosition,
         filter: FilterMode,
+        top: u32,
     ) {
+        self.game_top = top;
         self.scale_mode = scale;
         self.portrait_position = portrait;
         self.filter_mode = filter;
         if let Backend::Gpu(gpu) = &mut self.backend {
-            gpu.set_display(scale, portrait, filter);
+            gpu.set_display(scale, portrait, filter, top);
         }
     }
 
@@ -333,7 +338,12 @@ impl Presenter {
                 gpu.summary()
             );
             self.backend = Backend::Gpu(Box::new(gpu));
-            self.set_display(self.scale_mode, self.portrait_position, self.filter_mode);
+            self.set_display(
+                self.scale_mode,
+                self.portrait_position,
+                self.filter_mode,
+                self.game_top,
+            );
             self.set_vsync(self.vsync_mode);
         } else {
             self.use_cpu();
@@ -391,12 +401,16 @@ impl Presenter {
                 ),
             },
             Backend::Soft(soft) => {
-                let (scale, portrait, filter) =
-                    (self.scale_mode, self.portrait_position, self.filter_mode);
+                let (scale, portrait, filter, top) = (
+                    self.scale_mode,
+                    self.portrait_position,
+                    self.filter_mode,
+                    self.game_top,
+                );
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
                     let frame = host.shown_frame();
                     let viewport =
-                        blit_framebuffer_mode(scale, portrait, frame, buffer, width, height);
+                        blit_framebuffer_mode(scale, portrait, top, frame, buffer, width, height);
                     apply_filter_effect(
                         filter,
                         (frame.width, frame.height),

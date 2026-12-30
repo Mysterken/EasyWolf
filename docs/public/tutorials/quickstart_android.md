@@ -84,7 +84,7 @@ Fine-tune touch gestures in **Settings → Touch**:
 
 - **Swipe Sensitivity** (`4 mm` to `16 mm`, default `8 mm`): Distance required for one menu step.
 
-- **Quick Actions** (on by default): A small handle at the middle of the top edge. Tap it or pull it down to open it; tap the handle again or push up to close it. It holds **Settings**, **Save**, **Messages**, **Fast** (fast-forward), **Skip** (text skip), **SUB**, and up to four extra keys the game uses. It stays open after **Fast** or **Skip** and closes when you open Settings, Save or Messages. It shows with or without the on-screen gamepad. To hide it, turn off **Settings → Touch → Quick Actions**, or do the same in one game's **Game Settings**.
+- **Quick Actions** (on by default): A small handle at the middle of the top edge. Tap it or pull it down to open it; tap the handle again or push up to close it. It holds **Settings**, **Save**, **Messages**, **Fast** (fast-forward), **Skip** (text skip), **SUB**, and up to four extra keys the game uses. It stays open after **Fast** or **Skip** and closes when you open Settings, Save or Messages. It shows with or without the on-screen gamepad. On a phone held upright, the game picture starts below the handle and the camera hole when there is room under it. To hide the handle, turn off **Settings → Touch → Quick Actions**, or do the same in one game's **Game Settings**.
 
 ### On-Screen Gamepad and Live Touch Layout Editor
 

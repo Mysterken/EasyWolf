@@ -113,6 +113,21 @@ impl FrameUniforms {
         }
     }
 
+    /// The same placement moved down to start at row `top` where the screen has room
+    /// ([`Viewport::below`]).
+    #[must_use]
+    pub fn with_top(mut self, top: u32) -> Self {
+        let [x, y, width, height] = self.viewport;
+        let placed = Viewport {
+            x,
+            y,
+            width,
+            height,
+        };
+        self.viewport[1] = placed.below(top, self.target[0], self.target[1]).y;
+        self
+    }
+
     /// The same placement read from a texture holding red, green, blue when `rgb` (a frame the
     /// scene renderer drew), else blue, green, red.
     #[must_use]
@@ -458,6 +473,9 @@ mod tests {
     use wolf_host::scaler::{blit_framebuffer, blit_framebuffer_mode, to_surface_pixel};
     use wolf_render::Color;
 
+    /// A row below what hangs from the top edge of a phone held upright.
+    const TOP: u32 = 126;
+
     /// The inner display both ways, the outer one, and the screens the scaler's own
     /// tests worry about: whole-number fits, fractional fits and a screen smaller than
     /// the frame.
@@ -489,13 +507,19 @@ mod tests {
     }
 
     /// What the frame shader puts on the screen, pixel by pixel.
-    fn shaded(frame: &FrameBuffer, screen: (u32, u32), portrait: PortraitPosition) -> Vec<u32> {
+    fn shaded(
+        frame: &FrameBuffer,
+        screen: (u32, u32),
+        portrait: PortraitPosition,
+        top: u32,
+    ) -> Vec<u32> {
         let uniforms = FrameUniforms::new(
             (frame.width, frame.height),
             screen,
             ScaleMode::AspectFit,
             portrait,
-        );
+        )
+        .with_top(top);
         let mut packed = Vec::new();
         pack_frame(frame, &mut packed).unwrap();
         let mut out = Vec::with_capacity(screen.0 as usize * screen.1 as usize);
@@ -529,7 +553,7 @@ mod tests {
             );
             assert_eq!(uniforms.viewport(), viewport, "{screen:?}");
             assert!(
-                shaded(&frame, screen, PortraitPosition::Center) == blit,
+                shaded(&frame, screen, PortraitPosition::Center, 0) == blit,
                 "{screen:?}: pixels differ"
             );
         }
@@ -544,16 +568,18 @@ mod tests {
                 let viewport = blit_framebuffer_mode(
                     mode,
                     PortraitPosition::Top,
+                    TOP,
                     &frame,
                     &mut blit,
                     screen.0,
                     screen.1,
                 );
-                let uniforms = FrameUniforms::new((640, 480), screen, mode, PortraitPosition::Top);
+                let uniforms = FrameUniforms::new((640, 480), screen, mode, PortraitPosition::Top)
+                    .with_top(TOP);
                 assert_eq!(uniforms.viewport(), viewport, "{mode:?} {screen:?}");
                 if mode == ScaleMode::AspectFit {
                     assert!(
-                        shaded(&frame, screen, PortraitPosition::Top) == blit,
+                        shaded(&frame, screen, PortraitPosition::Top, TOP) == blit,
                         "{screen:?}: pixels differ"
                     );
                 }

@@ -474,6 +474,17 @@ impl QuickBar {
         }
     }
 
+    /// The rows from the window's top edge that the camera hole and the closed handle take at
+    /// `scale`; the hole's alone where the policy takes the island away.
+    pub fn closed_height(&self, scale: f32) -> u32 {
+        let handle = if self.policy.enabled {
+            pixels(TAB_SIZE.1 * scale)
+        } else {
+            0
+        };
+        self.safe_top + handle
+    }
+
     /// Whether the strip is open.
     pub fn is_expanded(&self) -> bool {
         self.expanded

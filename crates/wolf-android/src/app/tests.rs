@@ -185,6 +185,7 @@ fn game_view(app: &MobileApp) -> Viewport {
         app.screen.0,
         app.screen.1,
     )
+    .below(app.game_top(), app.screen.0, app.screen.1)
 }
 
 /// The screen position of logical game pixel `(x, y)`'s centre, under the
@@ -1451,10 +1452,18 @@ fn a_game_in_portrait_is_drawn_whole_and_clear_of_the_gamepad() {
         .iter()
         .map(|c| c.y - c.radius)
         .fold(f64::MAX, f64::min);
+        // Under a camera hole, where the game starts lowest.
+        let mut app = app();
+        app.on_resize(PhysicalSize::new(w, h));
+        app.session.set_safe_top(100);
         // A 4:3 and a 16:9 game.
         for (fw, fh) in [(640, 480), (1280, 720)] {
             for portrait in [PortraitPosition::Top, PortraitPosition::Center] {
-                let view = Viewport::for_mode(ScaleMode::AspectFit, portrait, fw, fh, w, h);
+                let view = Viewport::for_mode(ScaleMode::AspectFit, portrait, fw, fh, w, h).below(
+                    app.game_top(),
+                    w,
+                    h,
+                );
                 assert!(
                     view.x + view.width <= w && view.y + view.height <= h,
                     "{w}x{h}"
@@ -1467,6 +1476,32 @@ fn a_game_in_portrait_is_drawn_whole_and_clear_of_the_gamepad() {
             }
         }
     }
+}
+
+#[test]
+fn an_upright_game_starts_below_the_camera_hole_and_the_closed_handle() {
+    let mut app = rendered();
+    for (w, h) in PORTRAIT {
+        app.on_resize(PhysicalSize::new(w, h));
+        for hole in [0, 100] {
+            app.session.set_safe_top(hole);
+            let handle = app.session.quick_bar_layout(w, h).bounds;
+            assert!(
+                handle.height > hole,
+                "the closed handle reaches below the hole"
+            );
+            let view = app.game_viewport();
+            assert!(
+                view.y >= handle.height,
+                "{w}x{h}, hole {hole}: the game starts at {}, under the handle to {}",
+                view.y,
+                handle.height
+            );
+        }
+    }
+    // Sideways the game fills the height and stays where it is.
+    app.on_resize(PhysicalSize::new(W, H));
+    assert_eq!(app.game_viewport().y, 0);
 }
 
 #[test]

@@ -51,6 +51,12 @@ impl SettingsSession {
         )
     }
 
+    /// How far down from a window's top edge the camera hole and the closed island reach.
+    pub fn quick_bar_closed_height(&self, width: u32, height: u32) -> u32 {
+        self.quick_bar
+            .closed_height(island_scale(width, height, self.settings.ui_scale))
+    }
+
     /// How far down from a window's top edge a mouse pointer calls up the island: the height
     /// of the open island.
     pub fn quick_bar_reveal_height(&self, width: u32, height: u32) -> u32 {

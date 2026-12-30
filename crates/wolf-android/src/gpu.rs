@@ -908,6 +908,8 @@ pub struct GpuPresenter {
     scale_mode: ScaleMode,
     /// Where the game's frame sits on a portrait screen (the player's portrait position).
     portrait_position: PortraitPosition,
+    /// The row the game starts at or below on an upright screen, under the quick bar's handle.
+    game_top: u32,
     /// How the game's frame is sampled (the player's filter mode).
     filter_mode: FilterMode,
     /// The present modes the surface offers.
@@ -1042,6 +1044,7 @@ impl GpuPresenter {
             failed_frames: 0,
             scale_mode: ScaleMode::default(),
             portrait_position: PortraitPosition::default(),
+            game_top: 0,
             filter_mode: FilterMode::default(),
             supported_modes: capabilities.present_modes,
             summary: format!(
@@ -1058,13 +1061,15 @@ impl GpuPresenter {
 
     /// Shows the game's frame placed by `scale` (and, on a portrait screen, by `portrait`) and
     /// sampled by `filter` from the next frame on (the library screen is always shown one to
-    /// one). Cheap when nothing changed.
+    /// one), starting no higher than row `top` where there is room. Cheap when nothing changed.
     pub fn set_display(
         &mut self,
         scale: ScaleMode,
         portrait: PortraitPosition,
         filter: FilterMode,
+        top: u32,
     ) {
+        self.game_top = top;
         self.scale_mode = scale;
         self.portrait_position = portrait;
         self.filter_mode = filter;
@@ -1259,17 +1264,24 @@ impl GpuPresenter {
     fn draw(&mut self, shown: Shown, source: (u32, u32), logical: (u32, u32)) -> Outcome {
         let target = (self.config.width, self.config.height);
         // The library screen is drawn at the screen's size and shown as it is.
-        let (scale, portrait, filter) = match shown {
-            Shown::Game => (self.scale_mode, self.portrait_position, self.filter_mode),
+        let (scale, portrait, filter, top) = match shown {
+            Shown::Game => (
+                self.scale_mode,
+                self.portrait_position,
+                self.filter_mode,
+                self.game_top,
+            ),
             Shown::Launcher => (
                 ScaleMode::AspectFit,
                 PortraitPosition::Center,
                 FilterMode::Nearest,
+                0,
             ),
         };
         // The launcher's frame holds red first, a game's packed one blue first.
         let rgb = shown == Shown::Launcher || self.game_rgb;
         let uniforms = FrameUniforms::new(source, target, scale, portrait)
+            .with_top(top)
             .with_filter(filter)
             .with_rgb(rgb)
             .with_logical_source(logical);
