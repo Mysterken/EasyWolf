@@ -156,8 +156,11 @@ class SigningKey(unittest.TestCase):
         return "\n".join(lines)
 
     def test_only_the_android_job_uses_the_release_environment(self):
-        users = [name for name, text in jobs(RELEASE_YML).items() if "environment: release\n" in text]
-        self.assertEqual(users, ["android"])
+        lines = {name: [line.strip() for line in text.splitlines() if line.strip().startswith("environment:")]
+                 for name, text in jobs(RELEASE_YML).items()}
+        # The environment admits only master and version tags: a run elsewhere has to go without.
+        self.assertEqual({name: found for name, found in lines.items() if found}, {"android": [
+            "environment: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/master') && 'release' || '' }}"]})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the step as the Linux runner does")
     def test_a_tag_build_without_a_key_fails(self):
