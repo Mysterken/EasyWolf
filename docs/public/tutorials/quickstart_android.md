@@ -100,7 +100,7 @@ Open **Settings → Controls** while playing to customize your setup:
 
 - **Presets:** Choose **Automatic** (the buttons this game uses), **Simple** (the pad, **Z** and **X**), **Dash stays on** (tap Shift once to keep running, tap again to stop) or **Tap to walk** (no pad: tap where you want to go), or save your own named presets. Custom layouts save per game in `<game>.controls.toml`.
 
-- **Control Type:** Pick between **4-Way**, **8-Way**, **Joystick**, or **Dynamic Joystick** (anchors wherever your thumb lands).
+- **Control Type:** **Automatic**, the default, is a round pad that shows the diagonals only in games that use them. You can also pick **4-Way**, **8-Way**, **Joystick**, or **Dynamic Joystick** (anchors wherever your thumb lands).
 
 <img src="../images/android-editor.png" alt="The touch layout editor over the paused sample game, in landscape" width="600">
 
