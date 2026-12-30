@@ -69,6 +69,9 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
     /** The device has no text-to-speech, or the activity is ending. */
     private static final int SPEECH_UNAVAILABLE = 2;
 
+    /** The activity is being destroyed; read from the native thread. */
+    private volatile boolean ending;
+
     /** The system's text-to-speech; null before {@link #onCreate} and once shut down. */
     private TextToSpeech speech;
     private int speechState = SPEECH_STARTING;
@@ -94,6 +97,16 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         rotation.apply();
         super.onCreate(savedInstanceState);
         startSpeech();
+        // A restored activity still holds the intent it was first started with: not a new tap.
+        if (savedInstanceState == null) {
+            readShortcut(getIntent());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        readShortcut(intent);
     }
 
     @Override
@@ -117,8 +130,16 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
 
     @Override
     protected void onDestroy() {
+        // Set before super.onDestroy() wakes the native side, which then saves and closes.
+        ending = true;
+        ProcessEnd.begin(this);
         shutdownSpeech();
         super.onDestroy();
+    }
+
+    /** True once the activity is being destroyed. */
+    public boolean isEnding() {
+        return ending;
     }
 
     /** Called by the app when its screen changes between the launcher and a game. */
@@ -305,15 +326,15 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         }
     }
 
-    private void ensureNotificationChannel() {
+    private void ensureNotificationChannel(String name, String description) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null && manager.getNotificationChannel(CHANNEL_ID_JOBS) == null) {
                 // Low importance: a progress bar in the status bar and the drawer, no sound.
                 NotificationChannel channel = new NotificationChannel(
-                        CHANNEL_ID_JOBS, "Background Tasks", NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription("Progress of game imports and removals");
+                        CHANNEL_ID_JOBS, name, NotificationManager.IMPORTANCE_LOW);
+                channel.setDescription(description);
                 // A finished "Added ..." notification lights the app icon's badge until the game
                 // is started, so the player can tell a game is waiting.
                 channel.setShowBadge(true);
@@ -359,12 +380,14 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
      * Posts or updates the notification {@code id}. {@code max} above 0 shows a progress bar at
      * {@code progress} of {@code max}, 0 an indeterminate one with {@code ongoing} true and none
      * when it is false; an ongoing notification cannot be swiped away, a finished one can and
-     * goes when tapped.
+     * goes when tapped. {@code channelName} and {@code channelDescription} are what the system's
+     * settings call these notifications.
      */
     public void showJobNotification(
-            int id, String title, String status, int progress, int max, boolean ongoing) {
+            int id, String title, String status, int progress, int max, boolean ongoing,
+            String channelName, String channelDescription) {
         try {
-            ensureNotificationChannel();
+            ensureNotificationChannel(channelName, channelDescription);
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null) {
@@ -742,4 +765,76 @@ public class EasyWolfActivity extends NativeActivity implements TextToSpeech.OnI
         }
         return "";
     }
+
+    // Home screen shortcuts (`HomeShortcuts`). The app polls what was asked and answered.
+
+    private String shortcut;
+    private SwitchQuestion question;
+    private String switchAnswer;
+
+    private synchronized void readShortcut(Intent intent) {
+        String asked = HomeShortcuts.requested(intent);
+        if (asked != null) {
+            shortcut = asked;
+        }
+    }
+
+    public synchronized String takeShortcut() {
+        String asked = shortcut;
+        shortcut = null;
+        return asked;
+    }
+
+    public boolean canPinShortcuts() {
+        return HomeShortcuts.canPin(this);
+    }
+
+    public boolean pinShortcut(String slug, String title, int[] pixels, int width, int height) {
+        return HomeShortcuts.pin(this, slug, title, pixels, width, height);
+    }
+
+    public boolean refreshShortcut(
+            String slug, String title, int[] pixels, int width, int height) {
+        return HomeShortcuts.refresh(this, slug, title, pixels, width, height);
+    }
+
+    public void disableShortcut(String slug, String message) {
+        HomeShortcuts.disable(this, slug, message);
+    }
+
+    public String pinnedShortcuts() {
+        return HomeShortcuts.pinned(this);
+    }
+
+    public synchronized void askSwitchGame(String message, String leave, String stay) {
+        dismissSwitchQuestion();
+        question = new SwitchQuestion(this, message, leave, stay);
+        runOnUiThread(question);
+    }
+
+    public synchronized void dismissSwitchQuestion() {
+        switchAnswer = null;
+        if (question != null) {
+            question.drop();
+            question = null;
+        }
+    }
+
+    synchronized void answerSwitch(SwitchQuestion asked, boolean leave) {
+        if (asked == question) {
+            switchAnswer = leave ? "leave" : "stay";
+            question = null;
+        }
+    }
+
+    public synchronized String takeSwitchAnswer() {
+        String answer = switchAnswer;
+        switchAnswer = null;
+        return answer;
+    }
+
+    public void showToast(String message) {
+        runOnUiThread(new ToastLine(this, message));
+    }
+
 }

@@ -1,7 +1,7 @@
 //! The slow, thread-agnostic part of building an [`EngineHost`]: the window skin, the fonts and
 //! the shadow images of a game, which are read and parsed from its files. [`EnginePrep`] holds
 //! them as plain data, so a front end can make them on a worker thread while the screen stays
-//! responsive and finish the engine ([`EngineHost::from_prepared`]) on the thread that owns it.
+//! responsive and finish the engine (`from_prepared`) on the thread that owns it.
 
 use wolf_core::CompatProfile;
 use wolf_render::{FontEngine, Texture, WindowSkin};
@@ -64,6 +64,7 @@ impl EnginePrep {
         fonts.set_space_advance_half_round(loaded.system_info.compat.space_advance_half_round);
         fonts.set_ay_resets_line_height(loaded.system_info.compat.ay_resets_line_height);
         fonts.set_empty_line_skips_spacing(loaded.system_info.compat.empty_line_skips_spacing);
+        fonts.set_pen_y_records_before_move(loaded.system_info.compat.pen_y_records_before_move);
         fonts.set_line_spacing(loaded.system_info.line_spacing);
         fonts.set_resolution_multiplier(crate::engine::native_text_scale(
             u32::try_from(loaded.system_info.screen_width).unwrap_or(0),
@@ -119,9 +120,21 @@ impl EnginePrep {
 }
 
 impl EngineHost {
+    /// [`Self::add_game_fonts`] with `fonts` and, off the web, [`Self::use_system_fonts`]: the
+    /// same fonts found with the same priority, but matched to the families the game names once.
+    /// Each match reads and copies the font files it finds, which is a large part of starting.
+    pub fn add_fonts_of_game_and_system(&mut self, fonts: impl IntoIterator<Item = Vec<u8>>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.system_fonts = Some(FontLibrary::system_ref);
+        }
+        self.add_game_fonts(fonts);
+    }
+
     /// [`EngineHost::new`] with the skin, the fonts and the shadows already read ([`EnginePrep`]),
     /// so that nothing slow is left to do. `loaded` must be the game `prep` was made for.
-    pub fn from_prepared(loaded: LoadedGame, prep: EnginePrep) -> Self {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_prepared(loaded: LoadedGame, prep: EnginePrep) -> Self {
         Self::build(loaded, prep, Box::new(wolf_core::NullAudio))
     }
 }
@@ -178,6 +191,29 @@ mod tests {
         #[cfg(not(target_arch = "wasm32"))]
         prep.use_system_fonts();
         prep
+    }
+
+    #[test]
+    fn matching_the_fonts_once_settles_on_what_step_by_step_does() {
+        let files: Arc<dyn crate::GameFiles> = Arc::new(fixture());
+        let loaded = || AssetLoader::load_from(Some(files.clone()));
+        let extra = || vec![b"not a font".to_vec()];
+        let slots = |host: &EngineHost| {
+            let fonts = host.fonts.borrow();
+            let names: Vec<_> = fonts
+                .loaded_slots()
+                .into_iter()
+                .map(|slot| (slot, fonts.font_name(slot).map(str::to_owned)))
+                .collect();
+            (names, fonts.fallback_name().map(str::to_owned))
+        };
+        let mut apart = EngineHost::new(loaded());
+        apart.add_game_fonts(extra());
+        #[cfg(not(target_arch = "wasm32"))]
+        apart.use_system_fonts();
+        let mut at_once = EngineHost::new(loaded());
+        at_once.add_fonts_of_game_and_system(extra());
+        assert_eq!(slots(&at_once), slots(&apart));
     }
 
     #[test]

@@ -41,6 +41,13 @@ impl SlintOverlay {
         if self.buffer.is_empty() {
             return false;
         }
+        let japanese = wolf_text::system_language() == wolf_text::Language::Japanese;
+        self.ui.set_system_japanese(japanese);
+        if crate::slint_platform::follow_language(&self.ui.global::<wolf_ui::Tr<'_>>()) {
+            self.push_policy();
+            self.repaint_all = true;
+            self.window.request_redraw();
+        }
         let stride = self.size.0 as usize;
         let now = slint_platform::now();
         let settles = self.settles_at().is_some_and(|due| now >= due);

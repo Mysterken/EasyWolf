@@ -20,6 +20,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use wolf_text::tr;
 
 use wolf_parsers::extract_pe_icon;
 
@@ -103,39 +104,23 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refusal) => refusal.fmt(f),
-            Self::NoGame => {
-                f.write_str("No WOLF RPG game found there. Pick the game's own folder.")
-            }
-            Self::ManyGames => {
-                f.write_str("There is more than one game there. Pick the game's own folder.")
-            }
-            Self::TooManyFiles => write!(
-                f,
-                "That folder holds more than {MAX_ENTRIES} files. Pick the game's own folder."
-            ),
-            Self::AlreadyAdded(slug) => {
-                write!(f, "\"{slug}\" is already added. Remove it first.")
-            }
-            Self::NoSpace { needed, free } => write!(
-                f,
-                "Not enough free space: the game needs {} and {} is free.",
+            Self::NoGame => f.write_str(tr::messages_no_game()),
+            Self::ManyGames => f.write_str(tr::messages_many_games()),
+            Self::TooManyFiles => f.write_str(&tr::messages_game_too_many(MAX_ENTRIES)),
+            Self::AlreadyAdded(slug) => f.write_str(&tr::messages_already_added(slug)),
+            Self::NoSpace { needed, free } => f.write_str(&tr::messages_game_no_space(
                 size_text(*needed),
-                size_text(*free)
-            ),
+                size_text(*free),
+            )),
             Self::Duplicate(found) => match found.kind {
-                DuplicateKind::Exact => write!(
-                    f,
-                    "This exact game is already in your library as '{}'.",
-                    found.existing_title
-                ),
-                DuplicateKind::SameTitle => write!(
-                    f,
-                    "'{}' is already in your library (saves & patches use slug '{}').",
-                    found.existing_title, found.existing_slug
-                ),
+                DuplicateKind::Exact => f.write_str(&tr::messages_same_game(&found.existing_title)),
+                DuplicateKind::SameTitle => f.write_str(&tr::messages_same_title(
+                    &found.existing_title,
+                    &found.existing_slug,
+                )),
             },
-            Self::Cancelled => f.write_str("Cancelled."),
-            Self::Failed(why) => write!(f, "The game could not be added: {why}"),
+            Self::Cancelled => f.write_str(tr::messages_cancelled()),
+            Self::Failed(why) => f.write_str(&tr::messages_game_not_added(why)),
         }
     }
 }

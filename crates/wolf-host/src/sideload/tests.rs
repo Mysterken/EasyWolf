@@ -1971,3 +1971,24 @@ fn one_zip_entry_is_read_by_name_from_a_source() {
     assert_eq!(read_zip_file_from(source.clone(), named("c.txt")), None);
     assert_eq!(read_zip_file_from(source, |_| Some(9)), None);
 }
+
+#[test]
+fn the_saves_beside_the_data_folder_come_with_an_added_game() {
+    let listing = [
+        "Game/Data/BasicData/Game.dat",
+        "Game/Save/SaveData01.sav",
+        "Game/save/System.sav",
+        "Game/Save/notes.txt",
+        "Game/Other/SaveData02.sav",
+    ]
+    .map(str::to_owned);
+    let copied = destinations(&listing);
+    assert_eq!(
+        copied,
+        [
+            "Data/BasicData/Game.dat",
+            "Save/SaveData01.sav",
+            "Save/System.sav"
+        ]
+    );
+}

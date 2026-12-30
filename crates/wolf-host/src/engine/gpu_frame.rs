@@ -1264,11 +1264,11 @@ mod tests {
     /// The videos of the two kinds that hand over planes, three and eight frames at 30 fps.
     fn planar_videos() -> [(&'static str, Vec<u8>); 2] {
         [
-            ("Picture/Noise_loop.ogv", crate::video::tests::sample_file()),
             (
-                "Picture/Clip_loop.mp4",
-                crate::video::tests::containers::sample_mp4(),
+                "Picture/Noise_loop.ogv",
+                wolf_video::fixtures::sample_file(),
             ),
+            ("Picture/Clip_loop.mp4", wolf_video::fixtures::sample_mp4()),
         ]
     }
 
@@ -1335,7 +1335,7 @@ mod tests {
             return;
         };
         let file = "Picture/Clip_loop.mp4";
-        let bytes = crate::video::tests::containers::sample_mp4();
+        let bytes = wolf_video::fixtures::sample_mp4();
         let mut cpu = video_host((file, bytes.clone()));
         let mut gpu = video_host((file, bytes));
         gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
@@ -1382,7 +1382,7 @@ mod tests {
             return;
         };
         let file = "Picture/Clip_loop.mp4";
-        let bytes = crate::video::tests::containers::sample_mp4();
+        let bytes = wolf_video::fixtures::sample_mp4();
         let mut cpu = video_host((file, bytes.clone()));
         let mut gpu = video_host((file, bytes));
         gpu.attach_gpu_renderer(GpuRenderer::new(&device, &queue));
@@ -1672,6 +1672,27 @@ mod tests {
     fn cpu_frames(host: &mut EngineHost) -> (FrameBuffer, FrameBuffer) {
         host.sync_cpu_frame();
         (host.shown_frame().clone(), host.framebuffer.clone())
+    }
+
+    #[test]
+    fn a_moments_picture_is_the_frame_the_card_drew_windows_and_all() {
+        for aspect in [None, Some(2.0)] {
+            let Some(mut host) = host() else { return };
+            run(&mut host, 2);
+            host.set_ui_scale(2);
+            host.set_extend_aspect(aspect);
+            let picture = Texture::from_rgba(24, 24, vec![Color::RED; 24 * 24]).unwrap();
+            host.picture_textures.insert("a.png".to_owned(), picture);
+            show_file(&mut host, 1, "a.png", 10);
+            host.render();
+            let seen = gpu_pixels(&host);
+            let taken = host.capture_moment(1).unwrap();
+            assert_eq!(
+                (taken.frame.width, taken.frame.height),
+                (seen.width, seen.height)
+            );
+            assert_eq!(taken.frame.pixels, seen.pixels, "{aspect:?}");
+        }
     }
 
     #[test]

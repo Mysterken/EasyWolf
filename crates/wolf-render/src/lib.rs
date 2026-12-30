@@ -62,6 +62,7 @@ pub mod entity;
 pub mod error;
 pub mod fog;
 pub mod font;
+mod font_data;
 pub mod font_engine;
 pub mod font_face;
 pub mod framebuffer;
@@ -115,6 +116,7 @@ pub use entity::{
 pub use error::RenderError;
 pub use fog::{Fog, render_fog};
 pub use font::GLYPH_SIZE;
+pub use font_data::{FontData, FontInput};
 #[cfg(feature = "mem-stats")]
 pub use font_engine::FontMemory;
 pub use font_engine::{
@@ -123,7 +125,7 @@ pub use font_engine::{
 pub use font_face::{FaceError, FontFace, GlyphBitmap, Hinting};
 pub use framebuffer::FrameBuffer;
 pub use overlay::{
-    FacePaint, HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, VectorIcon,
+    FacePaint, HudBounds, HudCorner, HudMode, HudStats, OverlayCanvas, Segment, VectorIcon,
     effective_target_fps, face_advance, face_text, face_text_width, fps_color, hud_bounds,
     micros_as_ms, render_hud, text_width, ui_scale,
 };

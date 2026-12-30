@@ -1,5 +1,6 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use wolf_text::tr;
 
 const SIZES: [(u32, u32); 6] = [
     (640, 480),
@@ -73,7 +74,7 @@ fn tab_names_rows_and_cycling() {
         .iter()
         .map(|tab| (tab.row_count(false), tab.row_count(true)))
         .collect();
-    assert_eq!(counts, [(10, 10), (10, 10), (6, 6), (5, 5), (1, 6)]);
+    assert_eq!(counts, [(11, 11), (10, 10), (7, 7), (5, 5), (2, 7)]);
 
     // The cycle wraps over the five tabs, locked or not.
     assert_eq!(SettingsTab::System.next(), SettingsTab::Controls);
@@ -99,13 +100,13 @@ fn up_and_down_wrap_within_the_tab() {
     let mut overlay = open_on(SettingsTab::Display);
     let mut settings = PlayerSettings::default();
     assert!(nav(&mut overlay, &mut settings, SettingsNav::Up));
-    assert_eq!(overlay.selected_row(), Some(5));
+    assert_eq!(overlay.selected_row(), Some(6));
     nav(&mut overlay, &mut settings, SettingsNav::Down);
     assert_eq!(overlay.selected_row(), Some(0));
-    for _ in 0..5 {
+    for _ in 0..6 {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
-    assert_eq!(overlay.selected_row(), Some(5));
+    assert_eq!(overlay.selected_row(), Some(6));
 }
 
 #[test]
@@ -209,8 +210,8 @@ fn long_press_and_fast_forward_clamp() {
 
     settings.developer_options = true;
     overlay.open(SettingsTab::System);
-    // Past the Developer Mode switch, the diagnostic panel and the no-clip row: fast-forward.
-    for _ in 0..3 {
+    // Past the language, the Developer Mode switch, the diagnostic panel and the no-clip row: fast-forward.
+    for _ in 0..4 {
         nav(&mut overlay, &mut settings, SettingsNav::Down);
     }
     for _ in 0..20 {
@@ -307,7 +308,8 @@ fn choices_cycle_with_wrap_around() {
         }
         assert_eq!(settings.filter_mode, expected);
     }
-    // Past the UI Size row to the HUD.
+    // Past the theme and UI Size rows to the HUD.
+    nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Down);
     nav(&mut overlay, &mut settings, SettingsNav::Left);
@@ -399,22 +401,24 @@ fn soundfont_names_that_escape_the_folder_are_never_offered() {
 fn the_developer_rows_follow_the_gate_and_keep_the_row_in_range() {
     let mut overlay = open_on(SettingsTab::System);
     let mut settings = PlayerSettings::default();
-    // Locked: the Developer Mode switch alone, and Up stays on it.
+    // Locked: the language and the Developer Mode switch, and Up wraps to the switch.
     nav(&mut overlay, &mut settings, SettingsNav::Up);
-    assert_eq!(overlay.selected_row(), Some(0));
+    assert_eq!(overlay.selected_row(), Some(1));
     // Turning the gate on brings five more rows in.
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert!(settings.developer_options);
-    nav(&mut overlay, &mut settings, SettingsNav::Up);
-    assert_eq!(overlay.selected_row(), Some(5));
-    assert_eq!(SettingsTab::System.rows(true)[0], Setting::DeveloperOptions);
+    for _ in 0..5 {
+        nav(&mut overlay, &mut settings, SettingsNav::Down);
+    }
+    assert_eq!(overlay.selected_row(), Some(6));
+    assert_eq!(SettingsTab::System.rows(true)[1], Setting::DeveloperOptions);
     // Switching the gate off pulls the row back in.
-    overlay.select_row(0);
+    overlay.select_row(1);
     nav(&mut overlay, &mut settings, SettingsNav::Confirm);
     assert!(!settings.developer_options);
-    overlay.select_row(5);
+    overlay.select_row(6);
     overlay.clamp_row(&settings);
-    assert_eq!(overlay.selected_row(), Some(0));
+    assert_eq!(overlay.selected_row(), Some(1));
 }
 
 #[test]
@@ -425,7 +429,7 @@ fn up_from_the_first_system_row_wraps_to_the_diagnostic_panel_when_unlocked() {
         ..PlayerSettings::default()
     };
     nav(&mut overlay, &mut settings, SettingsNav::Up);
-    assert_eq!(overlay.selected_row(), Some(5));
+    assert_eq!(overlay.selected_row(), Some(6));
 }
 
 #[test]
@@ -467,7 +471,7 @@ fn resetting_the_system_tab_resets_the_developer_rows_but_not_their_gate() {
 #[test]
 fn the_diagnostic_panel_row_follows_the_developer_mode_switch_on_the_unlocked_system_tab() {
     let rows = SettingsTab::System.rows(true);
-    assert_eq!(rows.get(1).copied(), Some(Setting::DiagnosticPanel));
+    assert_eq!(rows.get(2).copied(), Some(Setting::DiagnosticPanel));
     assert_eq!(Setting::DiagnosticPanel.label(), "Diagnostic Panel");
     assert_eq!(Setting::DeveloperOptions.label(), "Developer Mode");
     assert!(
@@ -499,6 +503,7 @@ fn confirming_the_diagnostic_panel_row_asks_for_the_panel_once() {
     assert!(!overlay.take_open_diagnostic());
     // The panel row is the one under the Developer Mode switch.
     nav(&mut overlay, &mut settings, SettingsNav::Down);
+    nav(&mut overlay, &mut settings, SettingsNav::Down);
     let before = settings.clone();
     nav(&mut overlay, &mut settings, SettingsNav::Left);
     nav(&mut overlay, &mut settings, SettingsNav::Right);
@@ -517,7 +522,7 @@ fn other_developer_rows_never_ask_for_the_panel() {
         ..PlayerSettings::default()
     };
     // From the row under the panel to the last one.
-    overlay.select_row(2);
+    overlay.select_row(3);
     for _ in 0..4 {
         nav(&mut overlay, &mut settings, SettingsNav::Confirm);
         nav(&mut overlay, &mut settings, SettingsNav::Down);
@@ -533,15 +538,15 @@ fn clicking_the_diagnostic_panel_row_asks_for_the_panel() {
         ..PlayerSettings::default()
     };
     let mut overlay = open_on(SettingsTab::System);
-    // The gate is the first row of the page.
-    let gate = center(SettingsOverlay::row_bounds(w, h, 0));
+    // The gate is the second row of the page.
+    let gate = center(SettingsOverlay::row_bounds(w, h, 1));
     assert!(click(&mut overlay, &mut settings, gate));
-    assert!(!overlay.take_open_diagnostic(), "row 0 is the gate");
+    assert!(!overlay.take_open_diagnostic(), "row 1 is the gate");
     assert!(!settings.developer_options, "which the press flipped off");
     settings.developer_options = true;
 
-    // The panel row is the second of the page.
-    let button = center(SettingsOverlay::row_bounds(w, h, 1));
+    // The panel row is the third of the page.
+    let button = center(SettingsOverlay::row_bounds(w, h, 2));
     assert!(click(&mut overlay, &mut settings, button));
     assert!(overlay.take_open_diagnostic());
 }
@@ -554,14 +559,14 @@ fn the_open_label_is_drawn_on_the_diagnostic_panel_row() {
         ..PlayerSettings::default()
     };
     let mut overlay = open_on(SettingsTab::System);
-    overlay.select_row(1);
+    overlay.select_row(2);
     let mut other = buffer(w, h, Color::BLACK);
     overlay.render(
         &mut OverlayCanvas::from_slice(w, h, &mut other),
         &settings,
         &[],
     );
-    let row = SettingsOverlay::row_bounds(w, h, 1);
+    let row = SettingsOverlay::row_bounds(w, h, 2);
     let accent_in_row = |pixels: &[Color]| {
         let mut n = 0;
         for y in row.y..row.y + i32::try_from(row.height).unwrap() {
@@ -934,14 +939,14 @@ fn a_drag_that_began_on_a_slider_stays_on_it_and_holds_at_the_ends() {
 
     // Over a toggle row a slider drag still edits the slider alone.
     let mut settings = PlayerSettings::default();
-    let slider = layout.row_rect(1);
+    let slider = layout.row_rect(controls_row(Setting::PadOpacity));
     let track = layout.track(layout.control(slider));
     let mut overlay = press_on(
         SettingsTab::Controls,
         &mut settings,
         (track.x + 1, slider.y + 3),
     );
-    let toggle = layout.row_rect(3);
+    let toggle = layout.row_rect(controls_row(Setting::LeftHanded));
     drag(&mut overlay, &mut settings, center(toggle));
     assert!(!settings.left_handed);
     assert_ne!(settings.pad_opacity, PlayerSettings::default().pad_opacity);
@@ -1359,11 +1364,11 @@ fn the_extend_map_row_toggles_on_the_display_tab_and_resets() {
 #[test]
 fn no_bracketed_labels_remain() {
     for label in [
-        RESET_LABEL,
-        RETURN_TO_LAUNCHER_LABEL,
-        CLOSE_LABEL,
-        OPEN_LABEL,
-        DIAGNOSTIC_PANEL_LABEL,
+        tr::settings_reset_tab(),
+        tr::settings_return_to_launcher(),
+        tr::settings_close(),
+        tr::settings_open(),
+        tr::settings_diagnostic_panel(),
     ] {
         assert!(!label.contains(['[', ']']), "{label}");
     }
@@ -1515,7 +1520,7 @@ fn the_footer_buttons_carry_their_icons() {
 fn a_cramped_footer_drops_the_icons_and_keeps_the_labels_apart() {
     let layout = Layout::new(320, 240);
     assert!(!layout.stacked);
-    let widest = text_width(RETURN_TO_LAUNCHER_LABEL, layout.scale) + layout.m(8);
+    let widest = text_width(tr::settings_return_to_launcher(), layout.scale) + layout.m(8);
     assert_eq!(layout.launcher.width, widest, "no icon slot");
 }
 
@@ -1836,9 +1841,11 @@ fn gear_draws_inside_the_avoiding_bounds() {
 
 /// The index of `setting` in the Controls tab's rows.
 fn controls_row(setting: Setting) -> usize {
+    // The overlay of these tests is a computer's, which has no Button layout row.
     SettingsTab::Controls
         .rows(false)
         .iter()
+        .filter(|row| **row != Setting::ButtonLayout)
         .position(|row| *row == setting)
         .expect("a Controls row")
 }
@@ -2076,8 +2083,8 @@ fn setting_a_key_swaps_with_the_row_that_holds_it_and_ignores_other_rows() {
 
 #[test]
 fn left_and_right_step_the_ui_size_through_small_medium_and_large() {
-    // Row 3 of the Display tab is UI Size.
-    assert_eq!(SettingsTab::Display.rows(false)[3], Setting::UiSize);
+    // Row 4 of the Display tab is UI Size.
+    assert_eq!(SettingsTab::Display.rows(false)[4], Setting::UiSize);
     let mut settings = PlayerSettings::default();
     let mut picks = Vec::new();
     for _ in 0..4 {

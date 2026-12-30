@@ -723,7 +723,7 @@ impl Audit {
             .filter_map(|&id| {
                 let event = self.host.map.events.iter().find(|e| e.id == id)?;
                 let sheet = event.pages.first()?.graphic_name.as_str();
-                let texture = self.host.event_textures.get(sheet)?;
+                let texture = self.host.event_textures().get(sheet)?;
                 Some(texture.width / sheet_columns(diagonal))
             })
             .collect()
@@ -876,11 +876,11 @@ impl Audit {
     fn scene_invariants(&mut self, name: &str) {
         let mut faults = Vec::new();
 
-        let skipped: Vec<String> = self.host.skipped[self.seen.skipped..]
+        let skipped: Vec<String> = self.host.skipped()[self.seen.skipped..]
             .iter()
             .map(|command| self.host.describe(command))
             .collect();
-        self.seen.skipped = self.host.skipped.len();
+        self.seen.skipped = self.host.skipped().len();
         if !skipped.is_empty() {
             faults.push(format!("skipped {skipped:?}"));
         }

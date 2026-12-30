@@ -30,6 +30,8 @@ on:
       - 'crates/wolf-core/**'
       - 'crates/wolf-render/**'
       - 'crates/wolf-host/**'
+      - 'crates/wolf-video/**'
+      - 'crates/wolf-native/**'
       - 'crates/wolf-host-ui/**'
       - 'crates/wolf-ui/**'
       - 'crates/wolf-desktop/**'

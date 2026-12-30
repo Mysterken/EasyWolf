@@ -10,15 +10,20 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
+use crate::game_source::GameSource;
 use crate::import::{ImportOptions, Progress};
 use crate::saves::{ExportInfo, ExportedSaves, ImportedSaves, SaveError, SaveStore, plan_import};
 
 use crate::importer::{IMPORT_WORKERS, Shared};
 use crate::picker::{Picked, PickedKind, Picker};
 
-/// What the player is told for a pick that cannot be saves.
-const NOT_SAVES_PICK: &str = "Pick the folder or the .zip file that holds the saves.";
+/// "1 file", "3 files".
+#[must_use]
+pub fn files_text(count: usize) -> String {
+    tr::messages_files(count)
+}
 
 /// The name suggested for an export of game `slug` made on the day `compact_date` (`YYYYMMDD`):
 /// `<slug>-saves-YYYYMMDD.zip`.
@@ -40,9 +45,9 @@ pub fn saves_pick_name(picked: &Picked) -> Result<String, String> {
     match picked.kind {
         PickedKind::Folder => Ok(name),
         PickedKind::File if picked.name.to_ascii_lowercase().ends_with(".zip") => Ok(name),
-        PickedKind::File | PickedKind::Rejected => Err(NOT_SAVES_PICK.to_owned()),
-        PickedKind::Error => Err("The file picker could not be opened.".to_owned()),
-        PickedKind::Cancelled => Err("Nothing was picked.".to_owned()),
+        PickedKind::File | PickedKind::Rejected => Err(tr::messages_pick_saves().to_owned()),
+        PickedKind::Error => Err(tr::messages_the_file_picker_could_not().to_owned()),
+        PickedKind::Cancelled => Err(tr::messages_nothing_was_picked().to_owned()),
     }
 }
 
@@ -138,6 +143,12 @@ impl SavesPlanJob {
 
 task_methods!(SavesPlanJob, usize);
 
+/// Where [`SavesImportJob`] reads the saves.
+enum Origin {
+    Pick(Picked),
+    Source(Box<dyn GameSource + Send>),
+}
+
 /// Restoring the saves of a pick into a game's save folder.
 pub struct SavesImportJob(Task<ImportedSaves>);
 
@@ -150,8 +161,32 @@ impl SavesImportJob {
         slug: String,
         name: String,
     ) -> Self {
+        Self::restore(picker, Origin::Pick(picked), store, slug, name)
+    }
+
+    /// Starts restoring what `source` holds, shown as `name`, into the saves of game `slug`.
+    pub fn start_from(
+        picker: Arc<dyn Picker>,
+        source: Box<dyn GameSource + Send>,
+        store: SaveStore,
+        slug: String,
+        name: String,
+    ) -> Self {
+        Self::restore(picker, Origin::Source(source), store, slug, name)
+    }
+
+    fn restore(
+        picker: Arc<dyn Picker>,
+        origin: Origin,
+        store: SaveStore,
+        slug: String,
+        name: String,
+    ) -> Self {
         Self(Task::spawn(name, move |shared| {
-            let source = picker.open_source(&picked).map_err(SaveError::Failed)?;
+            let source: Box<dyn GameSource + '_> = match origin {
+                Origin::Pick(picked) => picker.open_source(&picked).map_err(SaveError::Failed)?,
+                Origin::Source(source) => source,
+            };
             let free_bytes = |dir: &Path| picker.free_bytes(dir);
             let options = ImportOptions {
                 workers: IMPORT_WORKERS,

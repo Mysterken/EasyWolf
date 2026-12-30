@@ -7,7 +7,7 @@ Technical breakdown of the `wolf-host` crate: Virtual File System (VFS), audio p
 `wolf-host` bridges the platform-agnostic simulation engine (`wolf-core`, `wolf-render`) with operating system capabilities:
 - **Filesystem & Archive Abstraction:** Unified VFS across directories, ZIP archives, encrypted `.wolf` packages, and HTTP streaming.
 - **Audio Decoding & Synthesis:** Symphonia decoders for Vorbis/MP3/WAV, sample-accurate loop tags, and `rustysynth` SoundFont MIDI.
-- **Pure-Rust Picture Video (`video/`):** `#![forbid(unsafe_code)]` Ogg Theora (`3.2.x`) video decoder and 60 Hz frame player for `.ogv` pictures.
+- **Pure-Rust Picture Video (the `wolf-video` crate):** `#![forbid(unsafe_code)]` Ogg Theora (`3.2.x`) video decoder and 60 Hz frame player for `.ogv` pictures.
 - **Font Discovery:** Pure-Rust system font discovery and fontconfig querying via `fontdb`.
 - **Declarative In-Game UI:** Embedded Slint UI software rendering for launcher shelves, configuration tabs, and in-game overlays.
 - **Game Management:** Save file validation with rollback protection (`SaveStore`) and layered mod patches (`PatchStore`).
@@ -99,10 +99,11 @@ The VFS (`files.rs`, `containers.rs`, `archive_window.rs`) unifies disparate fil
 ## Audio Synthesis and Sample Tag Looping
 
 The host audio subsystem (`native_audio/`) prioritizes clickless, low-latency playback:
-- **Pre-Decoded PCM & Byte Buffering:** Sound effects are pre-decoded into memory as raw PCM buffers (`Arc<[f32]>`). BGM tracks cache encoded file byte buffers (`Arc<[u8]>`) to minimize memory footprint, decoding on the fly or sample-accurately looping between `LOOPSTART` and `LOOPLENGTH` tags without gap clicks.
-- **Capacity-Bounded Caches:** Music byte buffers are bounded by `BGM_CACHE_LIMIT = 4` active tracks, while decoded sound effects are bounded by `SOUND_CACHE_LIMIT = 64`. Reaching capacity flushes the table to guarantee bounded memory usage.
+- **Pre-Decoded PCM & Byte Buffering:** Sound effects are pre-decoded into memory as raw PCM buffers (`Arc<[f32]>`); on desktop and Android a long one is instead kept as its file and decoded as it plays, opened on its own thread. BGM tracks cache encoded file byte buffers (`Arc<[u8]>`) to minimize memory footprint, decoding on the fly or sample-accurately looping between `LOOPSTART` and `LOOPLENGTH` tags without gap clicks.
+- **Capacity-Bounded Caches:** Music byte buffers are bounded by `BGM_CACHE_LIMIT = 4` active tracks, while sound effects are bounded by `SOUND_CACHE_LIMIT = 64`, and reaching capacity flushes the table. Android counts bytes instead (32 MiB) and drops the effect used longest ago.
 - **BlockRing MIDI Pipeline:** MIDI synthesis (`rustysynth`) runs on a dedicated worker thread, rendering 512-frame blocks into a bounded, recycling channel (`BlockRing`). The audio device callback drains buffers via non-blocking `try_recv()`, completely isolating real-time audio output from simulation load or synthesis spikes.
 - **SoundFont Loader Abstraction:** `wolf-host` provides the `SoundFontLoader` trait to load General MIDI banks, while embedding of the default 128-instrument soundbank (`microGM.sf2`) is handled by the platform frontends (`wolf-desktop`, `wolf-web`).
+- **One Native Sound Player:** The desktop and Android apps play through the same `SoundPlayer` (in `wolf-native`), which decides what is playing, on which channel and at what level. Each app keeps only its output stream, its files and its SoundFont search.
 
 ## Pure-Rust Font Discovery and Typography (fontdb & skrifa)
 
@@ -126,9 +127,15 @@ The declarative Slint bridges (`slint_launcher`, `slint_overlay`, `slint_hud`, `
 ## Game Library, Save Manager & Patch Store
 
 High-level management of user data and title catalogs:
-- **DiskLibrary (`library/`):** Scans game collections (title headers, icons, aspect ratios) for the visual launcher shelf, and provides `prepare_start` / `finish_start` (`StartJob`, `EnginePrep`) so archive mounting, `.dat` decoding, window skin / shadow textures, and font indexing run on a worker thread before assembling the `Session` on the event-loop thread.
+- **DiskLibrary (`library/`):** Scans game collections (title headers, icons, aspect ratios) for the visual launcher shelf, and provides `prepare_start` / `finish_start` (`StartJob`, `EnginePrep`) so archive mounting, `.dat` decoding, window skin / shadow textures, and font indexing run on a worker thread before assembling the `Session` on the event-loop thread. The list it last showed is kept (`library/remembered.rs`), so a front end can show it without opening any game and then check it on a worker thread (`begin_check` / `finish_check`).
 - **SaveStore (`saves.rs`):** Manages `Save*.sav` files with atomic directory rollback backups (`backup_dir` with atomic `fs::rename`), ZIP export/import packaging, integrity marker verification (`easywolf-saves.txt`), and undo rollback.
 - **PatchStore (`patches.rs`):** Reads `patches.txt` to apply layered directory and asset overlays (e.g., fan translations, high-res portraits, alternative music) without modifying original game files.
+
+## Save Anywhere & Message History
+
+- **Moments (`moments.rs`, `engine/moments.rs`):** A moment is a savestate with a header and a picture, in a folder beside the game's saves (the browser's cache on the web). It records a fingerprint of the game files it was made from, and a changed game refuses it. A capture is refused while the game loads, changes the screen or takes text.
+- **History (`history.rs`):** The messages and choices of the running session, bounded in number and size, never written to disk.
+- **Panels (`wolf-host-ui`):** `settings_session` draws both over a frozen game; each front end only maps its keys and buttons to `toggle_panel`.
 
 ## Simulation Schedulers (`FixedTimestep`, `VsyncSteps` & Presentation Motion)
 
@@ -153,7 +160,7 @@ Interactive string entry (Command 122 / keyboard entry) coordinates platform win
 
 ## Ogg Theora Picture Video Playback
 
-When a Show Picture command (`Command 150`) displays an `.ogv` file that exists in the VFS, `wolf-host` decodes it with the pure-Rust `#![forbid(unsafe_code)]` Theora I decoder in `video/` built on `ogg`:
+When a Show Picture command (`Command 150`) displays an `.ogv` file that exists in the VFS, `wolf-host` decodes it with the pure-Rust `#![forbid(unsafe_code)]` Theora I decoder of the `wolf-video` crate, built on `ogg`:
 - **Cross-Platform Safe Rust:** Header parsing, RLE bitstrings, macroblock modes, motion vectors, DC prediction, 2D iDCT, loop filtering, cropping, and BT.601 Y'CbCr-to-RGBA conversion run entirely in safe Rust across Desktop, Android, Web/WASM, and iOS.
 - **60 Hz Pacing & Looping (`engine/videos.rs`, `engine/video_worker.rs`):** `EngineHost` supports synchronous deterministic decoding (`VideoDecodeMode::Sync`, used by `EngineHost::new`, headless tests, and `wasm32`) as well as non-blocking per-video background decode-ahead (`EngineHost::set_async_video(true)`, enabled automatically in live native desktop and Android sessions via `equip_host` and `desktop_host`). In async mode, a dedicated thread per playing `.ogv` opens the stream on a background thread and maintains up to `LOOKAHEAD_FRAMES = 4` decoded `Texture` frames ahead of the 60 Hz clock over an `Arc<(Mutex<RingState>, Condvar)>` ring with skip-RGBA catch-up and non-blocking cancellation on erase/drop. Both modes loop back to frame 0 when the filename contains `_loop.` or `_LOOP.`; non-looping videos hold their final frame.
 - **Metrics & Fallbacks:** Picture Info (`Command 124`) reads the video pixel dimensions (fields `2`/`3`) as well as current playback position and total duration in milliseconds (fields `21`/`22`). Non-`.ogv` extensions and unreadable `.ogv` paths continue resolving to a silent `1x1` transparent stand-in without raising `MissingPicture` faults.

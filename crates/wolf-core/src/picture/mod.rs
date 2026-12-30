@@ -624,6 +624,16 @@ fn has_speed_code(lines: &ExpandedText) -> bool {
 }
 
 impl Pictures {
+    /// An empty table for a game that starts over: nothing of the old one stays but what the
+    /// game's version decides and the host set once, at boot ([`Self::set_legacy_move`]). The
+    /// other version settings are set again every tick.
+    pub(crate) fn for_a_new_game(&self) -> Self {
+        Self {
+            legacy_move: self.legacy_move,
+            ..Self::default()
+        }
+    }
+
     /// Creates an empty picture table.
     pub fn new() -> Self {
         Self::default()

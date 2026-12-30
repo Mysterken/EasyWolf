@@ -24,7 +24,7 @@ use crate::slint_overlay::{
 };
 use crate::slint_platform;
 use wolf_host::audio_volume::{SpeechGain, VolumeHandle, Volumes, scaled, scaled_speech};
-use wolf_host::engine::EngineHost;
+use wolf_host::engine::{DebugOptions, EngineHost};
 use wolf_host::overlay_layer::OverlayLayer;
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
@@ -160,53 +160,6 @@ pub enum SettingsContext {
     },
 }
 
-/// What the modal's bottom-left button does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Footer {
-    /// Closes the modal (the system settings).
-    Close,
-    /// Ends the running game for the library (a game's settings, opened in the game).
-    ReturnToLauncher,
-    /// Ends the running game and the app with it (opened in the game, with no library to return to).
-    QuitGame,
-    /// Drops the game's overrides (a game's settings, opened from the library).
-    ResetToDefaults,
-}
-
-impl SettingsContext {
-    fn footer(&self, in_game: bool, has_launcher: bool) -> Footer {
-        match (self, in_game) {
-            (_, true) if has_launcher => Footer::ReturnToLauncher,
-            (_, true) => Footer::QuitGame,
-            (Self::System, false) => Footer::Close,
-            (Self::Game { .. }, false) => Footer::ResetToDefaults,
-        }
-    }
-
-    /// The eyebrow, title and subtitle of the modal's header.
-    fn header(&self) -> (&str, &str, &str) {
-        match self {
-            Self::System => (
-                "EASYWOLF SYSTEM",
-                "System Settings",
-                "Global defaults applied to all games",
-            ),
-            Self::Game { title, .. } => ("GAME OVERRIDE", "Game Settings", title),
-        }
-    }
-}
-
-impl Footer {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Close => "Close",
-            Self::ReturnToLauncher => "Return to Launcher",
-            Self::QuitGame => "Quit Game",
-            Self::ResetToDefaults => "Reset to Defaults",
-        }
-    }
-}
-
 /// See the [module](self).
 #[derive(Debug)]
 pub struct SettingsSession {
@@ -218,7 +171,7 @@ pub struct SettingsSession {
     layer: OverlayLayer,
     /// The face the overlay's text is drawn with; `None` is the built-in 8 x 8 font.
     font: Option<Arc<wolf_render::FontFace>>,
-    /// Counts the calls of [`Self::set_font`], for the stamp of the Quick Actions pill's picture.
+    /// Counts the calls of [`Self::set_font`], for the stamp of the quick bar island's picture.
     font_generation: u64,
     volume: Option<VolumeHandle>,
     /// The front end silences the sound because its window is out of focus
@@ -228,17 +181,22 @@ pub struct SettingsSession {
     speech_gain: SpeechGain,
     /// Counts the edits, so [`Self::sync_host`] knows when to apply.
     revision: u64,
+    /// [`EngineHost::title_returns`] at the last [`Self::sync_host`].
+    seen_title_returns: u32,
     applied: Option<u64>,
     /// An edit has not been reported by [`Self::take_save`] yet.
     unsaved: bool,
     /// The modal's "Diagnostic Panel" row closed it, and [`Self::sync_host`] has not opened the
     /// panel yet.
     diagnostic_pending: bool,
+    /// A "Open" button of the settings asked for one of the running game's panels.
+    panel_from_settings: Option<PlayPanelKind>,
     /// The Material modal Slint draws and takes the pointer for, while the modal is open (and a
     /// drawer slides out).
     slint: Option<SlintOverlay>,
-    /// The modal that was last closed, kept with its frame buffer for the next opening: making
-    /// its component again is what an opening would otherwise wait for.
+    /// The modal that was last closed, kept for the next opening without its frame: making its
+    /// component again is what an opening would otherwise wait for, and the frame is drawn in
+    /// full then anyway.
     slint_parked: Option<SlintOverlay>,
     /// The layer holds the Slint modal's frame.
     layer_is_slint: bool,
@@ -308,13 +266,16 @@ pub struct SettingsSession {
     synced_sys_keys: Option<(i32, i32, i32)>,
     /// `SysVar[140]` (screen filter) as last synced with the engine.
     synced_sys_filter: Option<i32>,
-    /// The Quick Actions edge pill.
+    /// The quick bar island.
     quick_bar: QuickBar,
-    /// The front end shows the pill now ([`Self::set_quick_bar_visible`]); off until it says so.
+    /// The window of the last press on the island.
+    quick_bar_window: (u32, u32),
+    /// The front end shows the island now ([`Self::set_quick_bar_visible`]); off until it says so.
     quick_bar_visible: bool,
-    /// What of the pill the layer holds: its stamp, and whether it is alone on the layer (`false`
+    /// What of the island the layer holds: its stamp, and whether it is alone on the layer (`false`
     /// when it shares the layer with the HUD). `None` when the layer does not hold it.
     quick_bar_drawn: Option<(QuickBarStamp, bool)>,
+    panels: play_panel::PlayPanels,
 }
 
 /// What a copy button of the Developer HUD's panel wants on the clipboard.
@@ -349,7 +310,11 @@ impl SettingsSession {
     /// `policy` lets the player see and change. Its locks are written over `settings` at once.
     pub fn with_policy(mut settings: PlayerSettings, policy: SettingsPolicy) -> Self {
         policy.apply_locks(&mut settings);
+        wolf_text::set_chosen_language(settings.menu_language.language());
         let speech_gain = SpeechGain::new(Volumes::from_settings(&settings));
+        let mut quick_bar = QuickBar::with_policy(&policy);
+        // Until a host says where moments are kept.
+        quick_bar.set_moments_kept(false);
         Self {
             speech_gain,
             settings,
@@ -363,8 +328,10 @@ impl SettingsSession {
             focus_muted: false,
             revision: 0,
             applied: None,
+            seen_title_returns: 0,
             unsaved: false,
             diagnostic_pending: false,
+            panel_from_settings: None,
             slint: None,
             slint_parked: None,
             layer_is_slint: false,
@@ -395,9 +362,11 @@ impl SettingsSession {
             synced_sys_audio: None,
             synced_sys_keys: None,
             synced_sys_filter: None,
-            quick_bar: QuickBar::with_policy(&policy),
+            quick_bar,
+            quick_bar_window: (0, 0),
             quick_bar_visible: false,
             quick_bar_drawn: None,
+            panels: play_panel::PlayPanels::default(),
             policy,
         }
     }
@@ -588,6 +557,7 @@ impl SettingsSession {
             let label = footer.unwrap_or(Footer::ReturnToLauncher).label();
             slint.set_context(eyebrow, title, subtitle, label, footer.is_some());
         }
+        self.push_panel_rows();
         self.push_about();
         self.push_storage();
         self.push_gamepad();
@@ -598,17 +568,6 @@ impl SettingsSession {
     /// the game's overrides and hands the system settings back ([`Self::apply_defaults`]).
     pub fn take_reset_to_defaults(&mut self) -> bool {
         std::mem::take(&mut self.reset_to_defaults)
-    }
-
-    /// Takes `settings` as the ones the open modal shows, for a change made behind its back (the
-    /// overrides were dropped): the modal shows them at once, and nothing is reported for saving.
-    /// The policy's locks are written over them.
-    pub fn apply_defaults(&mut self, settings: PlayerSettings) {
-        self.settings = settings;
-        self.enforce_locks();
-        self.revision += 1;
-        self.unsaved = false;
-        self.show_settings();
     }
 
     /// The row to ring on the modal: the one the overlay has selected, while a keyboard or a pad is
@@ -638,28 +597,6 @@ impl SettingsSession {
     /// Returns the player's settings as they stand.
     pub fn settings(&self) -> &PlayerSettings {
         &self.settings
-    }
-
-    /// Takes `settings` as the player's, for a change the modal did not make (the SoundFont
-    /// that finished copying). Reported for saving like any edit. The policy's locks are written
-    /// over them.
-    pub fn replace_settings(&mut self, mut settings: PlayerSettings) {
-        self.policy.apply_locks(&mut settings);
-        if self.settings != settings {
-            self.settings = settings;
-            self.edited();
-        }
-    }
-
-    /// Takes `settings` as the player's when they changed somewhere that has already kept them
-    /// (a setting screen outside the game, a job that wrote the file): applied like an edit,
-    /// but not reported for saving. The policy's locks are written over them.
-    pub fn adopt(&mut self, mut settings: PlayerSettings) {
-        self.policy.apply_locks(&mut settings);
-        if self.settings != settings {
-            self.settings = settings;
-            self.revision += 1;
-        }
     }
 
     /// Forgets what was applied to the host, so the next [`Self::sync_host`] applies everything
@@ -734,12 +671,18 @@ impl SettingsSession {
     /// Opens the modal, or closes it. A close reports the edits for saving. Nothing opens when the
     /// policy has no Settings.
     pub fn toggle(&mut self) {
+        // With a panel up, the settings' key or button closes it.
+        if self.panel().is_some() {
+            self.close_panel();
+            return;
+        }
         self.overlay.toggle();
     }
 
     /// Opens the modal unless it is open already, or the policy has no Settings.
     pub fn open(&mut self) {
         if !self.overlay.is_open() && self.policy.settings_menu_enabled() {
+            self.close_panel();
             self.overlay.toggle();
         }
     }
@@ -800,12 +743,15 @@ impl SettingsSession {
 
     /// Whether the game must stand still: the modal is open.
     pub fn freezes_game(&self) -> bool {
-        self.is_open()
+        self.is_open() || self.panels.open_panel().is_some()
     }
 
     /// A keyboard or gamepad input for the modal. True when the modal took it (every input while
     /// it is open, none while it is closed).
     pub fn nav(&mut self, nav: SettingsNav) -> bool {
+        if self.panel_nav(nav) {
+            return true;
+        }
         let before = self.settings.clone();
         let taken = self
             .overlay
@@ -825,19 +771,24 @@ impl SettingsSession {
     /// inside the window, since its backdrop covers it all; what the press does (a button, a
     /// switch, a tab) is decided as the pointer is lifted, in [`Self::release`].
     pub fn press(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        self.is_open() && self.slint_pointer(x, y, width, height, PointerPhase::Press)
+        self.panel_pointer(x, y, PointerPhase::Press)
+            || self.is_open() && self.slint_pointer(x, y, width, height, PointerPhase::Press)
     }
 
     /// The pointer or finger that pressed the modal moved to window pixel `(x, y)` of a `width` x
     /// `height` window: a slider follows it, a list scrolls. True when the open modal took it;
     /// always false while the modal is closed.
     pub fn drag(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        self.slint_pointer(x, y, width, height, PointerPhase::Move)
+        self.panel_pointer(x, y, PointerPhase::Move)
+            || self.slint_pointer(x, y, width, height, PointerPhase::Move)
     }
 
     /// The pointer or finger that pressed the modal was taken back by the system: nothing it held
     /// is activated.
     pub fn cancel(&mut self) {
+        if self.panel_pointer(0, 0, PointerPhase::Cancel) {
+            return;
+        }
         if self.is_open()
             && let Some(slint) = &mut self.slint
         {
@@ -895,6 +846,9 @@ impl SettingsSession {
             };
             if retire {
                 self.slint_parked = self.slint.take();
+                if let Some(parked) = &mut self.slint_parked {
+                    parked.release_frame();
+                }
                 // The next opening draws the backdrop anew.
                 self.layer_is_slint = false;
             }
@@ -935,6 +889,9 @@ impl SettingsSession {
         width: u32,
         height: u32,
     ) -> bool {
+        if self.panels.scroll(x, y, delta_x, delta_y) {
+            return true;
+        }
         if !self.is_open() {
             return false;
         }
@@ -954,6 +911,7 @@ impl SettingsSession {
             return;
         };
         let tab = slint.store(&mut self.settings, settle);
+        wolf_text::set_chosen_language(self.settings.menu_language.language());
         self.overlay.follow_tab(tab);
         for event in slint.take_events() {
             match event {
@@ -976,6 +934,7 @@ impl SettingsSession {
                     );
                 }
                 SlintEvent::OpenDiagnostic => self.overlay.request_diagnostic(),
+                SlintEvent::OpenPanel(panel) => self.panel_from_settings = Some(panel),
                 SlintEvent::OpenRepository => {
                     self.open_url = Some(REPOSITORY_URL.to_owned());
                 }
@@ -1053,6 +1012,9 @@ impl SettingsSession {
     /// Whether the open modal still moves (a switch sliding, a ripple): the front end should
     /// compose again, even with no input, until it stops.
     pub fn is_animating(&self) -> bool {
+        if self.is_saving() {
+            return true;
+        }
         self.slint
             .as_ref()
             .is_some_and(|slint| slint.is_animating() || slint.has_settling_to_do())
@@ -1084,6 +1046,10 @@ impl SettingsSession {
         if self.overlay.take_open_diagnostic() && self.hud_allowed() {
             self.overlay.close();
             self.diagnostic_pending = true;
+        }
+        if let Some(panel) = self.panel_from_settings.take() {
+            self.overlay.close();
+            self.open_panel(panel);
         }
     }
 
@@ -1151,6 +1117,14 @@ impl SettingsSession {
     /// options are unlocked.
     pub fn sync_host(&mut self, host: &mut EngineHost, held_no_clip: bool) {
         self.serve_hud(host);
+        self.serve_panel(host);
+        // A return to the title or a restart put the game's variables back to their defaults:
+        // the player's are pushed again before anything is read from them.
+        if self.seen_title_returns != host.title_returns {
+            self.seen_title_returns = host.title_returns;
+            self.applied = None;
+            self.synced_sys_audio = None;
+        }
         if self.applied != Some(self.revision) {
             self.applied = Some(self.revision);
             self.push_system_variables(host);
@@ -1166,8 +1140,11 @@ impl SettingsSession {
             host.probe_taps = self.settings.probe_taps;
             host.margin_taps = self.settings.margin_taps;
             host.swipe_step_mm = self.settings.swipe_step_mm;
-            host.show_collision = self.settings.developer_options && self.settings.show_collision;
-            host.show_event_ids = self.settings.developer_options && self.settings.show_event_ids;
+            host.set_debug_options(DebugOptions {
+                show_collision: self.settings.developer_options && self.settings.show_collision,
+                show_event_ids: self.settings.developer_options && self.settings.show_event_ids,
+                ..host.debug_options()
+            });
             host.frame_interpolation = self.settings.frame_interpolation;
             host.subpixel_scrolling = self.settings.subpixel_scrolling;
             host.camera_smoothing = self.settings.camera_smoothing;
@@ -1186,8 +1163,10 @@ impl SettingsSession {
         if self.applied == Some(self.revision) {
             self.pull_system_variables(host);
         }
-        host.events.world.no_clip =
-            self.no_clip() || (self.settings.developer_options && held_no_clip);
+        host.set_debug_options(DebugOptions {
+            no_clip: self.no_clip() || (self.settings.developer_options && held_no_clip),
+            ..host.debug_options()
+        });
         // The report's recent trace: kept only while the developer options are unlocked.
         host.set_trace_ring_enabled(self.settings.developer_options);
         host.set_developer_recording_enabled(self.settings.developer_options);
@@ -1475,6 +1454,18 @@ impl SettingsSession {
         host: Option<&EngineHost>,
     ) -> &OverlayLayer {
         self.sync_slint();
+        if let Some(host) = host {
+            self.finish_saving(host);
+        }
+        if self
+            .panels
+            .compose(&mut self.layer, width, height, self.settings.ui_scale)
+        {
+            self.layer_is_slint = false;
+            self.hud_drawn = None;
+            self.quick_bar_drawn = None;
+            return &self.layer;
+        }
         if self.slint.is_some() {
             self.compose_slint(width, height);
             self.layer_is_slint = self.layer.size() == (width, height);
@@ -1547,7 +1538,12 @@ impl SettingsSession {
     }
 }
 
+mod adopt;
+mod footer;
 mod gamepad;
+mod play_panel;
+use footer::Footer;
+pub use play_panel::{MomentFilesDebug, PlayPanelKind};
 mod quick;
 mod slint_frame;
 mod touch_editor;

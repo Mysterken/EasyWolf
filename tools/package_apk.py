@@ -89,6 +89,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compress_release  # noqa: E402
 import make_android_icon  # noqa: E402
 import pe_icon  # noqa: E402
+import release_files  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 # The released Android template and the engine binary that repacks templates (--prebuilt).
@@ -257,14 +258,15 @@ def should_ignore_asset(dir_path, names):
             ignored.append(name)
         elif p.is_file() and p.suffix.lower() in {".txt", ".url", ".pdf", ".bak", ".log", ".md", ".ini"}:
             ignored.append(name)
-        elif p.is_dir() and name in {"Save", "renders", "goldens", "Extras", "データ集"}:
+        elif p.is_dir() and name in {"renders", "goldens", "Extras", "データ集"}:
             ignored.append(name)
     return ignored
 
 
-def walk_assets(data_dir):
+def walk_assets(data_dir, include_saves=False):
     """The files of the Data folder the APK carries, as paths relative to it, sorted: every file
-    under `data_dir` that `should_ignore_asset` lets through."""
+    under `data_dir` that `should_ignore_asset` lets through, without the save files (unless
+    `include_saves`) and without EasyWolf's own files and keys."""
     data_dir = Path(data_dir)
     found = []
     for current, dirs, names in os.walk(data_dir):
@@ -273,6 +275,9 @@ def walk_assets(data_dir):
         found.extend(
             (Path(current) / name).relative_to(data_dir)
             for name in names if name not in skipped
+            and not release_files.left_out(
+                "Data/" + (Path(current) / name).relative_to(data_dir).as_posix(),
+                Path(current) / name, include_saves)
         )
     return sorted(found)
 
@@ -327,7 +332,7 @@ def asset_index_text(paths, record, soundfonts):
     return "\n".join(sorted(names))
 
 
-def stage_assets(data_dir, soundfonts, record=None):
+def stage_assets(data_dir, soundfonts, record=None, include_saves=False):
     """Stages assets into crates/wolf-android/assets/ for cargo-apk bundling. The files aapt
     refuses (`aapt_accepts`) are not staged: the paths relative to Data of those left out are
     returned, for `inject_assets`. `record` (`version_record`) is staged in Data, where the
@@ -340,7 +345,7 @@ def stage_assets(data_dir, soundfonts, record=None):
     dest_data = STAGING_ASSETS_DIR / "Data"
     dest_data.mkdir()
     left_out = []
-    game_files = walk_assets(data_dir)
+    game_files = walk_assets(data_dir, include_saves)
     for relative in game_files:
         if not aapt_accepts(relative):
             left_out.append(relative)
@@ -1137,13 +1142,16 @@ def require_wolf_desktop(explicit, what):
     return found
 
 
-def pack_command(wolf_desktop, game, targets, out_dir, template_dir=None, compress="none"):
+def pack_command(wolf_desktop, game, targets, out_dir, template_dir=None, compress="none",
+                 include_saves=False):
     """Build the `wolf-desktop --pack` command line."""
     command = [str(wolf_desktop), "--pack", str(game), "--targets", targets, "--out", str(out_dir)]
     if template_dir is not None:
         command += ["--template-dir", str(template_dir)]
     if compress != "none":
         command += ["--compress", compress]
+    if include_saves:
+        command.append("--include-saves")
     return command
 
 
@@ -1215,7 +1223,8 @@ def package_prebuilt_apk(args, run=subprocess.run):
             else:  # wolf-desktop looks templates up by their release names
                 template_dir = Path(work)
                 shutil.copy2(apk, template_dir / APK_TEMPLATE_NAME)
-        command = pack_command(wolf_desktop, game_dir, "android", out_dir, template_dir, args.compress)
+        command = pack_command(wolf_desktop, game_dir, "android", out_dir, template_dir, args.compress,
+                               args.include_saves)
         run_pack(command, run=run)
 
     apks = sorted(out_dir.glob("*.apk"))
@@ -1295,14 +1304,15 @@ def package_apk(args):
             stage_blank_assets()
         else:
             record = version_record(game_dir, data_dir)
-            left_out = stage_assets(data_dir, soundfonts, record)
+            release_files.report(data_dir, args.include_saves)
+            left_out = stage_assets(data_dir, soundfonts, record, args.include_saves)
             if args.compress != "none":
                 compress_release.optimize_assets(STAGING_ASSETS_DIR / "Data", profile=args.compress)
             staged_count, staged_size = tree_stats(STAGING_ASSETS_DIR / "Data")
             midi_count = count_midi(STAGING_ASSETS_DIR / "Data" / "BGM")
             # What the Data folder is to hold: the source's files that pass the filter, and the
             # SoundFont staged beside them.
-            expected_assets = {path.as_posix() for path in walk_assets(data_dir)}
+            expected_assets = {path.as_posix() for path in walk_assets(data_dir, args.include_saves)}
             if soundfonts:
                 expected_assets.add("soundfont.sf2")
             if record is not None:
@@ -1349,6 +1359,8 @@ def parse_args(argv=None):
                         help="asset compression profile: none (default), lossless (oxipng), balanced, or lossy")
     parser.add_argument("--soundfont", type=Path,
                         help="a .sf2 to bundle in addition to any beside the game")
+    parser.add_argument("--include-saves", action="store_true", default=release_files.asked(),
+                        help=release_files.HELP)
     parser.add_argument("--dev", action="store_true", help="build debug APK instead of release")
     parser.add_argument("--no-smoke", action="store_true", help="skip post-build smoke check")
     parser.add_argument("--prebuilt", action="store_true",

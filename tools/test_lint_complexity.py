@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -193,6 +194,26 @@ fn production() {}
             self.assertIn((src / "a" / "fixtures.rs").resolve(), declared)
             self.assertFalse(lc.is_test_file(src / "a" / "mod.rs", declared))
             self.assertTrue(lc.is_test_file(src / "a" / "tests.rs", declared))
+
+
+class ToolsTest(unittest.TestCase):
+    """The offline tools answer to the file limit and to neither function limit."""
+
+    def lint(self, text: str) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp).resolve() / "wolf-tools"
+            path = tools / "src" / "bin" / "tool.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text(text)
+            with mock.patch.object(lc, "TOOLS_SRC", tools):
+                return lc.main([str(path)])
+
+    def test_a_tool_over_the_file_limit_fails(self):
+        self.assertEqual(self.lint("const A: u8 = 0;\n" * (lc.MAX_FILE_LOC + 1)), 1)
+
+    def test_a_tool_function_is_not_measured(self):
+        branches = "    if a {}\n" * (lc.MAX_CYCLOMATIC + 1)
+        self.assertEqual(self.lint(f"fn f(a: bool) {{\n{branches}}}\n"), 0)
 
 
 class WorkspaceTest(unittest.TestCase):

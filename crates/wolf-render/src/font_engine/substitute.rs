@@ -7,46 +7,54 @@ impl FontEngine {
     /// ASCII is half an em wide: the face draws the half-width forms of its `hwid` feature,
     /// and keeps its own letters where it has none. `substitute` loads it as
     /// [`Self::load_substitute_face`] does.
-    pub fn load_half_width_face(
+    pub fn load_half_width_face<'a>(
         &mut self,
         slot: usize,
-        bytes: &[u8],
+        bytes: impl Into<FontInput<'a>>,
         index: u32,
         substitute: bool,
     ) -> Result<(), RenderError> {
+        let input = bytes.into();
         if substitute {
-            return self.load_substitute(slot, bytes, index, true);
+            return self.load_substitute(slot, input, index, true);
         }
         if slot >= FONT_SLOTS {
             return Err(RenderError::FontSlot(slot));
         }
         let source = FontSource {
             half_width: true,
-            ..FontSource::of(bytes, index)
+            ..FontSource::of_input(input, index)
         };
-        self.load_source(slot, bytes, source)
+        self.load_source(slot, input, source)
     }
 
     /// [`Self::load_font_face`] for a face Windows substitutes for the one asked for, which
     /// draws at the size asked: its line gap adds no second, taller request.
-    pub fn load_substitute_face(
+    pub fn load_substitute_face<'a>(
         &mut self,
         slot: usize,
-        bytes: &[u8],
+        bytes: impl Into<FontInput<'a>>,
         index: u32,
     ) -> Result<(), RenderError> {
-        self.load_substitute(slot, bytes, index, false)
+        self.load_substitute(slot, bytes.into(), index, false)
     }
 
     fn load_substitute(
         &mut self,
         slot: usize,
-        bytes: &[u8],
+        input: FontInput<'_>,
         index: u32,
         half_width: bool,
     ) -> Result<(), RenderError> {
-        self.load_font_face(slot, bytes, index)?;
-        let mut face = FontFace::from_bytes(bytes, index).map_err(|e| RenderError::Font(e.0))?;
+        self.load_font_face(slot, input, index)?;
+        // The face just loaded lends its bytes: no second copy of them.
+        let mut face = self.fonts[slot]
+            .as_ref()
+            .map_or_else(
+                || input.face(index),
+                |loaded| FontFace::from_data(loaded.data(), index),
+            )
+            .map_err(|e| RenderError::Font(e.0))?;
         if half_width {
             face = face.with_half_width_latin();
         }
@@ -127,7 +135,7 @@ impl FontEngine {
     pub fn load_given_font(&mut self, slot: usize, bytes: &[u8]) -> Result<(), RenderError> {
         match beneath(slot) {
             Some(under) if self.holds_stand_in(slot) => {
-                self.load_source(under, bytes, FontSource::of(bytes, 0))
+                self.load_source(under, bytes.into(), FontSource::of(bytes, 0))
             }
             _ => self.load_font_bytes(slot, bytes),
         }
@@ -146,7 +154,7 @@ impl FontEngine {
     pub(super) fn load_source(
         &mut self,
         place: usize,
-        bytes: &[u8],
+        input: FontInput<'_>,
         source: FontSource,
     ) -> Result<(), RenderError> {
         if self.sources[place] == Some(source) {
@@ -166,11 +174,8 @@ impl FontEngine {
                 let (face, strikes) = match self.shared(place, proportional) {
                     Some(shared) => shared,
                     None => (
-                        Arc::new(
-                            FontFace::from_bytes(bytes, index)
-                                .map_err(|e| RenderError::Font(e.0))?,
-                        ),
-                        BitmapStrikes::parse(bytes, index).map(Arc::new),
+                        Arc::new(input.face(index).map_err(|e| RenderError::Font(e.0))?),
+                        BitmapStrikes::parse(input.bytes, index).map(Arc::new),
                     ),
                 };
                 if source.half_width {

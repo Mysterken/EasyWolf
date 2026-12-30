@@ -5,13 +5,21 @@
 import { UserText } from "../user_text.slint";
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
-import { ActionSheet, AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
-import { GameItem, Label, OptionItem, Pal, PatchItem, Spot } from "../palette.slint";
+import { AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
+import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveRow, Spot } from "../palette.slint";
+import { GameSheet } from "game_sheet/sheet.slint";
+import { SheetControl, SheetKeys } from "game_sheet/keys.slint";
+import { ContextMenu } from "menu.slint";
+import { DesktopBar, ListHeader, SelectionBar, Sidebar, TableRow } from "desktop.slint";
 import { Btn, CountPill, Dot, Hint, IconButton, LabelView, LayoutSwitch, SearchField, SurfaceCard } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component LauncherWindow inherits Window {
     // The menu face of `fonts/`, the same on every build machine.
     default-font-family: "EasyWolf UI";
+    // Never seen: a build embeds every glyph at two thirds of the largest size written here, and
+    // at the sizes the menus use, a dense character scaled up for a phone turns to grey.
+    Text { visible: false; font-size: 48px; }
     // ----- what the host shows -----
     in property <[GameItem]> games: [];
     // How many games the library holds, whatever the search shows.
@@ -36,21 +44,33 @@ export component LauncherWindow inherits Window {
     in property <bool> has-message: false;
     in property <bool> message-is-notice: false;
 
-    // The saves sheet.
-    in property <string> saves-summary: "";
+    // The line about a newer version: empty for none. `update-focus` is 1 on "View" and 2 on
+    // "Dismiss" while the keys are on the line.
+    in property <string> update-text: "";
+    in property <int> update-focus: 0;
+
+    // The saves of the game whose sheet shows.
+    in property <[SaveRow]> saves: [];
+    // Which of them opens by itself (the newest that has earlier copies), -1 for none.
+    in property <int> newest-save-row: -1;
+    in property <bool> saves-can-export: false;
+    callback restore-save-copy(int);
     in property <bool> saves-can-undo: false;
-    // The patches sheet.
+    // Its patches.
     in property <[PatchItem]> patch-items: [];
     in property <bool> patches-any-enabled: false;
 
     // The questions the host asks.
     in property <Label> confirm-saves-title;
+    in property <string> confirm-saves-detail: "";
+    in property <string> confirm-saves-accept: "";
+    in property <string> confirm-saves-keep: "";
     in property <string> shared-ask-text: "";
     // The question after an archive was unpacked: the game's name, the archive's name, and the
     // sheet that asks whether to delete the archive.
     in property <Label> post-extract-title;
     in property <string> post-extract-archive-path: "";
-    in property <string> post-extract-heading: "Game Installed!";
+    in property <string> post-extract-heading: Tr.library-game-installed;
     // The question about a game that is in the library already.
     in-out property <bool> duplicate-open: false;
     in property <Label> duplicate-message;
@@ -62,11 +82,41 @@ export component LauncherWindow inherits Window {
     // The controller's right button confirms (B) and the bottom one cancels (A), as the settings
     // choose; the hints name the buttons the pad has.
     in property <bool> pad-swap: false;
+    // The keys of a desktop's search, as its keyboard names them.
+    in property <string> search-key: "Ctrl+F";
+    // The menu of a game at the pointer (`action-item`), and where it was asked for.
+    in-out property <bool> menu-open: false;
+    property <length> menu-at-x;
+    property <length> menu-at-y;
+    out property <Spot> menu-play-spot <=> context-menu.play-spot;
+    out property <Spot> menu-favorite-spot <=> context-menu.favorite-spot;
+    out property <Spot> menu-edit-spot <=> context-menu.edit-spot;
+    out property <Spot> menu-settings-spot <=> context-menu.settings-spot;
+    out property <Spot> menu-export-spot <=> context-menu.export-spot;
+    out property <Spot> menu-remove-spot <=> context-menu.remove-spot;
+    out property <Spot> menu-game-folder-spot <=> context-menu.game-folder-spot;
+    out property <Spot> menu-saves-folder-spot <=> context-menu.saves-folder-spot;
+    out property <Spot> menu-saves-manager-spot <=> context-menu.saves-manager-spot;
+    out property <Spot> menu-patch-manager-spot <=> context-menu.patch-manager-spot;
+    out property <length> menu-x <=> context-menu.panel-x;
+    out property <length> menu-y <=> context-menu.panel-y;
+    out property <length> menu-w <=> context-menu.panel-w;
+    out property <length> menu-h <=> context-menu.panel-h;
     // A sheet or the search field has the controller: its hints are for going back.
     property <bool> back-up: root.action-open || root.confirm-remove-open || root.add-open || root.options-open || root.saves-game >= 0 || root.import-saves-open || root.patches-game >= 0 || root.add-patch-open || root.confirm-remove-patch >= 0 || root.confirm-saves-open || root.shared-ask-open || root.post-extract-archive-open || root.duplicate-open || root.edit-open || root.export-open || root.drop-open || root.search-focused;
     // The card a controller's D-pad has reached (a place among the cards shown), -1 for none. The
     // ring is drawn only while the hints are a keyboard's or a controller's: a finger has no focus.
-    in property <int> focused-index: -1;
+    in-out property <int> focused-index: -1;
+    // ----- a computer's library -----
+    // Which section of the sidebar is chosen: 0 All, 1 Recent, 2 Favorites.
+    in-out property <int> section: 0;
+    in property <int> recent-count: 0;
+    in property <int> favorite-count: 0;
+    // The width a card aims at.
+    in-out property <length> card-size: 150px;
+    // The column of the list that orders the games, and which way.
+    in-out property <int> sort-column: 0;
+    in-out property <bool> sort-descending: false;
     // The columns of the shelf (1 in the list): a controller's up and down step by this many.
     out property <int> columns: root.cols;
 
@@ -97,7 +147,7 @@ export component LauncherWindow inherits Window {
     in-out property <bool> post-extract-archive-open: false;
 
     // ----- exporting a game (the desktop shelf) -----
-    // Whether the front end packages games: the game sheet then offers "Export / Package...".
+    // Whether the front end packages games: the game sheet then offers "Package".
     in property <bool> package-available: false;
     // The export sheet: the game, what the sheet edits, and how the work stands (see `ExportSheet`).
     in-out property <bool> export-open: false;
@@ -133,6 +183,7 @@ export component LauncherWindow inherits Window {
     in-out property <int> export-pad-buttons: 0;
     in-out property <string> export-accent: "";
     in-out property <bool> export-embed-config: false;
+    in-out property <bool> export-include-saves: false;
     in-out property <string> export-package-id: "";
     in-out property <int> export-orientation: 0;
     in-out property <bool> export-internet: true;
@@ -146,14 +197,14 @@ export component LauncherWindow inherits Window {
     in property <string> drop-title: "";
 
     in-out property <string> search-text: "";
-    out property <bool> search-focused: search-field.focused;
+    out property <bool> search-focused: search-field.focused || desktop-bar.search-focused;
     // Only the starred games show. The host filters; the chips of the sub-header set it.
     in-out property <bool> favorites-only: false;
     // How the games are ordered: 0 title A-Z, 1 title Z-A, 2 most saves, 3 most patches, 4 the
     // favorites first, 5 the last played first. The host sorts; a tap on the chip of the sub-header
     // steps to the next (recent, A-Z, Z-A, favorites, most saves, most patches).
     in-out property <int> sort-mode: 0;
-    property <string> sort-label: root.sort-mode == 1 ? "TITLE Z-A" : root.sort-mode == 2 ? "MOST SAVES" : root.sort-mode == 3 ? "MOST PATCHES" : root.sort-mode == 4 ? "FAVORITES FIRST" : root.sort-mode == 5 ? "RECENT" : "TITLE A-Z";
+    property <string> sort-label: root.sort-mode == 1 ? Tr.library-title-z-a-caps : root.sort-mode == 2 ? Tr.library-most-saves-caps : root.sort-mode == 3 ? Tr.library-most-patches-caps : root.sort-mode == 4 ? Tr.library-favorites-first-caps : root.sort-mode == 5 ? Tr.library-recent-caps : Tr.library-title-a-z-caps;
     pure function next-sort(mode: int) -> int {
         return mode == 5 ? 0 : mode == 0 ? 1 : mode == 1 ? 4 : mode == 4 ? 2 : mode == 2 ? 3 : 5;
     }
@@ -167,11 +218,10 @@ export component LauncherWindow inherits Window {
     in-out property <string> edit-version: "";
     in-out property <int> edit-icon-state: 0;
     in property <image> edit-icon;
-    // What the empty list says, and what the sheet's favorite row offers.
-    out property <string> empty-note: root.favorites-only && root.search-text == "" ? "No favorite games yet. Tap the star in a game's sheet to pin it here." : "No game matches the search";
-    out property <string> favorite-row-text: root.action-item.is-favorite ? "Unfavorite" : "Favorite";
+    // What the empty list says.
+    out property <string> empty-note: root.favorites-only && root.search-text == "" ? Tr.library-no-favorite-games-yet-tap : Tr.library-no-game-matches-the-search;
     // A cursor is in one of the sheet's fields, or in the search field: the keyboard is up.
-    out property <bool> text-focused: search-field.focused || (root.edit-open && details-sheet.text-focused) || (root.export-open && export-sheet.text-focused);
+    out property <bool> text-focused: root.search-focused || (root.edit-open && details-sheet.text-focused) || (root.export-open && export-sheet.text-focused);
 
     // ----- callbacks to the host -----
     callback launch-game(int);
@@ -185,6 +235,8 @@ export component LauncherWindow inherits Window {
     // Whether the front end can unpack a `.zip` game in place: the game sheet then offers it.
     in property <bool> extract-available: false;
     callback open-settings();
+    callback open-game-folder(int);
+    callback open-saves-folder(int);
     callback add-game-folder();
     callback add-game-file();
     callback cancel-import();
@@ -211,7 +263,12 @@ export component LauncherWindow inherits Window {
     callback skip-shared-folder();
     callback option-selected(int);
     callback dismiss-message();
+    callback view-update();
+    callback dismiss-update();
     callback toggle-favorite(int);
+    // Whether the home screen takes shortcuts to games, and the sheet's request for one.
+    in property <bool> home-shortcuts-available: false;
+    callback add-home-shortcut(int);
     callback save-details(int);
     callback change-icon();
     callback open-package(int);
@@ -225,48 +282,55 @@ export component LauncherWindow inherits Window {
     // The app bar gives up its count and the word "Game" when the window is a phone's.
     property <bool> narrow: root.width < 520px;
     property <length> pad: 16px;
-    property <length> avail: root.width - 2 * root.pad;
+    // The sidebar of a computer's library; nothing elsewhere.
+    property <length> side-w: Env.desktop && root.library-count > 0 ? 134px : 0px;
+    property <length> avail: root.width - root.side-w - 2 * root.pad;
     property <bool> list-mode: root.layout-mode == 1;
     // The shelf: tiles of about 130 to 150 pixels, so 2 columns on a small phone, 3 on a phone, 4 to 5
     // unfolded or on a handheld, 6 to 7 on a tablet or a desktop.
     property <length> gap: root.width < 520px ? 14px : 16px;
+    // On a desktop the cards keep their size, about 150 pixels, and the window decides how many
+    // fit.
     property <int> cols: root.list-mode ? 1 :
+        Env.desktop ? Math.max(1, Math.round((root.avail + root.gap) / (root.card-size + root.gap))) :
         root.width < 340px ? 2 :
         root.width < 500px ? 3 :
         root.width < 720px ? 4 :
         root.width < 960px ? 5 :
         root.width < 1200px ? 6 : 7;
     // The width the cards share: the list stays a readable column on a wide window.
-    property <length> content-w: root.list-mode ? min(root.avail, 800px) : root.avail;
-    property <length> content-x: (root.width - root.content-w) / 2;
+    property <length> content-w: root.list-mode && !Env.desktop ? min(root.avail, 800px) : root.avail;
+    property <length> content-x: root.side-w + (root.width - root.side-w - root.content-w) / 2;
     property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
     // The strip of the title (two lines) under a tile's square well.
     property <length> title-h: 46px;
     // A console tile: a square well as wide as the tile, and the title strip under it.
     property <length> grid-row-h: root.card-w + root.title-h;
-    property <length> card-h: root.list-mode ? 68px : root.grid-row-h;
-    property <length> row-gap: root.list-mode ? 8px : root.gap;
+    property <length> card-h: !root.list-mode ? root.grid-row-h : Env.desktop ? 30px : 68px;
+    property <length> row-gap: !root.list-mode ? root.gap : Env.desktop ? 2px : 8px;
     property <int> rows: Math.ceil(root.games.length / root.cols);
-    property <length> bar-h: 56px;
-    property <bool> search-shown: root.search-open && root.library-count > 0;
+    property <length> bar-h: Env.desktop ? 60px : 56px;
+    // A computer's search is always in its top bar.
+    property <bool> search-shown: !Env.desktop && root.search-open && root.library-count > 0;
     property <length> search-h: root.search-shown ? 52px : 0px;
-    // The strip at the bottom: the message, the import, or else the hints of the controls.
-    property <length> footer-h: root.input-hint-mode > 0 && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
+    property <length> update-h: root.update-text != "" ? 48px : 0px;
+    // The strip at the bottom: a newer version, the message, the import, or else the hints of the
+    // controls.
+    property <length> footer-h: !Env.desktop && root.input-hint-mode > 0 && !root.has-message && !root.is-importing && root.library-count > 0 ? 32px : 0px;
     // The line above the games that says what it lists and how many, and how they are ordered.
     // It stays while the filter shows no game, as the chips are the way back.
-    property <length> sub-h: root.library-count > 0 ? 38px : 0px;
-    property <length> strip-h: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px) + root.footer-h;
+    // On a computer the sidebar counts the games, and only the list has a line above them: its
+    // column headers.
+    property <length> sub-h: root.library-count == 0 ? 0px : !Env.desktop ? 38px : root.list-mode ? 28px : 0px;
+    property <length> selection-h: Env.desktop && root.library-count > 0 ? 56px : 0px;
+    property <length> strip-h: root.update-h + (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px) + root.footer-h + root.selection-h;
+    // The game of the card the selection is on.
+    property <bool> has-selection: root.focused-index >= 0 && root.focused-index < root.games.length;
+    property <GameItem> no-selection;
+    property <GameItem> selection: root.has-selection ? root.games[root.focused-index] : root.no-selection;
 
     background: Pal.bg;
 
-    public function patch-remove-spot(index: int) -> Spot { return action-sheet.patch-remove-spot(index); }
-    public function patch-down-spot(index: int) -> Spot { return action-sheet.patch-down-spot(index); }
-    public function patch-up-spot(index: int) -> Spot { return action-sheet.patch-up-spot(index); }
-    public function patch-switch-spot(index: int) -> Spot { return action-sheet.patch-switch-spot(index); }
-    out property <Spot> favorite-row-spot <=> action-sheet.favorite-row-spot;
-    out property <Spot> edit-row-spot <=> action-sheet.edit-row-spot;
-    out property <Spot> package-row-spot <=> action-sheet.package-row-spot;
-    out property <bool> package-row-shown <=> action-sheet.package-row-shown;
     out property <Spot> export-title-spot <=> export-sheet.title-field-spot;
     out property <Spot> export-out-spot <=> export-sheet.out-field-spot;
     out property <Spot> export-key-spot <=> export-sheet.key-field-spot;
@@ -282,21 +346,22 @@ export component LauncherWindow inherits Window {
     out property <Spot> export-save-profile-spot <=> export-sheet.save-profile-spot;
     out property <Spot> drop-play-spot <=> drop-offer-sheet.drop-play-spot;
     out property <Spot> drop-package-spot <=> drop-offer-sheet.drop-package-spot;
-    out property <bool> patch-list-fills <=> action-sheet.patch-list-fills;
-    out property <Spot> play-spot <=> action-sheet.play-spot;
-    out property <Spot> game-settings-row-spot <=> action-sheet.game-settings-row-spot;
-    out property <Spot> saves-row-spot <=> action-sheet.saves-row-spot;
-    out property <Spot> patches-row-spot <=> action-sheet.patches-row-spot;
-    out property <Spot> remove-row-spot <=> action-sheet.remove-row-spot;
-    out property <Spot> export-spot <=> action-sheet.export-spot;
-    out property <Spot> import-spot <=> action-sheet.import-spot;
-    out property <Spot> undo-spot <=> action-sheet.undo-spot;
-    out property <string> play-row-text <=> action-sheet.play-row-text;
-    out property <bool> game-settings-row-shown <=> action-sheet.game-settings-row-shown;
-    out property <bool> saves-row-shown <=> action-sheet.saves-row-shown;
-    out property <bool> patches-row-shown <=> action-sheet.patches-row-shown;
-    out property <Spot> add-patch-spot <=> action-sheet.add-patch-spot;
-    out property <Spot> reset-patches-spot <=> action-sheet.reset-patches-spot;
+    // ----- the game sheet, for the host's keys -----
+    out property <int> sheet-layout <=> game-sheet.layout;
+    out property <int> sheet-tab-shown <=> game-sheet.shown-tab;
+    in-out property <int> sheet-tab <=> game-sheet.tab;
+    in-out property <int> sheet-expanded <=> game-sheet.expanded;
+    out property <int> sheet-open-row <=> game-sheet.open-row;
+    in-out property <int> sheet-asked <=> game-sheet.asked;
+    out property <bool> sheet-extract-shown <=> game-sheet.extract-shown;
+    out property <bool> sheet-home-shown <=> game-sheet.home-shown;
+    out property <bool> sheet-package-shown <=> game-sheet.package-shown;
+    out property <bool> sheet-saves-shown <=> game-sheet.saves-shown;
+    out property <bool> sheet-patches-shown <=> game-sheet.patches-shown;
+    out property <string> play-row-text <=> game-sheet.play-text;
+    public function sheet-activate(control: SheetControl, at: int) {
+        game-sheet.activate(control, at);
+    }
     out property <Spot> add-folder-spot <=> add-game-sheet.add-folder-spot;
     out property <Spot> add-file-spot <=> add-game-sheet.add-file-spot;
     out property <Spot> title-field-spot <=> details-sheet.title-field-spot;
@@ -336,6 +401,22 @@ export component LauncherWindow inherits Window {
             y: root.bar-h + root.search-h + root.sub-h + root.gap + Math.floor(index / root.cols) * (root.card-h + root.row-gap) + (root.list-mode ? root.card-h / 2 : root.card-w / 2) + grid.content-y,
         };
     }
+    // Puts the details of `action-item` in the sheet and opens it, as the game sheet's row does.
+    public function open-edit() {
+        root.edit-title = root.action-item.title.text;
+        root.edit-version = root.action-item.version-label;
+        root.edit-icon-state = 0;
+        root.action-open = false;
+        root.saves-game = -1;
+        root.patches-game = -1;
+        root.edit-open = true;
+    }
+    public function open-menu(game: GameItem, x: length, y: length) {
+        root.action-item = game;
+        root.menu-at-x = x;
+        root.menu-at-y = y;
+        root.menu-open = true;
+    }
     // Scrolls the shelf, if it must, so that the card shown at `index` is wholly in view.
     public function reveal-card(index: int) {
         if (index < 0) {
@@ -351,22 +432,37 @@ export component LauncherWindow inherits Window {
     }
     // Opens the search row and puts the cursor in it.
     public function open-search() {
+        if (Env.desktop) {
+            desktop-bar.focus-search();
+            return;
+        }
         root.search-open = true;
         search-field.focus-input();
     }
 
-    out property <Spot> settings-spot: settings-button.spot;
-    out property <Spot> add-spot: add-button.spot;
+    out property <Spot> settings-spot: Env.desktop ? desktop-bar.settings-spot : settings-button.spot;
+    out property <Spot> add-spot: Env.desktop ? desktop-bar.add-spot : add-button.spot;
+    out property <Spot> size-start-spot: desktop-bar.size-start;
+    out property <Spot> size-end-spot: desktop-bar.size-end;
+    out property <Spot> section-all-spot: sidebar.all-spot;
+    out property <Spot> section-recent-spot: sidebar.recent-spot;
+    out property <Spot> section-favorites-spot: sidebar.favorites-spot;
+    out property <Spot> selection-play-spot: selection-bar.play-spot;
+    public function header-spot(column: int) -> Spot {
+        return list-header.spot(column);
+    }
     out property <Spot> empty-add-spot: empty-add.spot;
     out property <Spot> options-spot: options-button.spot;
-    out property <Spot> layout-spot: layout-toggle.spot;
+    out property <Spot> layout-spot: Env.desktop ? desktop-bar.layout-spot : layout-toggle.spot;
     out property <Spot> search-toggle-spot: search-toggle.spot;
-    out property <Spot> search-spot: search-field.spot;
+    out property <Spot> search-spot: Env.desktop ? desktop-bar.search-spot : search-field.spot;
     out property <Spot> sort-spot: sort-btn.spot;
     out property <Spot> all-chip-spot: all-chip.spot;
     out property <Spot> favorites-chip-spot: favorites-chip.spot;
     out property <Spot> cancel-import-spot: cancel-import-btn.spot;
-    out property <Spot> message-spot: { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
+    out property <Spot> update-view-spot: { x: update-view.absolute-position.x + update-view.width / 2, y: update-view.absolute-position.y + update-view.height / 2 };
+    out property <Spot> update-dismiss-spot: { x: update-dismiss.absolute-position.x + update-dismiss.width / 2, y: update-dismiss.absolute-position.y + update-dismiss.height / 2 };
+    out property <Spot> message-spot: game-sheet.open ? { x: message-over.absolute-position.x + message-over.width - 32px, y: message-over.absolute-position.y + message-over.height / 2 } : { x: message-strip.absolute-position.x + message-strip.width / 2, y: message-strip.absolute-position.y + message-strip.height / 2 };
 
     // "/" opens the search from a keyboard, when no field has the keys.
     FocusScope {
@@ -388,6 +484,7 @@ export component LauncherWindow inherits Window {
     Rectangle {
         // The top app bar.
         Rectangle {
+            visible: !Env.desktop;
             y: 0px;
             width: root.width;
             height: root.bar-h;
@@ -405,7 +502,7 @@ export component LauncherWindow inherits Window {
                     text: "EASYWOLF";
                     color: Pal.text;
                     font-size: 18px;
-                    font-weight: 800;
+                    font-weight: 400;
                     letter-spacing: 1px;
                     vertical-alignment: center;
                 }
@@ -414,7 +511,7 @@ export component LauncherWindow inherits Window {
                     CountPill {
                         visible: !root.narrow;
                         width: root.narrow ? 0px : self.preferred-width;
-                        text: root.library-count == 1 ? "1 game" : root.library-count + " games";
+                        text: root.library-count == 1 ? Tr.library-games-one : Tr.library-games-many(root.library-count);
                     }
                 }
                 Rectangle {
@@ -485,7 +582,7 @@ export component LauncherWindow inherits Window {
                         width: add-label.preferred-width + 44px;
                         height: 36px;
                         border-radius: 8px;
-                        background: add-touch.pressed ? #cbd5e1 : Pal.primary;
+                        background: add-touch.pressed || (Env.desktop && add-touch.has-hover) ? #cbd5e1 : Pal.primary;
                         animate background { duration: 120ms; }
                         PlusIcon {
                             x: 13px;
@@ -494,10 +591,10 @@ export component LauncherWindow inherits Window {
                         add-label := UserText {
                             x: 32px;
                             height: parent.height;
-                            text: root.narrow ? "Add" : "Add Game";
+                            text: root.narrow ? Tr.library-add : Tr.library-add-game;
                             color: Pal.on-primary;
                             font-size: 13px;
-                            font-weight: 800;
+                            font-weight: 400;
                             vertical-alignment: center;
                         }
                         add-touch := TouchArea {
@@ -507,6 +604,27 @@ export component LauncherWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+        desktop-bar := DesktopBar {
+            visible: Env.desktop;
+            y: 0px;
+            width: root.width;
+            height: root.bar-h;
+            search-text <=> root.search-text;
+            layout-mode <=> root.layout-mode;
+            card-size <=> root.card-size;
+            has-games: root.library-count > 0;
+            show-keycap: root.input-hint-mode == 1;
+            search-key: root.search-key;
+            settings => {
+                root.open-settings();
+            }
+            add => {
+                root.add-open = true;
+            }
+            escaped => {
+                root.search-text = "";
             }
         }
         // The search row.
@@ -569,14 +687,14 @@ export component LauncherWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: "No Games Installed";
+                                    text: Tr.library-no-games-installed;
                                     color: Pal.text;
                                     font-size: 20px;
-                                    font-weight: 700;
+                                    font-weight: 600;
                                     horizontal-alignment: center;
                                 }
                                 Text {
-                                    text: "Add a WOLF RPG game folder, .zip / .7z / .rar archive, or Data.wolf file to begin playing.";
+                                    text: Tr.library-add-a-wolf-rpg-game;
                                     color: Pal.muted;
                                     font-size: 13.5px;
                                     horizontal-alignment: center;
@@ -593,7 +711,7 @@ export component LauncherWindow inherits Window {
                                     alignment: center;
                                     padding-top: 8px;
                                     empty-add := Btn {
-                                        text: "+ Add Game";
+                                        text: Tr.library-plus-add-game;
                                         primary: true;
                                         preferred-width: 320px;
                                         max-width: 320px;
@@ -608,10 +726,33 @@ export component LauncherWindow inherits Window {
                     }
                 }
             }
+            sidebar := Sidebar {
+                visible: root.side-w > 0px;
+                x: 0px;
+                width: root.side-w;
+                height: parent.height - root.selection-h;
+                section <=> root.section;
+                all-count: root.library-count;
+                recent-count: root.recent-count;
+                favorite-count: root.favorite-count;
+            }
+            list-header := ListHeader {
+                visible: Env.desktop && root.list-mode && root.library-count > 0;
+                x: root.content-x;
+                y: 0px;
+                width: root.content-w;
+                height: root.sub-h;
+                sort-column: root.sort-column;
+                descending: root.sort-descending;
+                chosen(column) => {
+                    root.sort-descending = root.sort-column == column ? !root.sort-descending : column == 1 || column == 2;
+                    root.sort-column = column;
+                }
+            }
             if root.library-count > 0 && root.games.length == 0: UserText {
-                x: 24px;
+                x: root.side-w + 24px;
                 y: root.sub-h;
-                width: parent.width - 48px;
+                width: parent.width - root.side-w - 48px;
                 height: parent.height - root.sub-h - root.strip-h;
                 text: root.empty-note;
                 color: Pal.muted;
@@ -622,7 +763,7 @@ export component LauncherWindow inherits Window {
             }
             // What the list lists and how many, above the rows of the compact list.
             Rectangle {
-                visible: root.sub-h > 0px;
+                visible: !Env.desktop && root.sub-h > 0px;
                 x: root.content-x;
                 y: 0px;
                 width: root.content-w;
@@ -634,10 +775,10 @@ export component LauncherWindow inherits Window {
                     padding-right: 4px;
                     spacing: 8px;
                     if !root.narrow: UserText {
-                        text: root.search-text != "" ? "FILTERED RESULTS" : "GAME LIBRARY";
+                        text: root.search-text != "" ? Tr.library-filtered-results-caps : Tr.library-game-library-caps;
                         color: Pal.dim;
                         font-size: 11px;
-                        font-weight: 700;
+                        font-weight: 400;
                         letter-spacing: 0.8px;
                         vertical-alignment: center;
                     }
@@ -649,10 +790,10 @@ export component LauncherWindow inherits Window {
                         }
                     }
                     UserText {
-                        text: root.games.length + (root.games.length == 1 ? " Title" : " Titles");
+                        text: root.games.length == 1 ? Tr.library-titles-one(root.games.length) : Tr.library-titles-many(root.games.length);
                         color: Pal.text;
                         font-size: 11.5px;
-                        font-weight: 700;
+                        font-weight: 400;
                         vertical-alignment: center;
                     }
                     Rectangle {
@@ -674,18 +815,18 @@ export component LauncherWindow inherits Window {
                                 x: 0px;
                                 width: all-label.preferred-width + 16px;
                                 height: parent.height - 2px;
-                                background: !root.favorites-only ? Pal.surface-hi : transparent;
+                                background: !root.favorites-only || (Env.desktop && all-touch.has-hover) ? Pal.surface-hi : transparent;
                                 all-label := Text {
                                     x: 8px;
                                     height: parent.height;
-                                    text: "ALL";
+                                    text: Tr.library-all-caps;
                                     color: !root.favorites-only ? Pal.text : Pal.muted;
                                     font-size: 10.5px;
-                                    font-weight: 700;
+                                    font-weight: 400;
                                     letter-spacing: 0.6px;
                                     vertical-alignment: center;
                                 }
-                                TouchArea {
+                                all-touch := TouchArea {
                                     clicked => {
                                         root.favorites-only = false;
                                     }
@@ -696,7 +837,7 @@ export component LauncherWindow inherits Window {
                                 x: all-chip.width;
                                 width: favorites-row.preferred-width + 16px;
                                 height: parent.height - 2px;
-                                background: root.favorites-only ? Pal.surface-hi : transparent;
+                                background: root.favorites-only || (Env.desktop && favorites-touch.has-hover) ? Pal.surface-hi : transparent;
                                 favorites-row := HorizontalLayout {
                                     x: 8px;
                                     spacing: 5px;
@@ -709,15 +850,15 @@ export component LauncherWindow inherits Window {
                                         }
                                     }
                                     Text {
-                                        text: "FAVORITES";
+                                        text: Tr.library-favorites-caps;
                                         color: root.favorites-only ? Pal.text : Pal.muted;
                                         font-size: 10.5px;
-                                        font-weight: 700;
+                                        font-weight: 400;
                                         letter-spacing: 0.6px;
                                         vertical-alignment: center;
                                     }
                                 }
-                                TouchArea {
+                                favorites-touch := TouchArea {
                                     clicked => {
                                         root.favorites-only = true;
                                     }
@@ -732,7 +873,7 @@ export component LauncherWindow inherits Window {
                             width: sort-row.preferred-width + 16px;
                             height: 22px;
                             border-radius: 6px;
-                            background: sort-touch.pressed ? Pal.surface-hi : Pal.surface;
+                            background: sort-touch.pressed || (Env.desktop && sort-touch.has-hover) ? Pal.surface-hi : Pal.surface;
                             animate background { duration: 120ms; }
                             border-width: 1px;
                             border-color: Pal.outline;
@@ -749,7 +890,7 @@ export component LauncherWindow inherits Window {
                                     text: root.sort-label;
                                     color: Pal.muted;
                                     font-size: 10.5px;
-                                    font-weight: 700;
+                                    font-weight: 400;
                                     letter-spacing: 0.6px;
                                     vertical-alignment: center;
                                 }
@@ -772,17 +913,30 @@ export component LauncherWindow inherits Window {
                 content-width: self.width;
                 // While work runs the last row keeps clear of the progress card.
                 content-height: root.gap + root.rows * (root.card-h + root.row-gap) + 24px + (root.is-importing ? 76px : 0px);
+                // Only the tiles of the rows in the view, and of one on either side of it, are
+                // built: a title is painted when its tile is. A scroll of any length builds
+                // the tiles it lands on before that frame is drawn.
+                property <length> row-pitch: root.card-h + root.row-gap;
+                property <int> first-built: (Math.floor((-self.content-y - root.gap) / self.row-pitch) - 1) * root.cols;
+                property <int> end-built: (Math.ceil((-self.content-y + self.height - root.gap) / self.row-pitch) + 1) * root.cols;
                 for game[i] in root.games: Rectangle {
+                    property <bool> built: i >= grid.first-built && i < grid.end-built;
                     x: root.content-x + Math.mod(i, root.cols) * (root.card-w + root.gap);
                     y: root.gap + Math.floor(i / root.cols) * (root.card-h + root.row-gap);
                     width: root.card-w;
                     height: root.card-h;
-                    if !root.list-mode: GameCard {
+                    if self.built && !root.list-mode: GameCard {
                         width: parent.width;
                         height: parent.height;
                         game: game;
-                        is-focused: root.focused-index == i && root.input-hint-mode > 0;
+                        is-focused: root.focused-index == i && (Env.desktop || root.input-hint-mode > 0);
                         title-h: root.title-h;
+                        selects: Env.desktop;
+                        chosen => {
+                            if (Env.desktop) {
+                                root.focused-index = i;
+                            }
+                        }
                         launch => {
                             if (game.is-installable) {
                                 root.action-item = game;
@@ -790,13 +944,35 @@ export component LauncherWindow inherits Window {
                             } else {
                                 root.launch-game(game.id);
                             }
+                        }
+                        context(x, y) => {
+                            root.open-menu(game, x, y);
                         }
                         actions => {
                             root.action-item = game;
                             root.action-open = true;
                         }
                     }
-                    if root.list-mode: GameListRow {
+                    if self.built && root.list-mode && Env.desktop: TableRow {
+                        width: parent.width;
+                        height: parent.height;
+                        game: game;
+                        selected: root.focused-index == i;
+                        chosen => {
+                            root.focused-index = i;
+                        }
+                        play => {
+                            if (game.is-installable) {
+                                root.install-game(game.id);
+                            } else {
+                                root.launch-game(game.id);
+                            }
+                        }
+                        context(x, y) => {
+                            root.open-menu(game, x, y);
+                        }
+                    }
+                    if self.built && root.list-mode && !Env.desktop: GameListRow {
                         width: parent.width;
                         height: parent.height;
                         game: game;
@@ -808,6 +984,9 @@ export component LauncherWindow inherits Window {
                             } else {
                                 root.launch-game(game.id);
                             }
+                        }
+                        context(x, y) => {
+                            root.open-menu(game, x, y);
                         }
                         actions => {
                             root.action-item = game;
@@ -822,8 +1001,70 @@ export component LauncherWindow inherits Window {
                 width: parent.width;
                 y: parent.height - root.strip-h;
                 height: root.strip-h;
-                message-strip := Rectangle {
+                Rectangle {
                     y: 0px;
+                    visible: root.update-h > 0px;
+                    height: root.update-h;
+                    background: Pal.surface-raised;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Pal.outline;
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 8px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
+                        Text {
+                            text: root.update-text;
+                            color: Pal.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            overflow: elide;
+                        }
+                        update-view := Rectangle {
+                            width: 60px;
+                            border-radius: 8px;
+                            border-width: root.update-focus == 1 ? 2px : 0px;
+                            border-color: Pal.primary;
+                            background: update-view-touch.has-hover ? Pal.surface-hi : transparent;
+                            Text {
+                                text: Tr.library-view;
+                                color: Pal.primary;
+                                font-size: 13px;
+                                font-weight: 400;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            update-view-touch := TouchArea {
+                                clicked => { root.view-update(); }
+                            }
+                        }
+                        update-dismiss := Rectangle {
+                            width: 80px;
+                            border-radius: 8px;
+                            border-width: root.update-focus == 2 ? 2px : 0px;
+                            border-color: Pal.primary;
+                            background: update-dismiss-touch.has-hover ? Pal.surface-hi : transparent;
+                            Text {
+                                text: Tr.library-dismiss;
+                                color: Pal.muted;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            update-dismiss-touch := TouchArea {
+                                clicked => { root.dismiss-update(); }
+                            }
+                        }
+                    }
+                }
+                message-strip := Rectangle {
+                    y: root.update-h;
                     visible: root.has-message;
                     height: root.has-message ? 56px : 0px;
                     background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
@@ -838,6 +1079,9 @@ export component LauncherWindow inherits Window {
                         spacing: 8px;
                         LabelView {
                             label: root.message;
+                            two-lines: root.message-wraps(message-strip.width);
+                            height: self.preferred-height;
+                            y: (parent.height - self.height) / 2;
                             font-size: 13px;
                             fg: #ffffff;
                             horizontal-stretch: 1;
@@ -845,10 +1089,10 @@ export component LauncherWindow inherits Window {
                         Rectangle {
                             width: 44px;
                             Text {
-                                text: "OK";
+                                text: Tr.library-ok-caps;
                                 color: #ffffffcc;
                                 font-size: 13px;
-                                font-weight: 700;
+                                font-weight: 400;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -861,7 +1105,7 @@ export component LauncherWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    y: root.has-message ? 56px : 0px;
+                    y: root.update-h + (root.has-message ? 56px : 0px);
                     visible: root.is-importing;
                     height: root.is-importing ? 116px : 0px;
                     background: Pal.bg;
@@ -899,11 +1143,11 @@ export component LauncherWindow inherits Window {
                                     horizontal-stretch: 1;
                                     label: root.import-title;
                                     font-size: 14px;
-                                    weight: 700;
+                                    weight: 600;
                                 }
                                 cancel-import-btn := Btn {
                                     visible: root.import-cancellable;
-                                    text: "Cancel";
+                                    text: Tr.library-cancel;
                                     font-size: 13px;
                                     width: root.import-cancellable ? 76px : 0px;
                                     height: 30px;
@@ -947,8 +1191,22 @@ export component LauncherWindow inherits Window {
                         }
                     }
                 }
+                selection-bar := SelectionBar {
+                    visible: root.selection-h > 0px;
+                    y: parent.height - root.selection-h;
+                    height: root.selection-h;
+                    game: root.selection;
+                    has-game: root.has-selection;
+                    play => {
+                        if (root.selection.is-installable) {
+                            root.install-game(root.selection.id);
+                        } else {
+                            root.launch-game(root.selection.id);
+                        }
+                    }
+                }
                 Rectangle {
-                    y: (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
+                    y: root.update-h + (root.has-message ? 56px : 0px) + (root.is-importing ? 116px : 0px);
                     visible: root.footer-h > 0px;
                     height: root.footer-h;
                     background: Pal.bg;
@@ -962,35 +1220,39 @@ export component LauncherWindow inherits Window {
                         spacing: 20px;
                         if root.input-hint-mode == 1: Hint {
                             key: "Enter";
-                            action: "Launch";
+                            action: Tr.library-launch;
                         }
                         if root.input-hint-mode == 1: Hint {
-                            key: "/";
-                            action: "Search";
+                            key: Env.desktop ? root.search-key : "/";
+                            action: Tr.library-search;
                         }
                         if root.input-hint-mode == 1: Hint {
                             key: "F2";
-                            action: "Options";
+                            action: Env.desktop ? Tr.library-details : Tr.library-options;
+                        }
+                        if root.input-hint-mode == 1 && Env.desktop: Hint {
+                            key: "Del";
+                            action: Tr.library-remove-2;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: root.pad-swap ? "B" : "A";
-                            action: "Launch";
+                            action: Tr.library-launch;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "X";
-                            action: "Search";
+                            action: Tr.library-search;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "Y";
-                            action: "Details";
+                            action: Tr.library-details;
                         }
                         if root.input-hint-mode == 2 && !root.back-up: Hint {
                             key: "Start";
-                            action: "Options";
+                            action: Tr.library-options;
                         }
                         if root.input-hint-mode == 2 && root.back-up: Hint {
                             key: root.pad-swap ? "A" : "B";
-                            action: "Back";
+                            action: Tr.library-back;
                         }
                     }
                 }
@@ -999,12 +1261,13 @@ export component LauncherWindow inherits Window {
     }
 
     // ----- the sheets -----
-    // The game sheet: its actions, and its saves and its patches as sections that open in place. It
-    // is up while the actions are, and while the saves or the patches of a game show (the host opens
-    // those with `show-saves` and `show-patches`, which also say whose they are in `action-item`).
-    action-sheet := ActionSheet {
+    // The game sheet. It is up while the actions are, and while the saves or the patches of a game
+    // are loaded (the host does that with `show-saves` and `show-patches`, which also say whose
+    // they are in `action-item`).
+    game-sheet := GameSheet {
         width: root.width;
         height: root.height;
+        open: root.action-open || root.saves-game >= 0 || root.patches-game >= 0;
         wide: root.wide;
         action-item <=> root.action-item;
         action-open <=> root.action-open;
@@ -1012,37 +1275,36 @@ export component LauncherWindow inherits Window {
         confirm-item <=> root.confirm-item;
         confirm-remove-open <=> root.confirm-remove-open;
         confirm-remove-patch <=> root.confirm-remove-patch;
-        edit-icon-state <=> root.edit-icon-state;
-        edit-open <=> root.edit-open;
-        edit-title <=> root.edit-title;
-        edit-version <=> root.edit-version;
+        import-saves-open <=> root.import-saves-open;
+        saves-game <=> root.saves-game;
+        patches-game <=> root.patches-game;
+        is-importing: root.is-importing;
+        extract-available: root.extract-available;
+        home-shortcuts-available: root.home-shortcuts-available;
+        package-available: root.package-available;
+        saves-available: root.saves-available;
+        patches-available: root.patches-available;
+        saves: root.saves;
+        newest-row: root.newest-save-row;
+        saves-can-export: root.saves-can-export;
+        saves-can-undo: root.saves-can-undo;
+        patch-items: root.patch-items;
+        patches-any-enabled: root.patches-any-enabled;
         export-saves(a0) => { root.export-saves(a0); }
         extract-game(a0) => { root.extract-game(a0); }
-        favorite-row-text: root.favorite-row-text;
-        import-saves-open <=> root.import-saves-open;
+        add-home-shortcut(a0) => { root.add-home-shortcut(a0); }
         install-game(a0) => { root.install-game(a0); }
         launch-game(a0) => { root.launch-game(a0); }
         move-patch-down(a0, a1) => { root.move-patch-down(a0, a1); }
         move-patch-up(a0, a1) => { root.move-patch-up(a0, a1); }
+        edit-details() => { root.open-edit(); }
         open-game-settings(a0) => { root.open-game-settings(a0); }
         open-package(a0) => { root.open-package(a0); }
-        package-available: root.package-available;
-        extract-available: root.extract-available;
-        is-importing: root.is-importing;
-        open-patches(a0) => { root.open-patches(a0); }
-        open-saves(a0) => { root.open-saves(a0); }
-        patch-items: root.patch-items;
-        patches-any-enabled: root.patches-any-enabled;
-        patches-available: root.patches-available;
-        patches-game <=> root.patches-game;
         reset-patches(a0) => { root.reset-patches(a0); }
-        saves-available: root.saves-available;
-        saves-can-undo: root.saves-can-undo;
-        saves-game <=> root.saves-game;
-        saves-summary: root.saves-summary;
         toggle-favorite(a0) => { root.toggle-favorite(a0); }
         toggle-patch(a0, a1) => { root.toggle-patch(a0, a1); }
         undo-saves(a0) => { root.undo-saves(a0); }
+        restore-save-copy(a0) => { root.restore-save-copy(a0); }
     }
 
     // Adding a game.
@@ -1108,6 +1370,7 @@ export component LauncherWindow inherits Window {
         export-pad-buttons <=> root.export-pad-buttons;
         export-accent <=> root.export-accent;
         export-embed-config <=> root.export-embed-config;
+        export-include-saves <=> root.export-include-saves;
         export-package-id <=> root.export-package-id;
         export-orientation <=> root.export-orientation;
         export-internet <=> root.export-internet;
@@ -1184,6 +1447,9 @@ export component LauncherWindow inherits Window {
         confirm-saves-import() => { root.confirm-saves-import(); }
         confirm-saves-open <=> root.confirm-saves-open;
         confirm-saves-title: root.confirm-saves-title;
+        confirm-saves-detail: root.confirm-saves-detail;
+        confirm-saves-accept: root.confirm-saves-accept;
+        confirm-saves-keep: root.confirm-saves-keep;
         decline-saves-import() => { root.decline-saves-import(); }
     }
     shared-folder-sheet := SharedFolderSheet {
@@ -1214,5 +1480,112 @@ export component LauncherWindow inherits Window {
         duplicate-cancel() => { root.duplicate-cancel(); }
         duplicate-keep-both() => { root.duplicate-keep-both(); }
         duplicate-replace() => { root.duplicate-replace(); }
+    }
+    // The message again, over a sheet: the strip below is behind it.
+    // The message on one line, to know whether a bar has to give it two: an error cut
+    // short does not say what is wrong.
+    message-measure := UserText {
+        visible: false;
+        text: root.message.text;
+        font-size: 13px;
+    }
+    pure function message-wraps(bar: length) -> bool {
+        return !root.message.has-art && message-measure.preferred-width > bar - 100px;
+    }
+    message-over := Rectangle {
+        visible: root.has-message && game-sheet.open;
+        y: root.height - self.height;
+        width: root.width;
+        height: 56px;
+        background: root.message-is-notice ? Pal.ok-bg : Pal.danger-bg;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 8px;
+            spacing: 8px;
+            LabelView {
+                label: root.message;
+                two-lines: root.message-wraps(message-over.width);
+                height: self.preferred-height;
+                y: (parent.height - self.height) / 2;
+                font-size: 13px;
+                fg: Pal.text;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: 48px;
+                Text {
+                    text: Tr.library-ok-caps;
+                    color: Pal.text;
+                    font-size: 13px;
+                    font-weight: 400;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    clicked => {
+                        root.dismiss-message();
+                    }
+                }
+            }
+        }
+    }
+    // The menu of a game at the pointer (a right click), over everything.
+    context-menu := ContextMenu {
+        width: root.width;
+        height: root.height;
+        open: root.menu-open;
+        at-x: root.menu-at-x;
+        at-y: root.menu-at-y;
+        installable: root.action-item.is-installable;
+        favorite: root.action-item.is-favorite;
+        package-available: root.package-available;
+        saves-available: root.saves-available;
+        patches-available: root.patches-available;
+        dismiss() => { root.menu-open = false; }
+        open-game-folder() => {
+            root.menu-open = false;
+            root.open-game-folder(root.action-item.id);
+        }
+        open-saves-folder() => {
+            root.menu-open = false;
+            root.open-saves-folder(root.action-item.id);
+        }
+        saves-manager() => {
+            root.menu-open = false;
+            root.open-saves(root.action-item.id);
+        }
+        patch-manager() => {
+            root.menu-open = false;
+            root.open-patches(root.action-item.id);
+        }
+        play() => {
+            root.menu-open = false;
+            if (root.action-item.is-installable) {
+                root.install-game(root.action-item.id);
+            } else {
+                root.launch-game(root.action-item.id);
+            }
+        }
+        toggle-favorite() => {
+            root.menu-open = false;
+            root.toggle-favorite(root.action-item.id);
+        }
+        edit() => {
+            root.menu-open = false;
+            root.open-edit();
+        }
+        game-settings() => {
+            root.menu-open = false;
+            root.open-game-settings(root.action-item.id);
+        }
+        export() => {
+            root.menu-open = false;
+            root.open-package(root.action-item.id);
+        }
+        remove() => {
+            root.menu-open = false;
+            root.confirm-item = root.action-item;
+            root.confirm-remove-open = true;
+        }
     }
 }

@@ -47,6 +47,11 @@ PLAY_NAV_CSS = """
     height: calc(100dvh - 46px) !important;
     margin-top: 46px !important;
   }
+  /* The player lays this over the whole window; its quick bar hangs from the top edge. */
+  #wolf-overlay {
+    top: 46px !important;
+    height: calc(100% - 46px) !important;
+  }
   #dropzone {
     top: 46px !important;
     height: calc(100vh - 46px) !important;

@@ -30,6 +30,16 @@ fn styled(style: DpadStyle) -> TouchTracker {
     t
 }
 
+/// The backdrop under a button's glass at rest.
+fn button_pane() -> u32 {
+    blend_pixel(BACKDROP, DISC_FILL)
+}
+
+/// The backdrop under a held button's glass: its amber halo, then its amber fill.
+fn lit_button() -> u32 {
+    blend_pixel(blend_pixel(BACKDROP, AMBER_GLOW), AMBER_FILL)
+}
+
 /// The backdrop under an idle pane: the dark glass, then the light pane over it.
 fn idle_pane() -> u32 {
     blend_pixel(blend_pixel(BACKDROP, IDLE_FILL), IDLE_INNER_FILL)
@@ -51,32 +61,37 @@ fn blending_mixes_toward_the_color() {
 }
 
 #[test]
-fn idle_controls_are_frosted_glass() {
+fn idle_buttons_are_a_faint_disc_with_a_thin_ring() {
     let t = TouchTracker::new(W, H);
     let pixels = drawn(&t);
     let c = t.layout().confirm;
-    // The disc beside its glyph is the dark glass with the light pane over it.
-    let sample = at(&pixels, c.x + c.radius * 0.6, c.y);
-    assert_eq!(sample, idle_pane());
+    assert_eq!(at(&pixels, c.x + c.radius * 0.6, c.y), button_pane());
+    assert!(
+        at(&pixels, c.x + c.radius - 1.0, c.y) > button_pane(),
+        "the ring"
+    );
     // Far from every control the backdrop is untouched.
     assert_eq!(at(&pixels, f64::from(W) / 2.0, 10.0), BACKDROP);
     assert_eq!(at(&pixels, 0.0, 0.0), BACKDROP);
 }
 
 #[test]
-fn a_held_button_is_brighter_and_glows() {
+fn a_held_button_lights_amber_and_glows() {
     let mut t = TouchTracker::new(W, H);
     let c = t.layout().cancel;
     let idle = drawn(&t);
     t.press(1, c.x, c.y);
     let held = drawn(&t);
     let beside = (c.x + c.radius * 0.6, c.y);
-    assert_eq!(at(&held, beside.0, beside.1), held_pane());
-    assert!(at(&held, beside.0, beside.1) > at(&idle, beside.0, beside.1));
+    assert_eq!(at(&held, beside.0, beside.1), lit_button());
+    // Amber: red over blue.
+    let lit = at(&held, beside.0, beside.1);
+    assert!((lit >> 16) & 0xFF > lit & 0xFF, "{lit:#x}");
     // The halo reaches past the idle button's edge.
-    let halo = (c.x + c.radius * 1.06, c.y);
+    let halo = (c.x + c.radius * 1.1, c.y);
     assert_eq!(at(&idle, halo.0, halo.1), BACKDROP);
-    assert_eq!(at(&held, halo.0, halo.1), blend_pixel(BACKDROP, HELD_GLOW));
+    assert_eq!(at(&held, halo.0, halo.1), blend_pixel(BACKDROP, AMBER_GLOW));
+    assert_eq!(at(&held, c.x + c.radius * 1.25, c.y), BACKDROP);
     // The other buttons are unchanged.
     let other = t.layout().dash;
     let probe = (other.x + other.radius * 0.6, other.y);
@@ -103,7 +118,7 @@ fn around(pixels: &[u32], c: Circle) -> Vec<u32> {
 fn each_button_is_labeled_with_a_vector_glyph() {
     let t = TouchTracker::new(W, H);
     let pixels = drawn(&t);
-    let ink = blend_pixel(idle_pane(), IDLE_LABEL);
+    let ink = blend_pixel(button_pane(), INK);
     let mut glyphs = Vec::new();
     for control in TouchControl::BUTTONS {
         let c = t.layout().button(control).unwrap();
@@ -124,37 +139,42 @@ fn each_button_is_labeled_with_a_vector_glyph() {
 fn the_glyphs_are_the_letters_and_the_arrow() {
     let t = TouchTracker::new(W, H);
     let pixels = drawn(&t);
-    let ink = blend_pixel(idle_pane(), IDLE_LABEL);
+    let ink = blend_pixel(button_pane(), INK);
     let lit = |control: TouchControl, u: f64, v: f64| {
         let c = t.layout().button(control).unwrap();
-        // `u` and `v` in tenths of the radius from the middle.
-        let (x, y) = (c.x + u * c.radius / 10.0, c.y + v * c.radius / 10.0);
+        // `u` and `v` in half heights of the glyph from the middle.
+        let half = if control == TouchControl::Dash {
+            0.355
+        } else {
+            0.29
+        } * c.radius;
+        let (x, y) = (c.x + u * half, c.y + v * half);
         let around = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
         around
             .iter()
             .any(|(dx, dy)| at(&pixels, x + dx, y + dy) == ink)
     };
     // Z: top bar, bottom bar and the diagonal between, nothing on the left of the middle.
-    assert!(lit(TouchControl::Confirm, 0.0, -3.5));
-    assert!(lit(TouchControl::Confirm, 0.0, 3.5));
+    assert!(lit(TouchControl::Confirm, 0.0, -0.8));
+    assert!(lit(TouchControl::Confirm, 0.0, 0.8));
     assert!(lit(TouchControl::Confirm, 0.0, 0.0));
-    assert!(!lit(TouchControl::Confirm, -2.5, 0.0));
+    assert!(!lit(TouchControl::Confirm, -0.6, 0.0));
     // X: both diagonals cross in the middle, the bars of the Z are not there.
     assert!(lit(TouchControl::Cancel, 0.0, 0.0));
-    assert!(lit(TouchControl::Cancel, -2.5, -2.8));
-    assert!(!lit(TouchControl::Cancel, 0.0, -3.5));
+    assert!(lit(TouchControl::Cancel, -0.55, -0.63));
+    assert!(!lit(TouchControl::Cancel, 0.0, -0.8));
     // C: open to the right, closed to the left.
-    assert!(lit(TouchControl::Sub, -3.6, 0.0));
-    assert!(!lit(TouchControl::Sub, 3.6, 0.0));
+    assert!(lit(TouchControl::Sub, -0.85, 0.0));
+    assert!(!lit(TouchControl::Sub, 0.85, 0.0));
     // The arrow points up: a head at the top, a shaft below, nothing at its sides.
-    assert!(lit(TouchControl::Dash, 0.0, -4.0));
-    assert!(lit(TouchControl::Dash, 0.0, 3.8));
-    assert!(!lit(TouchControl::Dash, -3.5, 3.0));
+    assert!(lit(TouchControl::Dash, 0.0, -0.95));
+    assert!(lit(TouchControl::Dash, 0.0, 0.9));
+    assert!(!lit(TouchControl::Dash, -0.85, 0.7));
 }
 
 #[test]
 fn the_held_dpad_arm_lights_alone() {
-    let mut t = TouchTracker::new(W, H);
+    let mut t = styled(DpadStyle::Cross4Way);
     let d = t.layout().dpad;
     t.press(1, d.x + d.radius * 0.6, d.y);
     let pixels = drawn(&t);
@@ -170,7 +190,7 @@ fn the_held_dpad_arm_lights_alone() {
 
 #[test]
 fn the_dpad_is_a_cross() {
-    let t = TouchTracker::new(W, H);
+    let t = styled(DpadStyle::Cross4Way);
     let pixels = drawn(&t);
     let d = t.layout().dpad;
     // Along an axis the arm is drawn; in the corner between arms it is not.
@@ -183,7 +203,7 @@ fn the_dpad_is_a_cross() {
 
 #[test]
 fn the_dpad_arms_are_rounded_capsules_around_a_round_hub() {
-    let t = TouchTracker::new(W, H);
+    let t = styled(DpadStyle::Cross4Way);
     let pixels = drawn(&t);
     let d = t.layout().dpad;
     let half = d.radius * 0.25;
@@ -214,7 +234,7 @@ fn the_dpad_arms_are_rounded_capsules_around_a_round_hub() {
 
 #[test]
 fn each_dpad_arm_has_a_chevron_at_its_tip() {
-    let t = TouchTracker::new(W, H);
+    let t = styled(DpadStyle::Cross4Way);
     let pixels = drawn(&t);
     let d = t.layout().dpad;
     let plain = idle_pane();
@@ -234,7 +254,7 @@ fn each_dpad_arm_has_a_chevron_at_its_tip() {
 
 #[test]
 fn a_held_arm_etches_its_chevron_in_the_held_border() {
-    let mut t = TouchTracker::new(W, H);
+    let mut t = styled(DpadStyle::Cross4Way);
     let d = t.layout().dpad;
     let reach = d.radius * (0.78 + 0.085);
     let idle = at(&drawn(&t), d.x + reach, d.y);
@@ -244,68 +264,18 @@ fn a_held_arm_etches_its_chevron_in_the_held_border() {
 }
 
 #[test]
-fn buttons_have_a_specular_ring_inside_the_rim() {
-    let mut t = TouchTracker::new(W, H);
-    let c = t.layout().confirm;
-    let ring_value = |pixels: &[u32], at_radius: f64| {
-        (-1..=1)
-            .map(|dx| at(pixels, c.x + c.radius * at_radius + f64::from(dx), c.y))
-            .max()
-            .unwrap()
-    };
-    let idle = ring_value(&drawn(&t), 0.85);
-    assert!(idle > idle_pane(), "the ring is brighter than the dome");
-    assert!(
-        idle < blend_pixel(idle_pane(), [255, 255, 255, 120]),
-        "but still faint"
-    );
-    t.press(1, c.x, c.y);
-    let held_pixels = drawn(&t);
-    // A pressed button sinks to 0.94 of its radius, its ring with it.
-    let held = ring_value(&held_pixels, 0.94 * 0.82);
-    assert!(held > held_pane(), "the held dome keeps its ring");
-    // Between the glyph and the ring the dome is the plain lit glass.
-    assert_eq!(at(&held_pixels, c.x + c.radius * 0.6, c.y), held_pane());
-}
-
-#[test]
 fn a_held_button_sinks_inward() {
     let mut t = TouchTracker::new(W, H);
     let c = t.layout().confirm;
-    let idle = drawn(&t);
     t.press(1, c.x, c.y);
     let held = drawn(&t);
-    // The idle rim is at the radius; the held button has sunk to 0.94 of it and shows only
-    // its halo there.
-    let across = |pixels: &[u32], from: f64| {
-        (0..8)
-            .map(|i| at(pixels, c.x + from + f64::from(i) * 0.25, c.y))
-            .max()
-            .unwrap()
-    };
-    let idle_rim = across(&idle, c.radius - 1.5);
-    let held_there = at(&held, c.x + c.radius - 0.5, c.y);
-    assert_eq!(held_there, blend_pixel(BACKDROP, HELD_GLOW));
-    assert!(
-        idle_rim > held_there,
-        "{idle_rim:#x} against {held_there:#x}"
-    );
-    // The held rim is at 0.94 of the radius, bright.
-    let rim = at(&held, c.x + c.radius * 0.94 - 0.5, c.y);
-    assert!(rim > held_pane(), "the held rim is bright: {rim:#x}");
-}
-
-#[test]
-fn the_press_halo_reaches_past_the_rim_and_stays_inside_the_reach() {
-    let mut t = TouchTracker::new(W, H);
-    let c = t.layout().confirm;
-    t.press(1, c.x, c.y);
-    let pixels = drawn(&t);
+    // It has sunk to 0.94 of its radius and shows only its halo where the idle rim was.
     assert_eq!(
-        at(&pixels, c.x + c.radius * 1.1, c.y),
-        blend_pixel(BACKDROP, HELD_GLOW)
+        at(&held, c.x + c.radius - 0.5, c.y),
+        blend_pixel(BACKDROP, AMBER_GLOW)
     );
-    assert_eq!(at(&pixels, c.x + c.radius * 1.25, c.y), BACKDROP);
+    let rim = at(&held, c.x + c.radius * 0.94 - 1.0, c.y);
+    assert!(rim > lit_button(), "the held rim is bright: {rim:#x}");
 }
 
 #[test]
@@ -393,7 +363,7 @@ fn the_opacity_setting_scales_every_alpha() {
         at(&pixels, c.x + c.radius * 0.6, c.y)
     };
     // The default opacity is the look the gamepad always had.
-    assert_eq!(at_opacity(0.5), idle_pane());
+    assert_eq!(at_opacity(0.5), button_pane());
     // Fully opaque doubles the fills' alphas, a tenth is a fifth of them.
     let alpha = |factor: f32| {
         let scaled = |rgba: [u8; 4]| {
@@ -401,15 +371,13 @@ fn the_opacity_setting_scales_every_alpha() {
             let a = (f32::from(rgba[3]) * factor).round() as u8;
             [rgba[0], rgba[1], rgba[2], a]
         };
-        blend_pixel(
-            blend_pixel(BACKDROP, scaled(IDLE_FILL)),
-            scaled(IDLE_INNER_FILL),
-        )
+        blend_pixel(BACKDROP, scaled(DISC_FILL))
     };
     assert_eq!(at_opacity(1.0), alpha(2.0));
     assert_eq!(at_opacity(0.1), alpha(0.2));
-    assert!(at_opacity(1.0) > at_opacity(0.5));
-    assert!(at_opacity(0.5) > at_opacity(0.1));
+    // The disc is darker than the backdrop, so more of it is darker.
+    assert!(at_opacity(1.0) < at_opacity(0.5));
+    assert!(at_opacity(0.5) < at_opacity(0.1));
     // Alpha never passes opaque, whatever the factor.
     let mut canvas_pixels = vec![0u32; 4];
     let mut canvas = Canvas::new(&mut canvas_pixels, 2, 2)
@@ -542,7 +510,7 @@ fn each_style_draws_its_own_control() {
             assert_ne!(a, b);
         }
     }
-    // The octagon fills the corners the cross leaves empty, and the joystick is round.
+    // The round pads and the joystick fill the corners the cross leaves empty.
     let corner = |style: DpadStyle, scale: f64| {
         let t = styled(style);
         let d = t.layout().dpad;
@@ -550,106 +518,93 @@ fn each_style_draws_its_own_control() {
         at(&drawn(&t), d.x + spot, d.y + spot)
     };
     assert_eq!(corner(DpadStyle::Cross4Way, 0.6), BACKDROP);
-    assert_ne!(corner(DpadStyle::Octagon8Way, 0.6), BACKDROP);
-    assert_ne!(corner(DpadStyle::Joystick, 0.6), BACKDROP);
-    // 0.72 of the radius along both axes is 1.02 from the middle: outside the round base
-    // and the octagon (circumradius 1.0, but at 45 degrees its facet is at 0.92).
-    assert_eq!(corner(DpadStyle::Joystick, 0.72), BACKDROP);
-    assert_eq!(corner(DpadStyle::Octagon8Way, 0.72), BACKDROP);
+    for style in [
+        DpadStyle::Automatic,
+        DpadStyle::Octagon8Way,
+        DpadStyle::Joystick,
+    ] {
+        assert_ne!(corner(style, 0.6), BACKDROP, "{style:?}");
+        assert_eq!(corner(style, 0.73), BACKDROP, "{style:?}");
+    }
 }
 
 #[test]
-fn the_octagon_lights_the_sector_that_is_held() {
-    let sector_probe = |t: &TouchTracker, degrees: f64| {
+fn the_round_pad_lights_a_quarter_of_its_ring_toward_what_is_held() {
+    for style in [DpadStyle::Automatic, DpadStyle::Octagon8Way] {
+        let idle = drawn(&styled(style));
+        let t = touched(style, 0.0, 0.8);
+        let held = drawn(&t);
         let d = t.layout().dpad;
-        let angle = f64::to_radians(degrees);
-        // Between the hub and the glyphs, in the middle of the sector.
-        let reach = d.radius * 0.53;
-        at(
-            &drawn(t),
-            d.x + angle.cos() * reach,
-            d.y + angle.sin() * reach,
-        )
-    };
-    let idle = styled(DpadStyle::Octagon8Way);
-    for (held_degrees, sector) in [(0.0, 0), (45.0, 1), (90.0, 2), (225.0, 5), (315.0, 7)] {
-        let t = touched(DpadStyle::Octagon8Way, held_degrees, 0.8);
-        for other in 0..8 {
-            let degrees = f64::from(other) * 45.0;
-            let lit = sector_probe(&t, degrees);
-            let quiet = sector_probe(&idle, degrees);
-            if other == sector {
-                assert!(lit > quiet, "sector {other} lights: {lit:#x} {quiet:#x}");
-                assert_eq!(lit, blend_pixel(idle_pane_of(&idle, degrees), HELD_FILL));
-            } else {
-                assert_eq!(lit, quiet, "sector {other} stays dark for {sector}");
-            }
+        let probe = |pixels: &[u32], degrees: f64, reach: f64| {
+            let angle = f64::to_radians(degrees);
+            at(
+                pixels,
+                d.x + angle.cos() * d.radius * reach,
+                d.y + angle.sin() * d.radius * reach,
+            )
+        };
+        let rim = 1.0 - 1.5 / d.radius;
+        // The arc and the wedge: within 45 degrees of the held direction and nowhere else.
+        for degrees in [-40.0, 0.0, 40.0] {
+            assert_eq!(probe(&held, degrees, rim), 0x00F5_B942, "{degrees}");
+            assert_ne!(probe(&held, degrees, 0.5), probe(&idle, degrees, 0.5));
+        }
+        for degrees in [60.0, 90.0, 180.0, 270.0] {
+            assert_eq!(probe(&held, degrees, rim), probe(&idle, degrees, rim));
+            assert_eq!(probe(&held, degrees, 0.5), probe(&idle, degrees, 0.5));
         }
     }
 }
 
-/// What the octagon's glass looks like in the middle of the sector at `degrees` before
-/// anything lights it.
-fn idle_pane_of(idle: &TouchTracker, degrees: f64) -> u32 {
-    let d = idle.layout().dpad;
-    let angle = f64::to_radians(degrees);
-    let reach = d.radius * 0.53;
-    at(
-        &drawn(idle),
-        d.x + angle.cos() * reach,
-        d.y + angle.sin() * reach,
-    )
+#[test]
+fn only_the_eight_way_pad_has_dots_for_the_diagonals() {
+    let pane = blend_pixel(BACKDROP, DISC_FILL);
+    for (style, dots) in [
+        (DpadStyle::Automatic, false),
+        (DpadStyle::Octagon8Way, true),
+    ] {
+        let t = styled(style);
+        let pixels = drawn(&t);
+        let d = t.layout().dpad;
+        let marked = |degrees: f64, reach: f64| {
+            let angle = f64::to_radians(degrees);
+            at(
+                &pixels,
+                d.x + angle.cos() * d.radius * reach,
+                d.y + angle.sin() * d.radius * reach,
+            )
+        };
+        for degrees in [0.0, 90.0, 180.0, 270.0] {
+            assert!(marked(degrees, 0.857) > pane, "chevron at {degrees}");
+        }
+        for degrees in [45.0, 135.0, 225.0, 315.0] {
+            assert_eq!(marked(degrees, 0.771) > pane, dots, "{style:?} {degrees}");
+            assert_eq!(marked(degrees + 10.0, 0.771), pane, "beside {degrees}");
+        }
+    }
 }
 
 #[test]
-fn the_octagon_marks_cardinal_facets_with_chevrons_and_diagonal_ones_with_pips() {
-    let t = styled(DpadStyle::Octagon8Way);
-    let pixels = drawn(&t);
+fn a_diagonal_lights_the_quarter_between_two_cardinals_and_its_dot() {
+    let t = touched(DpadStyle::Octagon8Way, 135.0, 0.8);
+    let idle = drawn(&styled(DpadStyle::Octagon8Way));
+    let held = drawn(&t);
     let d = t.layout().dpad;
-    let plain = idle_pane();
-    let marked = |degrees: f64, reach: f64| {
+    let probe = |pixels: &[u32], degrees: f64, reach: f64| {
         let angle = f64::to_radians(degrees);
         at(
-            &pixels,
+            pixels,
             d.x + angle.cos() * d.radius * reach,
             d.y + angle.sin() * d.radius * reach,
         )
     };
-    for degrees in [0.0, 90.0, 180.0, 270.0] {
-        assert!(
-            marked(degrees, 0.78 + 0.085) > plain,
-            "chevron at {degrees}"
-        );
+    for degrees in [100.0, 135.0, 170.0] {
+        assert_ne!(probe(&held, degrees, 0.5), probe(&idle, degrees, 0.5));
     }
-    for degrees in [45.0, 135.0, 225.0, 315.0] {
-        assert!(marked(degrees, 0.72) > plain, "pip at {degrees}");
-        // Pips are small: a quarter of the radius further along the facet is bare glass.
-        assert_eq!(
-            marked(degrees + 14.0, 0.72),
-            plain,
-            "beside the pip at {degrees}"
-        );
+    for degrees in [80.0, 190.0] {
+        assert_eq!(probe(&held, degrees, 0.5), probe(&idle, degrees, 0.5));
     }
-}
-
-#[test]
-fn a_diagonal_lights_one_wedge_between_two_cardinals() {
-    let diagonal = touched(DpadStyle::Octagon8Way, 135.0, 0.8);
-    let cardinal = touched(DpadStyle::Octagon8Way, 90.0, 0.8);
-    let (a, b) = (drawn(&diagonal), drawn(&cardinal));
-    assert_ne!(a, b);
-    let d = diagonal.layout().dpad;
-    let probe = |pixels: &[u32], degrees: f64| {
-        let angle = f64::to_radians(degrees);
-        at(
-            pixels,
-            d.x + angle.cos() * d.radius * 0.53,
-            d.y + angle.sin() * d.radius * 0.53,
-        )
-    };
-    // Down-left is lit by the diagonal, and down alone is not.
-    assert!(probe(&a, 135.0) > probe(&b, 135.0));
-    assert!(probe(&a, 90.0) < probe(&b, 90.0));
+    assert_eq!(probe(&held, 135.0, 0.771), 0x00F5_B942);
 }
 
 #[test]
@@ -769,44 +724,6 @@ fn every_style_draws_safely_on_odd_buffers() {
         let mut thin = vec![BACKDROP; 3 * 400];
         draw_hud(&mut thin, 3, 400, &t);
     }
-}
-
-#[test]
-fn polygons_fill_their_inside_and_anti_alias_their_edge() {
-    let mut pixels = vec![0u32; 24 * 24];
-    let mut canvas = Canvas::new(&mut pixels, 24, 24).unwrap();
-    // The same square wound both ways, and a degenerate sliver.
-    canvas.polygon(
-        &[(4.0, 4.0), (12.0, 4.0), (12.0, 12.0), (4.0, 12.0)],
-        [255, 255, 255, 255],
-        None,
-    );
-    canvas.polygon(
-        &[(14.0, 14.0), (14.0, 20.0), (20.0, 20.0), (20.0, 14.0)],
-        [255, 255, 255, 255],
-        None,
-    );
-    canvas.polygon(
-        &[(1.0, 1.0), (1.0, 1.0), (2.0, 2.0)],
-        [255, 255, 255, 255],
-        None,
-    );
-    canvas.polygon(&[(1.0, 1.0)], [255, 255, 255, 255], None);
-    let at = |x: usize, y: usize| pixels[y * 24 + x] & 0xFF;
-    assert_eq!(at(8, 8), 0xFF);
-    assert_eq!(at(17, 17), 0xFF);
-    assert_eq!(at(2, 20), 0);
-    // A triangle's slanted edge blends.
-    let mut tri = vec![0u32; 24 * 24];
-    Canvas::new(&mut tri, 24, 24).unwrap().polygon(
-        &[(2.0, 2.0), (22.0, 2.0), (2.0, 22.0)],
-        [255, 255, 255, 255],
-        None,
-    );
-    let edge: Vec<u32> = (0..24).map(|x| tri[12 * 24 + x] & 0xFF).collect();
-    assert!(edge.iter().any(|v| (1..0xFF).contains(v)), "{edge:?}");
-    assert_eq!(edge[3], 0xFF);
-    assert_eq!(edge[20], 0);
 }
 
 #[test]

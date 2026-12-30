@@ -20,6 +20,7 @@
 * **In-Game Diagnostics & Settings:**
   * **F1 / F3 / F7 / F8 / F9:** Performance and telemetry HUD overlay tabs (frame time, UPS, active events, variables, memory stats).
   * **F2:** In-game settings modal (display, audio, controls, system).
+  * **Page Down / Page Up:** Save anywhere / message history (also a controller's right stick press / `Select` and the mouse's side buttons). Moments are kept beside the game's `Save` folder.
   * **F12:** Soft reset back to the game title screen.
 
 * **Plug-and-Play Packager (`--pack`):** Turn a game folder into standalone Windows, Linux, macOS, Android (signed APK), and Web (PWA) builds with no compiler or SDK. Released EasyWolf runtimes are downloaded once (verified against `SHA256SUMS.txt`), cached, and repacked in pure Rust through [`wolf-packer`](../wolf-packer).
@@ -83,13 +84,15 @@ wolf-desktop --pack game/ --targets all --template-dir ./easywolf-release
 | `--template-dir DIR` | `EASYWOLF_TEMPLATE_DIR` | none: templates come from the release. The folder holds the release files by name; a `SHA256SUMS.txt` beside them is checked |
 | `--release-tag TAG` | `EASYWOLF_RELEASE_TAG` | the newest GitHub release (offline: the newest cached one) |
 | `--android-key PEM` | `EASYWOLF_ANDROID_KEY` | the automatic creator key in `<data home>/easywolf/creator-signing.pem` |
-| `--config PATH` | `EASYWOLF_PACK_CONFIG` | auto-discovers `easywolf.toml` in the game folder if present. Supplies a custom commercial distribution manifest (`easywolf.toml`) controlling presets, locked/default settings, visible UI items, Quick Bar, Dev HUD, desktop startup window options, and `[controls]` (control mode, WASD movement, key remaps, semantic labels, on-screen button layout, and Quick Bar keys) |
+| `--soundfont SF2` | `EASYWOLF_PACK_SOUNDFONT` | none. A SoundFont for the MIDI music of a game whose folder holds none |
+| `--include-saves` | `EASYWOLF_PACK_INCLUDE_SAVES` | off: `.sav` files are left out of every build and listed. On, they are packed (Android and Web take only those inside `Data/`) |
+| `--config PATH` | `EASYWOLF_PACK_CONFIG` | auto-discovers `easywolf.toml` in the game folder if present. Supplies a custom commercial distribution manifest (`easywolf.toml`) controlling presets, locked/default settings, visible UI items, Quick Actions, Dev HUD, desktop startup window options, and `[controls]` (control mode, WASD movement, key remaps, semantic labels, on-screen button layout, and Quick Actions keys) |
 | `--preset full\|commercial\|minimal\|kiosk` | `EASYWOLF_PACK_PRESET` | none (keeps the manifest's `preset`, or unpackaged `full` when no manifest exists). Overrides the distribution preset bundled into `easywolf.toml` |
 | `--embed-config` | `EASYWOLF_PACK_EMBED_CONFIG` | off. Embeds `easywolf.toml` inside the Windows `Game.exe` (`RCDATA` resource) and Linux `Game` binary (CRC32-verified footer trailer) instead of writing a loose file; embedded manifests take precedence over loose files at runtime |
 
 Templates are the released `easywolf-windows-x86_64.exe`, `easywolf-windows-x86.exe`, `easywolf-windows-arm64.exe`, `easywolf-linux-x86_64`, `easywolf-linux-arm64`, `easywolf-macos-universal.zip`, `easywolf-android.apk` and `easywolf-web.zip` (the ones `--arch` and `--targets` ask for). They are cached in `$XDG_CACHE_HOME/easywolf/templates/<tag>/` (`~/.cache/...`), `%LOCALAPPDATA%\easywolf\templates\<tag>\` or `~/Library/Caches/easywolf/templates/<tag>/`; nothing is cached before its SHA-256 matches the release's `SHA256SUMS.txt`, and a cached file is used offline as long as it still matches. A release Windows build is a GUI program, but with `--pack` on the command line it attaches to the console of the CMD or PowerShell that started it, so what `--pack` prints appears there (a game started from the Explorer still opens no console). Downloads use rustls with the operating system's trust roots.
 
-On the **Console Shelf**, a game's action sheet has **Export / Package...**, and a game folder or `.zip` / `.7z` / `.rar` archive dropped onto the window is offered **Play Game** or **Package for Platforms...**. Archive cards of the shelf can be exported too. The Export sheet runs the work on a worker thread and ends with **Open Output Folder**; its processor is `--arch` (or `EASYWOLF_PACK_ARCH`) given with `--pack`.
+On the **Console Shelf**, click selects a game and double-click or `Enter` plays it. A game's menu (right-click) opens its game or saves folder, marks it as a favorite, edits its details or settings, opens the Saves Manager or Patch Manager, or removes it. **Add Game** uses a game where it is: nothing is copied, and removing it only forgets it. `Ctrl+F` / `F2` / `Delete` search, edit and remove. A game's menu and action sheet have **Export / Package...**, and a game folder or `.zip` / `.7z` / `.rar` archive dropped onto the window is offered **Play Game** or **Package for Platforms...**. Archive cards of the shelf can be exported too. The shelf asks GitHub for a newer release when it opens (at most once a day; **Check for Updates Automatically** turns it off) and names it on a line with **View** and **Dismiss**. The Export sheet runs the work on a worker thread and ends with **Open Output Folder**; its processor is `--arch` (or `EASYWOLF_PACK_ARCH`) given with `--pack`.
 
 ## Internal Modules
 
@@ -98,12 +101,12 @@ On the **Console Shelf**, a game's action sheet has **Export / Package...**, and
 | [`main.rs`](src/main.rs), [`launch.rs`](src/launch.rs), [`options.rs`](src/options.rs) | CLI argument parsing, environment inspection, bootstrap |
 | [`app`](src/app/mod.rs) ([`input`](src/app/input.rs), [`redraw`](src/app/redraw.rs)), [`engine.rs`](src/engine.rs), [`tick_source.rs`](src/tick_source.rs) | Main event loop, window lifecycle, input handlers, `TickSource::Auto` / VSync watchdog pacing, sub-tick interpolation |
 | [`wgpu_presenter.rs`](src/wgpu_presenter.rs), [`overlay_pass.rs`](src/overlay_pass.rs) | Hardware texture uploading, shader presentation, overlay pass |
-| [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf, settings UI and the Export sheet |
+| [`shelf.rs`](src/shelf.rs) | Interactive console game library shelf, settings UI, the Export sheet and the look for a newer release |
 | [`pack.rs`](src/pack.rs), [`templates.rs`](src/templates.rs) | `--pack`: platform targets, compression profiles, distribution manifest (`easywolf.toml`) validation/injection, the packaging run and its worker thread; the release template cache (per `--arch`), HTTPS download and SHA-256 check |
 | [`manifest.rs`](src/manifest.rs) | Runtime `easywolf.toml` discovery, per-game `settings.ini` isolation, and `[platform.desktop.window]` startup options |
 | [`unpack.rs`](src/unpack.rs) | Unpacks a `.zip`, `.7z` or `.rar` game into a temporary folder for `--pack` and the Export sheet |
 | [`input_map.rs`](src/input_map.rs), [`pointer_map.rs`](src/pointer_map.rs) | Keyboard, mouse, and gamepad event translation |
-| [`audio.rs`](src/audio.rs), [`cpal_out.rs`](src/cpal_out.rs), [`midi.rs`](src/midi.rs) | Audio device management, SoundFont loading, and mixing |
+| [`audio.rs`](src/audio.rs), [`cpal_out.rs`](src/cpal_out.rs), [`midi.rs`](src/midi.rs) | The output stream and SoundFont of the shared sound player ([`wolf-native`](../wolf-native/)) |
 | [`speech.rs`](src/speech.rs) ([`command`](src/speech/command.rs), [`windows`](src/speech/windows.rs)) | The synthetic voice of `<<MS_VOICE_PLAY`, on its own thread: WinRT on Windows, `say` on macOS, `spd-say` (Speech Dispatcher, run-time only) on Linux |
 | [`diagnostics.rs`](src/diagnostics.rs), [`pacing_log.rs`](src/pacing_log.rs) | Runtime telemetry, HUD tabs, and frame pacing logs |
 

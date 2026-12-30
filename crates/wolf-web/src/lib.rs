@@ -67,6 +67,7 @@ pub mod input;
 pub mod js_bytes;
 pub mod listeners;
 pub mod logger;
+pub mod moments;
 pub mod overlay;
 pub mod pack;
 pub mod platform;
@@ -85,16 +86,17 @@ use std::time::Duration;
 use wasm_bindgen::prelude::*;
 use web_sys::{
     CompositionEvent, Document, Event, EventTarget, Gamepad, GamepadButton, GamepadMappingType,
-    HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, Navigator, PointerEvent,
-    WheelEvent, Window,
+    HtmlCanvasElement, HtmlInputElement, InputEvent, KeyboardEvent, MouseEvent, Navigator,
+    PointerEvent, WheelEvent, Window,
 };
 use wolf_core::{InputSnapshot, SeededRandom, StepUnit};
+use wolf_host::gamepad::{R3_BIT, SELECT_BIT};
 use wolf_host::pack_config::{PACK_CONFIG_FILE, SettingsPolicy};
 use wolf_host::{
     ArchiveNames, AssetLoader, ContainerRegistry, EngineHost, EntryKey, GameFiles, HudMode,
     MemoryFiles,
 };
-use wolf_host_ui::SettingsSession;
+use wolf_host_ui::{PlayPanelKind, SettingsSession};
 use wolf_parsers::ByteSource;
 
 use crate::audio::WebAudio;
@@ -103,6 +105,7 @@ use crate::folder::{LocalStorage, SaveStore, WebFolder};
 use crate::input::{
     KeyMap, NoClipChord, button_bit, composition_end_edit, either, entry_key, gamepad_settings_nav,
     gamepad_snapshot, hud_key, input_event_edit, is_fast_forward_key, mapped_point_extended,
+    panel_key,
 };
 use crate::js_bytes::JsBytesSource;
 use crate::listeners::Listeners;
@@ -135,6 +138,8 @@ use self::frame_loop::*;
 #[wasm_bindgen(start)]
 pub fn on_module_load() {
     install_panic_hook_once();
+    let language = web_sys::window().and_then(|window| window.navigator().language());
+    wolf_text::set_system_language(&language.unwrap_or_default());
 }
 
 /// Installs the panic hook ([`diagnostics::install_panic_hook`]) once: a second one would report

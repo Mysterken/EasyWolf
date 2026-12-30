@@ -7,6 +7,10 @@
 //!
 //! - `--pre`: with a bundle, restore its `pre_state.ewstate` and replay its `recent_input.jsonl`
 //!   and `recent_mouse.jsonl` up to the tick the bundle was taken on.
+//! - `--from-start`: with a bundle, restore its `start_state.ewstate` with the save files of
+//!   `start/` and replay `start_input.jsonl` and `start_mouse.jsonl`, the actions included, up
+//!   to the bundle's tick.
+//! - `--from-previous-start`: the same from `previous_start/`, through the start after it.
 //! - `--ticks N`: ticks to run after the restore (default 0, or the bundle's `replay_ticks` with
 //!   `--pre`).
 //! - `--input FILE` / `--mouse FILE`: `input.jsonl` / `mouse.jsonl` scripts (as `run_scenario`
@@ -28,9 +32,10 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use wolf_core::trace::{CommandTrace, TraceHandle, TraceSink, TraceValue, VarWriteTrace};
-use wolf_core::{InputSnapshot, MemorySaves, NO_MAP_EVENT};
+use wolf_core::{InputSnapshot, MemorySaves, NO_MAP_EVENT, SaveFiles};
 use wolf_host::{
-    AssetLoader, BundleExtract, EngineHost, extract_state_from_bundle, open_dir_files,
+    AssetLoader, BundleExtract, BundleStart, EngineHost, StartAction, extract_start_from_bundle,
+    extract_state_from_bundle, open_dir_files,
 };
 
 // Only `save_png` of the PNG helpers is used here.
@@ -44,6 +49,7 @@ struct Options {
     game_dir: PathBuf,
     state: PathBuf,
     pre: bool,
+    start: Option<FromStart>,
     ticks: Option<u64>,
     input: Option<PathBuf>,
     mouse: Option<PathBuf>,
@@ -53,8 +59,16 @@ struct Options {
     unchecked: bool,
 }
 
+/// Which start a replay of the long recording begins at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FromStart {
+    Latest,
+    Previous,
+}
+
 fn usage() -> &'static str {
-    "usage: replay_state <game_dir> <state.ewstate|bug.ewbug.zip> [--pre] [--ticks N] \
+    "usage: replay_state <game_dir> <state.ewstate|bug.ewbug.zip> [--pre] [--from-start] \
+     [--from-previous-start] [--ticks N] \
      [--input FILE] [--mouse FILE] [--screenshot OUT.png] [--report] [--trace OUT.jsonl] \
      [--unchecked]"
 }
@@ -78,6 +92,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         let flag = arg.as_str();
         match flag {
             "--pre" => options.pre = true,
+            "--from-start" => options.start = Some(FromStart::Latest),
+            "--from-previous-start" => options.start = Some(FromStart::Previous),
             "--report" => options.report = true,
             "--unchecked" => options.unchecked = true,
             "--ticks" => {
@@ -98,6 +114,12 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             _ => positional.push(PathBuf::from(flag)),
         }
+    }
+    if options.pre && options.start.is_some() {
+        return Err(format!(
+            "--pre and --from-start do not go together\n{}",
+            usage()
+        ));
     }
     let [game_dir, state]: [PathBuf; 2] = positional.try_into().map_err(|_| usage().to_owned())?;
     options.game_dir = game_dir;
@@ -242,6 +264,163 @@ fn apply_switches(host: &mut EngineHost, extract: &BundleExtract) {
     }
 }
 
+/// A bundle's long recording: what to restore and what to do tick by tick.
+struct LongReplay {
+    state: Vec<u8>,
+    saves: Vec<(String, Vec<u8>)>,
+    inputs: Vec<InputSnapshot>,
+    actions: Vec<(u64, StartAction)>,
+}
+
+/// The actions of `start_input.jsonl`, with their ticks.
+fn parse_actions(text: &str) -> Result<Vec<(u64, StartAction)>, String> {
+    let mut actions = Vec::new();
+    for line in parse_jsonl::<Value>(text, "start_input.jsonl")? {
+        let field = |key: &str| line.get(key).and_then(Value::as_str);
+        let Some(name) = field("action") else {
+            continue;
+        };
+        let tick = line.get("tick").and_then(Value::as_u64);
+        let row = line.get("row").and_then(Value::as_u64);
+        let action = StartAction::from_fields(name, field("key"), field("text"), row);
+        match tick.zip(action) {
+            Some(found) => actions.push(found),
+            None => return Err(format!("start_input.jsonl: unknown action {name:?}")),
+        }
+    }
+    Ok(actions)
+}
+
+/// The ticks `manifest.json` gives the start `key`.
+fn start_ticks(extract: &BundleExtract, key: &str) -> Result<u64, String> {
+    let manifest = parse_manifest(extract).ok_or("the bundle has no readable manifest.json")?;
+    let start = manifest.get(key).filter(|start| !start.is_null());
+    let start = start.ok_or_else(|| format!("manifest.json names no {key}"))?;
+    if start.get("complete").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "the recording of {key} gave up past its limit: only the save and the first state are there"
+        ));
+    }
+    manifest_number(start, "ticks").ok_or_else(|| format!("manifest.json: {key} has no ticks"))
+}
+
+/// Adds the input of `start` (`ticks` long) after what `replay` holds already.
+fn append_start(replay: &mut LongReplay, start: &BundleStart, ticks: u64) -> Result<(), String> {
+    let input = start.input.as_deref().unwrap_or("");
+    let keys = parse_jsonl(input, "start_input.jsonl")?;
+    let mouse = parse_jsonl(start.mouse.as_deref().unwrap_or(""), "start_mouse.jsonl")?;
+    let base = u64::try_from(replay.inputs.len()).unwrap_or(u64::MAX);
+    replay.inputs.extend(build_inputs(ticks, &keys, &mouse)?);
+    let actions = parse_actions(input)?;
+    replay.actions.extend(
+        actions
+            .into_iter()
+            .map(|(tick, action)| (tick + base, action)),
+    );
+    Ok(())
+}
+
+/// What `from` asks of the bundle `bytes`.
+fn long_replay(
+    bytes: &[u8],
+    extract: &BundleExtract,
+    from: FromStart,
+) -> Result<LongReplay, String> {
+    let previous = (from == FromStart::Previous)
+        .then(|| extract_start_from_bundle(bytes, true))
+        .transpose()?;
+    let latest = extract_start_from_bundle(bytes, false)?;
+    let first = previous.as_ref().unwrap_or(&latest);
+    let mut replay = LongReplay {
+        state: first.state.clone(),
+        saves: first.saves.clone(),
+        inputs: Vec::new(),
+        actions: Vec::new(),
+    };
+    if let Some(previous) = &previous {
+        append_start(
+            &mut replay,
+            previous,
+            start_ticks(extract, "previous_start")?,
+        )?;
+        // The load that began the latest start needs its files; those the earlier start had
+        // are as the replay itself writes them.
+        let missing: Vec<_> = latest
+            .saves
+            .iter()
+            .filter(|(name, _)| !replay.saves.iter().any(|(held, _)| held == name))
+            .cloned()
+            .collect();
+        replay.saves.extend(missing);
+    }
+    append_start(&mut replay, &latest, start_ticks(extract, "start")?)?;
+    Ok(replay)
+}
+
+/// Runs the ticks of `inputs`, doing each action before its tick.
+fn run_long(
+    host: &mut EngineHost,
+    inputs: &[InputSnapshot],
+    actions: &[(u64, StartAction)],
+    trace: Option<&RefCell<TraceFile>>,
+) {
+    let limit = inputs.len().saturating_mul(4).saturating_add(1000);
+    let mut actions = actions.iter().peekable();
+    let mut ran = 0usize;
+    let mut steps = 0;
+    while steps < limit && !host.should_exit {
+        let tick = u64::try_from(ran).unwrap_or(u64::MAX);
+        while let Some((_, action)) = actions.next_if(|(at, _)| *at <= tick) {
+            host.apply_start_action(action);
+        }
+        let Some(input) = inputs.get(ran) else {
+            break;
+        };
+        host.input = *input;
+        if let Some(trace) = trace {
+            trace.borrow_mut().tick = host.tick_count;
+        }
+        let before = host.tick_count;
+        host.step();
+        steps += 1;
+        // A step that runs no tick (a transfer waiting for its map) is run again.
+        if host.tick_count != before {
+            ran += 1;
+        }
+    }
+}
+
+/// Restores a start of the bundle `bytes` with its save files, and replays it.
+fn restore_and_replay_start(
+    host: &mut EngineHost,
+    bytes: &[u8],
+    extract: &BundleExtract,
+    options: &Options,
+    from: FromStart,
+    trace: Option<&RefCell<TraceFile>>,
+) -> Result<u64, String> {
+    let mut replay = long_replay(bytes, extract, from)?;
+    if let Some(ticks) = options.ticks {
+        let ticks = usize::try_from(ticks).unwrap_or(usize::MAX);
+        replay.inputs.resize(ticks, InputSnapshot::default());
+    }
+    let saves = MemorySaves::new();
+    for (name, data) in &replay.saves {
+        saves.write(name, data);
+    }
+    host.set_save_files(Rc::new(saves));
+    let restored = if options.unchecked {
+        host.restore_state_bytes_unchecked(&replay.state)
+    } else {
+        host.restore_state_bytes(&replay.state)
+    };
+    restored.map_err(|why| format!("the state does not restore: {why}"))?;
+    apply_switches(host, extract);
+    let start = host.tick_count;
+    run_long(host, &replay.inputs, &replay.actions, trace);
+    Ok(start)
+}
+
 /// Runs the ticks of `inputs` (the input of tick `i` after the restored one is `inputs[i]`),
 /// stamping `trace` with each tick. A step that runs no tick (a transfer waiting for its map) is
 /// run again, up to a bound.
@@ -350,10 +529,15 @@ fn run(options: &Options) -> Result<(), String> {
     if let Some(trace) = &trace {
         host.events.world.trace = TraceHandle::new(trace.clone());
     }
-    let start = restore_and_replay(&mut host, &extract, options, trace.as_deref())?;
+    let start = match options.start {
+        Some(from) => {
+            restore_and_replay_start(&mut host, &bytes, &extract, options, from, trace.as_deref())?
+        }
+        None => restore_and_replay(&mut host, &extract, options, trace.as_deref())?,
+    };
     host.events.world.trace = TraceHandle::off();
     println!("restored tick {start}, ran to tick {}", host.tick_count);
-    if options.pre {
+    if options.pre || options.start.is_some() {
         compare_with_bundle(&bytes, &host);
     }
     if let (Some(path), Some(trace)) = (&options.trace, &trace) {
@@ -423,6 +607,7 @@ mod tests {
                 game_dir: "game".into(),
                 state: "bug.ewbug.zip".into(),
                 pre: true,
+                start: None,
                 ticks: Some(30),
                 input: Some("i.jsonl".into()),
                 mouse: Some("m.jsonl".into()),
@@ -524,5 +709,216 @@ mod tests {
         assert_eq!(trace.borrow().tick, 3, "stamped with the last tick run");
         // A savestate file has no bundle input to replay with --pre.
         assert!(extract_state_from_bundle(&state, true).is_err());
+    }
+
+    fn event_command(code: u32, args: &[i32]) -> wolf_parsers::EventCommand {
+        wolf_parsers::EventCommand {
+            command_type: code,
+            int_args: args.to_vec(),
+            branch_depth: 0,
+            str_args: Vec::new(),
+            route: None,
+        }
+    }
+
+    /// A common event that runs in parallel while `V[var] == value`.
+    fn while_var(
+        id: u32,
+        var: i32,
+        value: i32,
+        commands: Vec<wolf_parsers::EventCommand>,
+    ) -> wolf_parsers::CommonEvent {
+        wolf_parsers::CommonEvent {
+            id,
+            condition_flags: 0x22,
+            condition_variable: 2_000_000 + var,
+            condition_value: value,
+            arg_num_count: 0,
+            arg_str_count: 0,
+            name: wolf_parsers::WolfString::new("test"),
+            commands,
+            description: wolf_parsers::WolfString::default(),
+            memo: wolf_parsers::WolfString::default(),
+            arg_names: Vec::new(),
+            spec_modes: Vec::new(),
+            manual_option_strings: Vec::new(),
+            manual_option_values: Vec::new(),
+            arg_num_default_values: vec![0; 5],
+            color: 0,
+            cself_names: Vec::new(),
+            return_var_name: wolf_parsers::WolfString::default(),
+            return_value: None,
+        }
+    }
+
+    /// A game that rolls `V[1]` while it runs, saves slot 1 when `V[21]` is 1 and loads it when
+    /// `V[20]` is 1.
+    fn saving_game(saves: &MemorySaves) -> EngineHost {
+        let mut host = empty_game();
+        let ticker = while_var(
+            1,
+            9,
+            0,
+            vec![
+                event_command(121, &[2_000_001, 8_000_100, 0, 0x100]),
+                event_command(180, &[3]),
+            ],
+        );
+        let saver = while_var(
+            2,
+            21,
+            1,
+            vec![
+                event_command(121, &[2_000_021, 0, 0, 0]),
+                event_command(220, &[0, 1]),
+            ],
+        );
+        let loader = while_var(3, 20, 1, vec![event_command(220, &[1, 1])]);
+        host.events.world.common_events = wolf_core::CommonEvents::new(&[ticker, saver, loader]);
+        host.set_save_files(Rc::new(saves.clone()));
+        host
+    }
+
+    fn play(host: &mut EngineHost, ticks: std::ops::Range<u64>) {
+        for t in ticks {
+            host.input = input_at(t);
+            host.step();
+        }
+    }
+
+    /// What the bundle's long recording replays to, from `from`.
+    fn replayed(bundle: &[u8], from: FromStart) -> EngineHost {
+        let extract = extract_state_from_bundle(bundle, false).unwrap();
+        let mut replay = saving_game(&MemorySaves::new());
+        restore_and_replay_start(
+            &mut replay,
+            bundle,
+            &extract,
+            &Options::default(),
+            from,
+            None,
+        )
+        .unwrap();
+        replay
+    }
+
+    fn assert_same_game(replay: &mut EngineHost, game: &mut EngineHost) {
+        assert_eq!(replay.tick_count, game.tick_count);
+        assert_eq!(replay.events.map_id, game.events.map_id);
+        assert_eq!(
+            (replay.player.tile_x, replay.player.tile_y),
+            (game.player.tile_x, game.player.tile_y)
+        );
+        assert!(
+            state_without_clock(replay) == state_without_clock(game),
+            "the states differ"
+        );
+    }
+
+    fn poke(host: &mut EngineHost, var: u32) {
+        host.events.world.variables.globals.insert(var, 1);
+    }
+
+    #[test]
+    fn a_new_game_replays_from_its_first_tick() {
+        let mut game = saving_game(&MemorySaves::new());
+        game.set_developer_recording_enabled(true);
+        play(&mut game, 0..500);
+        let bundle = game.build_bug_bundle_at("report", &[], "test", 0).unwrap();
+        let start = extract_start_from_bundle(&bundle, false).unwrap();
+        assert!(start.saves.is_empty(), "a new game has no save");
+        assert_same_game(&mut replayed(&bundle, FromStart::Latest), &mut game);
+    }
+
+    #[test]
+    fn a_loaded_save_replays_from_the_bytes_that_were_loaded() {
+        let saves = MemorySaves::new();
+        let mut game = saving_game(&saves);
+        game.set_developer_recording_enabled(true);
+        play(&mut game, 0..30);
+        poke(&mut game, 21);
+        play(&mut game, 30..90);
+        let saved = saves.read("Save/SaveData01.sav").expect("the game saved");
+        poke(&mut game, 20);
+        play(&mut game, 90..400);
+        // The slot is written over after the load.
+        saves.write("Save/SaveData01.sav", b"another game");
+        let bundle = game.build_bug_bundle_at("report", &[], "test", 0).unwrap();
+        let start = extract_start_from_bundle(&bundle, false).unwrap();
+        // The slot (with the pictures the engine keeps beside it) as it was, not as it is now.
+        let held = start
+            .saves
+            .iter()
+            .find(|(name, _)| name == "Save/SaveData01.sav");
+        assert_eq!(held.map(|(_, bytes)| bytes), Some(&saved));
+        assert_same_game(&mut replayed(&bundle, FromStart::Latest), &mut game);
+    }
+
+    #[test]
+    fn a_return_to_title_and_a_new_game_replay_from_the_start_before() {
+        let mut game = saving_game(&MemorySaves::new());
+        game.set_developer_recording_enabled(true);
+        play(&mut game, 0..150);
+        game.soft_reset();
+        play(&mut game, 150..400);
+        let bundle = game.build_bug_bundle_at("report", &[], "test", 0).unwrap();
+        let earlier = extract_start_from_bundle(&bundle, true).unwrap();
+        assert!(earlier.input.unwrap().contains("\"action\": \"f12\""));
+        assert_same_game(&mut replayed(&bundle, FromStart::Previous), &mut game);
+        assert_same_game(&mut replayed(&bundle, FromStart::Latest), &mut game);
+    }
+
+    #[test]
+    fn a_bundle_of_unknown_start_cannot_replay_from_it() {
+        let mut game = saving_game(&MemorySaves::new());
+        play(&mut game, 0..5);
+        game.set_developer_recording_enabled(true);
+        play(&mut game, 5..30);
+        let bundle = game.build_bug_bundle_at("report", &[], "test", 0).unwrap();
+        let extract = extract_state_from_bundle(&bundle, false).unwrap();
+        let mut replay = saving_game(&MemorySaves::new());
+        let error = restore_and_replay_start(
+            &mut replay,
+            &bundle,
+            &extract,
+            &Options::default(),
+            FromStart::Latest,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("no start"), "{error}");
+    }
+
+    #[test]
+    fn a_test_start_replays_from_its_save() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../wolf-parsers/tests/fixtures/blank_project/Data");
+        let mut game = load_host(&data).unwrap();
+        game.set_developer_recording_enabled(true);
+        play(&mut game, 0..60);
+        // Stand still until a save can carry the moment.
+        for t in 60..400 {
+            if game.test_start_refusal().is_none() {
+                break;
+            }
+            game.input = InputSnapshot::default();
+            game.step();
+            assert!(t < 399, "{:?}", game.test_start_refusal());
+        }
+        game.start_test_here().unwrap();
+        play(&mut game, 400..700);
+        let bundle = game.build_bug_bundle_at("report", &[], "test", 0).unwrap();
+        let extract = extract_state_from_bundle(&bundle, false).unwrap();
+        let mut replay = load_host(&data).unwrap();
+        restore_and_replay_start(
+            &mut replay,
+            &bundle,
+            &extract,
+            &Options::default(),
+            FromStart::Latest,
+            None,
+        )
+        .unwrap();
+        assert_same_game(&mut replay, &mut game);
     }
 }

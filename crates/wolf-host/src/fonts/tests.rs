@@ -256,7 +256,7 @@ fn a_keyless_wrapped_font_is_listed_and_loaded_in_memory() {
     }
     // The decoded font is what the parser got: the face's bytes are a plain font.
     let face = library.find("Wrapped One").unwrap();
-    assert_eq!(face.bytes, synthetic_font("Wrapped One"));
+    assert_eq!(*face.bytes, synthetic_font("Wrapped One")[..]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_font::{TEST_GLYPHS, synthetic_font, synthetic_font_with_tables};
 use pretty_assertions::assert_eq;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// An `OS/2` table of `version` with the typographic and Windows line metrics given, and
 /// `fs_selection` (bit 7 is `USE_TYPO_METRICS`).
@@ -136,4 +137,53 @@ fn a_line_gap_asks_for_a_taller_font() {
     };
     assert_eq!(gap.cell(176), Cell { em: 193, added: 93 });
     assert_eq!(gap.baseline(22, 8), 21);
+}
+
+/// A face of Latin letters only, whose Japanese letters come from the face of
+/// [`synthetic_font`] (it has `あ`), and how often that one was asked for.
+fn with_japanese(japanese: bool) -> (FontFace, Arc<AtomicUsize>) {
+    let latin: Vec<_> = TEST_GLYPHS.into_iter().filter(|g| g.c.is_ascii()).collect();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let face = FontFace::from_vec(
+        synthetic_font_with_tables("Latin", &latin, 800, Vec::new()),
+        0,
+    )
+    .unwrap()
+    .with_japanese_fallback(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        japanese.then(|| FontFace::from_vec(synthetic_font("Kana"), 0).unwrap())
+    });
+    (face, asked)
+}
+
+#[test]
+fn the_japanese_face_is_not_asked_for_without_a_japanese_letter() {
+    let (face, asked) = with_japanese(true);
+    for c in ['a', 'm', 'é', '한', 'Ж', '…'] {
+        let _ = (
+            face.has_glyph(c),
+            face.advance_width(c, 20.0),
+            face.rasterize(c, 20.0),
+        );
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_japanese_letter_the_face_lacks_is_the_japanese_faces() {
+    let (face, asked) = with_japanese(true);
+    assert!(face.has_glyph('あ'));
+    assert_eq!(face.advance_width('あ', 20.0), 20.0);
+    assert!(face.rasterize('あ', 20.0).width > 0);
+    assert!(!face.has_glyph('漢'), "neither face has it");
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn without_a_japanese_face_the_letter_stays_missing() {
+    let (face, asked) = with_japanese(false);
+    assert!(!face.has_glyph('あ'));
+    assert!(!face.has_glyph('あ'));
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
 }

@@ -426,7 +426,14 @@ persist_struct!(CharacterInfo {
     tile_tag,
     solid
 } skip {
-    motion
+    motion,
+    shake,
+    opacity,
+    opacity_offset,
+    sheet,
+    full_hitbox,
+    direction_fixed,
+    above_characters
 });
 persist_struct!(FollowerPlace {
     position,

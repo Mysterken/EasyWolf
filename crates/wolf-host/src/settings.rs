@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 /// The key of the soundfont choice.
 const SOUNDFONT_KEY: &str = "soundfont";
@@ -23,6 +24,8 @@ const FAVORITE_KEY: &str = "favorite";
 const AUTO_CHECK_KEY: &str = "auto_check_updates";
 /// The key of the Unix time (seconds) of the last automatic update check. Written only when set.
 const LAST_CHECK_KEY: &str = "last_update_check_epoch";
+const KNOWN_UPDATE_KEY: &str = "known_update";
+const DISMISSED_UPDATE_KEY: &str = "dismissed_update";
 /// The key of the folder the player chose to keep the games in.
 const GAMES_DIR_KEY: &str = "shared_games_dir";
 /// How long the automatic update check waits after the last one: a day, so GitHub's limit for
@@ -143,16 +146,43 @@ impl SettingText for PadLayout {
     }
 }
 
+/// Where Confirm, Cancel and Dash sit among the on-screen buttons. The controller's buttons are
+/// their own setting ([`PlayerSettings::pad_confirm_cancel_swap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonLayout {
+    /// Confirm at the bottom, Cancel on the right.
+    #[default]
+    Standard,
+    /// Confirm on the right, Cancel at the bottom.
+    ConfirmRight,
+}
+
+impl SettingText for ButtonLayout {
+    fn as_text(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::ConfirmRight => "confirm_right",
+        }
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        let text = text.trim();
+        [Self::Standard, Self::ConfirmRight]
+            .into_iter()
+            .find(|layout| layout.as_text().eq_ignore_ascii_case(text))
+    }
+}
+
 /// The directional control presented on touch screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DpadStyle {
-    /// The cross or the octagon, as the running game moves its hero
+    /// The round pad, with diagonals or without, as the running game moves its hero
     /// ([`Self::for_hero_directions`]).
     #[default]
     Automatic,
     /// Classic 4-directional cross (Up, Down, Left, Right).
     Cross4Way,
-    /// 8-directional faceted D-pad supporting true diagonal hero movement.
+    /// The round pad read in eight directions, for true diagonal hero movement.
     Octagon8Way,
     /// Virtual analog joystick with a thumb knob and a dead zone.
     Joystick,
@@ -170,13 +200,13 @@ text_enum!(DpadStyle {
 
 impl DpadStyle {
     /// The control to draw and read for a game whose hero moves in `directions` directions
-    /// (Game.dat's "Character Movement Direction"; 4 with no game): [`Self::Automatic`] is the
-    /// octagon at 8 and the cross otherwise, every other style itself.
+    /// (Game.dat's "Character Movement Direction"; 4 with no game): [`Self::Automatic`] reads
+    /// eight directions ([`Self::Octagon8Way`]) at 8 and four ([`Self::Automatic`] itself, the
+    /// round pad without its diagonals) otherwise, every other style is itself.
     #[must_use]
     pub fn for_hero_directions(self, directions: u8) -> Self {
         match self {
             Self::Automatic if directions == 8 => Self::Octagon8Way,
-            Self::Automatic => Self::Cross4Way,
             style => style,
         }
     }
@@ -279,6 +309,31 @@ pub enum ThemeMode {
 
 text_enum!(ThemeMode { Dark => "dark", Light => "light", System => "system" });
 
+/// The language of the menus. The games keep their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuLanguage {
+    /// Japanese on a system set to Japanese, else English.
+    #[default]
+    Auto,
+    /// English.
+    English,
+    /// Japanese.
+    Japanese,
+}
+
+text_enum!(MenuLanguage { Auto => "auto", English => "en", Japanese => "ja" });
+
+impl MenuLanguage {
+    /// The language to hold the menus in; `None` follows the system.
+    pub const fn language(self) -> Option<wolf_text::Language> {
+        match self {
+            Self::Auto => None,
+            Self::English => Some(wolf_text::Language::English),
+            Self::Japanese => Some(wolf_text::Language::Japanese),
+        }
+    }
+}
+
 /// How much the drawn camera eases behind the game's camera. It changes only what is shown,
 /// never where the game has its camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -371,11 +426,11 @@ impl UiSize {
     }
 
     /// The size's name in the settings: `Small`, `Medium`, `Large`.
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Small => "Small",
-            Self::Medium => "Medium",
-            Self::Large => "Large",
+            Self::Small => tr::messages_small(),
+            Self::Medium => tr::messages_medium(),
+            Self::Large => tr::messages_large(),
         }
     }
 }
@@ -467,6 +522,8 @@ pub struct PlayerSettings {
     pub pad_scale: f32,
     /// The D-pad and the action cluster swap sides.
     pub left_handed: bool,
+    /// Which of the on-screen buttons is Confirm.
+    pub button_layout: ButtonLayout,
     /// Vibration feedback on the buttons and on drags: the Android vibrator, a desktop gamepad's
     /// rumble.
     pub haptics: bool,
@@ -497,7 +554,7 @@ pub struct PlayerSettings {
     pub two_finger_cancel: bool,
     /// When a tap walk runs. Default on a double tap.
     pub tap_dash_mode: TapDashMode,
-    /// The Quick Actions edge pill (Settings, Fast-Forward, held Ctrl and Sub, the game's own
+    /// The quick bar island (Settings, Fast-Forward, held Ctrl and Sub, the game's own
     /// extra keys) shows at the screen's edge. Default on.
     pub quick_bar: bool,
     /// A tap on a script screen finds the item under the finger by probing a copy of the game
@@ -535,6 +592,8 @@ pub struct PlayerSettings {
     pub ui_scale: f32,
     /// Dark, light, or the system's. Default the system's.
     pub theme_mode: ThemeMode,
+    /// The language of the menus. Default the system's.
+    pub menu_language: MenuLanguage,
     /// Where the game sits on a portrait screen. Default top.
     pub portrait_position: PortraitPosition,
     /// How the GPU presents a frame. Default auto vsync.
@@ -580,6 +639,11 @@ pub struct PlayerSettings {
     /// The Unix time, in seconds, of the last automatic check; `0` when there has been none.
     /// Written only when set.
     pub last_update_check_epoch: u64,
+    /// The tag of the newest release the last check that got an answer found newer than the app,
+    /// or empty. The library names it until the next check.
+    pub known_update_tag: String,
+    /// The tag of the release whose line the player dismissed, or empty.
+    pub dismissed_update_tag: String,
     /// The slugs (folder names) of the games the player starred, in the order they were starred.
     /// Written one `favorite=` line each, and only when there are some.
     pub favorites: Vec<String>,
@@ -601,6 +665,7 @@ impl Default for PlayerSettings {
             pad_opacity: PAD_OPACITY.2,
             pad_scale: PAD_SCALE.2,
             left_handed: false,
+            button_layout: ButtonLayout::default(),
             haptics: true,
             pad_confirm_cancel_swap: false,
             key_confirm: DEFAULT_KEYS.0,
@@ -626,6 +691,7 @@ impl Default for PlayerSettings {
             camera_smoothing: CameraSmoothing::default(),
             ui_scale: UiSize::Medium.scale(),
             theme_mode: ThemeMode::default(),
+            menu_language: MenuLanguage::default(),
             portrait_position: PortraitPosition::default(),
             vsync_mode: VsyncMode::default(),
             master_volume: VOLUME.2,
@@ -642,6 +708,8 @@ impl Default for PlayerSettings {
             shared_folder_asked: false,
             auto_check_updates: true,
             last_update_check_epoch: 0,
+            known_update_tag: String::new(),
+            dismissed_update_tag: String::new(),
             favorites: Vec::new(),
             shared_games_dir: None,
             unknown: Vec::new(),
@@ -750,6 +818,10 @@ impl PlayerSettings {
                 settings.pad_scale = parse_float(value, (PAD_SCALE.0, PAD_SCALE.1, base.pad_scale))
             }
             "left_handed" => settings.left_handed = parse_flag(value, defaults.left_handed),
+            "button_layout" => {
+                settings.button_layout =
+                    ButtonLayout::from_text(value).unwrap_or(defaults.button_layout);
+            }
             "haptics" => settings.haptics = parse_flag(value, defaults.haptics),
             "pad_confirm_cancel_swap" => {
                 settings.pad_confirm_cancel_swap =
@@ -814,6 +886,10 @@ impl PlayerSettings {
             "theme_mode" => {
                 settings.theme_mode = ThemeMode::from_text(value).unwrap_or(defaults.theme_mode);
             }
+            "menu_language" => {
+                settings.menu_language =
+                    MenuLanguage::from_text(value).unwrap_or(defaults.menu_language);
+            }
             "portrait_position" => {
                 settings.portrait_position =
                     PortraitPosition::from_text(value).unwrap_or(defaults.portrait_position);
@@ -856,6 +932,8 @@ impl PlayerSettings {
             AUTO_CHECK_KEY => {
                 settings.auto_check_updates = parse_flag(value, defaults.auto_check_updates);
             }
+            KNOWN_UPDATE_KEY => settings.known_update_tag = parse_tag(value),
+            DISMISSED_UPDATE_KEY => settings.dismissed_update_tag = parse_tag(value),
             LAST_CHECK_KEY => {
                 settings.last_update_check_epoch = value
                     .trim()
@@ -887,6 +965,7 @@ impl PlayerSettings {
              pad_opacity={:.2}\n\
              pad_scale={:.2}\n\
              left_handed={}\n\
+             button_layout={}\n\
              haptics={}\n\
              pad_confirm_cancel_swap={}\n\
              key_confirm={}\n\
@@ -912,6 +991,7 @@ impl PlayerSettings {
              camera_smoothing={}\n\
              ui_scale={:.2}\n\
              theme_mode={}\n\
+             menu_language={}\n\
              portrait_position={}\n\
              vsync_mode={}\n\
              master_volume={}\n\
@@ -929,6 +1009,7 @@ impl PlayerSettings {
             clamp_float(self.pad_opacity, PAD_OPACITY),
             clamp_float(self.pad_scale, PAD_SCALE),
             u8::from(self.left_handed),
+            self.button_layout.as_text(),
             u8::from(self.haptics),
             u8::from(self.pad_confirm_cancel_swap),
             valid_key(self.key_confirm, DEFAULT_KEYS.0),
@@ -955,6 +1036,7 @@ impl PlayerSettings {
             // A factor, which every build reads: the older ones as the factor they slid.
             UiSize::from_scale(self.ui_scale).scale(),
             self.theme_mode.as_text(),
+            self.menu_language.as_text(),
             self.portrait_position.as_text(),
             self.vsync_mode.as_text(),
             self.master_volume.clamp(VOLUME.0, VOLUME.1),
@@ -986,6 +1068,14 @@ impl PlayerSettings {
                 "{LAST_CHECK_KEY}={}\n",
                 self.last_update_check_epoch
             ));
+        }
+        for (key, tag) in [
+            (KNOWN_UPDATE_KEY, &self.known_update_tag),
+            (DISMISSED_UPDATE_KEY, &self.dismissed_update_tag),
+        ] {
+            if !tag.is_empty() {
+                text.push_str(&format!("{key}={tag}\n"));
+            }
         }
         for slug in &self.favorites {
             text.push_str(&format!("{FAVORITE_KEY}={slug}\n"));
@@ -1024,6 +1114,15 @@ impl PlayerSettings {
         write_atomically(path, self.to_text().as_bytes())
     }
 
+    /// Takes from `held` what the app itself writes of its update checks, which a copy of the
+    /// settings edited elsewhere may hold stale.
+    pub fn keep_update_state_from(&mut self, held: &Self) {
+        self.last_update_check_epoch = held.last_update_check_epoch;
+        self.known_update_tag.clone_from(&held.known_update_tag);
+        self.dismissed_update_tag
+            .clone_from(&held.dismissed_update_tag);
+    }
+
     /// The per-game settings in `text`, laid over the system settings `base`: only the keys the
     /// text holds differ from `base`. What belongs to the whole app (the shared-folder question,
     /// the keys this version does not know) is never a game's and stays as `base` has it.
@@ -1031,7 +1130,7 @@ impl PlayerSettings {
         let mut settings = Self::parse_over(base, text);
         settings.shared_folder_asked = base.shared_folder_asked;
         settings.auto_check_updates = base.auto_check_updates;
-        settings.last_update_check_epoch = base.last_update_check_epoch;
+        settings.keep_update_state_from(base);
         settings.favorites.clone_from(&base.favorites);
         settings.shared_games_dir.clone_from(&base.shared_games_dir);
         settings.unknown.clone_from(&base.unknown);
@@ -1051,6 +1150,8 @@ impl PlayerSettings {
                 || key == AUTO_CHECK_KEY
                 || key == LAST_CHECK_KEY
                 || key == FAVORITE_KEY
+                // The menus are in one language, the games' settings included.
+                || key == "menu_language"
                 || key == GAMES_DIR_KEY
                 || self.unknown.iter().any(|(k, _)| k == key)
             {
@@ -1079,6 +1180,15 @@ impl PlayerSettings {
                 base.clone()
             }
         }
+    }
+
+    /// The menus are in one language whichever game's settings were edited: these system
+    /// settings with the language of `edited`, `None` when it is theirs already.
+    pub fn taking_menu_language(&self, edited: &Self) -> Option<Self> {
+        (self.menu_language != edited.menu_language).then(|| Self {
+            menu_language: edited.menu_language,
+            ..self.clone()
+        })
     }
 
     /// Writes what differs from the system settings `base` to the per-game file at `path`, in one
@@ -1112,6 +1222,16 @@ pub fn delete_override(path: &Path) -> io::Result<()> {
 
 /// `value` as a number inside `(low, high, default)`: clamped when it is out of range, the default
 /// when it is no finite number.
+/// A release tag as written by the app: anything else reads as none.
+fn parse_tag(value: &str) -> String {
+    let tag = value.trim();
+    let plain = tag.len() <= 64
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    if plain { tag.to_owned() } else { String::new() }
+}
+
 fn parse_float(value: &str, (low, high, default): (f32, f32, f32)) -> f32 {
     match value.trim().parse::<f32>() {
         Ok(number) if number.is_finite() => number.clamp(low, high),

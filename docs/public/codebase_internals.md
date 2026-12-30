@@ -6,7 +6,7 @@ Related pages: [Architecture](architecture.md) (high-level design), [Engine Exec
 
 ## Subsystem Architecture Map
 
-Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-host` uses all three; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
+Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-video` uses `wolf-render`; `wolf-host` uses all four; `wolf-host-ui` bridges `wolf-host` and `wolf-ui` (the compiled Slint UI, which uses no engine crate); each frontend uses `wolf-host`, `wolf-host-ui`, and the core library crates and none uses another frontend. The two native frontends also share `wolf-native` (the sound player), which uses `wolf-core` and `wolf-host`. Headless tools (`wolf-tools`) depend on `wolf-host` without `wolf-host-ui` or `slint`.
 
 <div id="crate-matrix-widget" class="internals-widget-container">
   <div class="internals-widget-header">
@@ -35,6 +35,10 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
       <span class="crate-card-title">wolf-render</span>
       <span class="crate-card-tag">2D Rasterizer &amp; Text</span>
     </div>
+    <div class="crate-interactive-card" data-crate="wolf-video">
+      <span class="crate-card-title">wolf-video</span>
+      <span class="crate-card-tag">Video Decoders</span>
+    </div>
     <div class="crate-interactive-card" data-crate="wolf-host">
       <span class="crate-card-title">wolf-host</span>
       <span class="crate-card-tag">VFS &amp; Audio Mixer</span>
@@ -58,6 +62,10 @@ Dependency direction: `wolf-render` uses `wolf-core` and `wolf-parsers`; `wolf-h
     <div class="crate-interactive-card" data-crate="wolf-web">
       <span class="crate-card-title">wolf-web</span>
       <span class="crate-card-tag">WASM &amp; Range Streaming</span>
+    </div>
+    <div class="crate-interactive-card" data-crate="wolf-native">
+      <span class="crate-card-title">wolf-native</span>
+      <span class="crate-card-tag">Native Sound Player</span>
     </div>
     <div class="crate-interactive-card" data-crate="wolf-desktop">
       <span class="crate-card-title">wolf-desktop</span>
@@ -150,7 +158,7 @@ Paths below are in `crates/wolf-render/src/`.
 Paths below are in `crates/wolf-host/src/`.
 
 - **Engine host** (`engine/mod.rs`, `EngineHost`): holds the game state of the engine and wires `wolf-core`, `wolf-render`, the VFS and audio together. A frontend sets `EngineHost::input`, calls `EngineHost::step` at the fixed tick rate, renders at tick boundaries or intermediate sub-tick `alpha` via `EngineHost::render_frame_at` (`EngineHost::render` renders at `alpha = 1.0`), and presents the rendered output (`EngineHost::shown_frame()` for softbuffer, `EngineHost::presentation()` for wgpu, or raw `EngineHost::framebuffer`).
-- **Tick scheduling** (`timestep.rs`): `FixedTimestep` schedules ticks at the game's configured frame rate (default 60, `DEFAULT_FPS` in `assets.rs`). It runs at most 5 catch-up ticks per wake-up (`MAX_CATCH_UP_TICKS`) and drops the rest of the backlog. The desktop and Android frontends drive it; `wolf-web` has its own tick scheduler (`crates/wolf-web/src/clock.rs`). Desktop defaults to `--tick-source auto` (`tick_source.rs`), locking to VSync via `vsync_steps.rs` when VSync waits on an integer-multiple display or falling back to a 1 ms precision timer / `Mailbox` presentation.
+- **Tick scheduling** (`timestep.rs`): `FixedTimestep` schedules ticks at the game's configured frame rate (default 60, `DEFAULT_FPS` in `assets.rs`). It runs at most 5 catch-up ticks per wake-up (`MAX_CATCH_UP_TICKS`) and drops the rest of the backlog. The desktop and Android frontends drive it; `wolf-web` has its own tick scheduler (`crates/wolf-web/src/clock.rs`). Desktop defaults to `--tick-source auto` (`tick_source.rs`), locking to VSync via `vsync_steps.rs` when VSync waits on an integer-multiple display (and using the timer while the picture is still) or falling back to a 1 ms precision timer / `Mailbox` presentation.
 - **Virtual File System (VFS):** Presents a game's `Data` tree through one interface.
   - Plain folders are served directly (`DirFiles`).
   - Container providers mount ZIP and `.wolf` archives, and 7z and RAR archives. ZIP is always built in. 7z and RAR are feature-gated (`archive-7z`, `archive-rar`): `wolf-desktop` and `wolf-android` re-declare both features and enable them by default, and `wolf-web` uses `wolf-host`'s defaults. Each package's `Cargo.toml` says how to build ZIP-only.

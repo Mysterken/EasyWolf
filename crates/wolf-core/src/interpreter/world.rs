@@ -45,6 +45,8 @@ impl EventWorld {
             databases: std::mem::take(&mut self.databases),
             databases_at_boot: self.databases_at_boot.take(),
             saves: std::mem::take(&mut self.saves),
+            pictures: self.pictures.for_a_new_game(),
+            load_copy: std::mem::take(&mut self.load_copy),
             strings: std::mem::take(&mut self.strings),
             metrics: self.metrics.clone(),
             zero_volume_is_full: self.zero_volume_is_full,

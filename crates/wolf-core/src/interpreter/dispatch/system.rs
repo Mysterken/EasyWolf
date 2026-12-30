@@ -187,12 +187,15 @@ fn load_game(cx: &Cmd<'_>, world: &mut EventWorld, file: i32) -> Step {
         world, cx => scope,
         saves, loaded_save, pictures, playing_bgm, playing_bgs, screen_tone, map_zoom,
         audio_requests, screen_transition, transition, reserved_common_event, start_requests,
-        mask, character_masks, map_info, databases_at_boot,
+        mask, character_masks, map_info, databases_at_boot, load_copy,
     );
     let (slot, path) = save_target(&scope, file);
     let Some(mut data) = saves.load(slot, &path) else {
         return Step::Next;
     };
+    if load_copy.wanted {
+        load_copy.files = Some(saves.load_files(slot, &path));
+    }
     // A text picture of a native save comes back as its era shows it (an engine save's text
     // is written with its literal backslashes escaped and reads back the same either way).
     for picture in data.pictures.iter_mut().flatten() {

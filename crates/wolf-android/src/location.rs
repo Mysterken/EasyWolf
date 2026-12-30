@@ -81,6 +81,7 @@ pub use shared::{AccessProvider, SharedFolder};
 #[cfg(feature = "all-files")]
 mod shared {
     use std::path::{Path, PathBuf};
+    use wolf_text::tr;
 
     use super::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
     use crate::all_files::{AllFilesAccess, MIN_SDK};
@@ -196,13 +197,15 @@ mod shared {
 
         fn describe(&self) -> String {
             match self.shared_folder() {
-                SharedFolderState::On(games) => format!("Shared folder: {}", games.display()),
-                SharedFolderState::Off(_) => "Shared folder (access off)".to_owned(),
+                SharedFolderState::On(games) => {
+                    tr::messages_shared_folder_display(&games.display())
+                }
+                SharedFolderState::Off(_) => tr::messages_shared_folder_access_off().to_owned(),
                 SharedFolderState::NeedsAndroid11 => {
-                    "Shared folder (needs Android 11 or newer)".to_owned()
+                    tr::messages_shared_folder_needs_android_11().to_owned()
                 }
                 // No external storage (and a state this build never has).
-                _ => "Shared folder (not available)".to_owned(),
+                _ => tr::messages_shared_folder_not_available().to_owned(),
             }
         }
 

@@ -284,7 +284,7 @@ impl EngineHost {
             })
             .collect();
         let mut missing = Vec::new();
-        // A file new to the screen may have been decoded ahead ([`Self::prefetch_scene`]).
+        // A file new to the screen may have been decoded ahead (`prefetch_scene`).
         for (file, texture) in load_textures_ahead(files, requests, self.warm_files.as_deref()) {
             let (crop, path) = ImageCrop::split(&file);
             let cells = divisions.get(&file).copied().unwrap_or((1, 1));
@@ -377,7 +377,8 @@ impl EngineHost {
     }
 
     /// The budget of decoded pictures ([`Self::set_texture_budget`]).
-    pub fn texture_budget(&self) -> Option<usize> {
+    #[cfg(test)]
+    pub(crate) fn texture_budget(&self) -> Option<usize> {
         self.picture_budget.limit()
     }
 

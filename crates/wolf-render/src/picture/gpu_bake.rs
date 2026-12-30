@@ -21,7 +21,10 @@
 //!
 //! - **Placement.** Moving, scrolling, shaking and the origin of a wider scene only translate the
 //!   pixels, so the bake is drawn shifted, as long as the CPU's draw did not clip it at the
-//!   frame's edge (a clipped bake lacks the pixels a move would bring in). Circles, triangles and
+//!   frame's edge (a clipped bake lacks the pixels a move would bring in). Its pixels alone do not
+//!   tell that: a blank between two letters can leave all of them inside an edge that cut one
+//!   off, so a text or an image window is also held to be clipped where its own extent crosses
+//!   the edge. Circles, triangles and
 //!   lines halve or truncate coordinates, which is not a translation across the frame's edge.
 //! - **Paint.** A picture whose draw touches every pixel at most once (an image window of at
 //!   least two corners each way, a filled circle or triangle, a gradient, a turned, stretched or
@@ -41,7 +44,7 @@ use wolf_core::system_info::FontMode;
 use super::gpu_quads::is_filled_square;
 use super::shape::{Shape as WindowShape, shape as shape_of};
 use super::{
-    FULL_TURN, Paint as CpuPaint, PictureLayer, PicturePart, PictureSlot, Placed, window_box,
+    FULL_TURN, Paint as CpuPaint, PictureLayer, PicturePart, PictureSlot, Placed, Reach, window_box,
 };
 use crate::color::Color;
 use crate::framebuffer::FrameBuffer;
@@ -284,6 +287,24 @@ impl Clipped {
             .unwrap_or(Self::ALL)
     }
 
+    /// Also the sides a draw reaching as far as `reach` can have been cut off on.
+    fn or(self, reach: Reach, frame: (u32, u32)) -> Self {
+        match reach {
+            Reach::Pixels => self,
+            Reach::Within {
+                left,
+                top,
+                right,
+                bottom,
+            } => Self {
+                left: self.left || left < 0,
+                top: self.top || top < 0,
+                right: self.right || right > i64::from(frame.0),
+                bottom: self.bottom || bottom > i64::from(frame.1),
+            },
+        }
+    }
+
     /// Whether pixels moved by `(dx, dy)` still hold all the frame shows: the move takes them
     /// no further inward from a side they were clipped at.
     fn serves(self, (dx, dy): (i32, i32)) -> bool {
@@ -433,7 +454,8 @@ impl PictureBakes {
         }
         let previous = self.entries.remove(&bake_id);
         let layers = self.bake(layer, (id, picture), (setting.frame, paint), previous);
-        let clipped = Clipped::of(layers.iter(), setting.frame);
+        let clipped =
+            Clipped::of(layers.iter(), setting.frame).or(layer.reach(id, &placed), setting.frame);
         self.entries.insert(
             bake_id,
             Bake {

@@ -119,6 +119,7 @@ impl DesktopApp {
             match tool {
                 DebugToolKey::QuickSave => self.quick_save(),
                 DebugToolKey::QuickLoad => self.quick_load(),
+                DebugToolKey::TestStart => self.start_test_here(),
                 DebugToolKey::BugBundle => {
                     // The outcome is logged and flashed in the title.
                     let _ = self.save_bug_bundle();
@@ -164,6 +165,28 @@ impl DesktopApp {
         }
     }
 
+    /// `Shift+F9`: saves here in memory and loads it, so the bundle's recording starts now.
+    pub(super) fn start_test_here(&mut self) {
+        match self.host.start_test_here() {
+            Ok(start) => {
+                for lost in &start.lost {
+                    log::warn!("test start: the save does not hold {lost}");
+                }
+                log::info!("test start: the game was saved in memory and loaded again");
+                self.after_state_restored();
+                self.flash_title(if start.lost.is_empty() {
+                    "[TEST STARTED]"
+                } else {
+                    "[TEST STARTED, see the log]"
+                });
+            }
+            Err(why) => {
+                log::warn!("test start refused: {why}");
+                self.flash_title(format!("[TEST REFUSED: {why}]"));
+            }
+        }
+    }
+
     /// What follows a restored state: it is a frame after a tick, and is drawn.
     fn after_state_restored(&mut self) {
         self.has_stepped = true;
@@ -204,13 +227,17 @@ impl DesktopApp {
     }
 
     /// Shows `note` after the title for [`TITLE_FLASH`].
-    pub(super) fn flash_title(&mut self, note: &'static str) {
+    pub(super) fn flash_title(&mut self, note: impl Into<Cow<'static, str>>) {
         self.flash_title_for(note, TITLE_FLASH);
     }
 
     /// Shows `note` after the title for `duration`.
-    pub(super) fn flash_title_for(&mut self, note: &'static str, duration: Duration) {
-        self.title_flash = Some((note, Instant::now() + duration));
+    pub(super) fn flash_title_for(
+        &mut self,
+        note: impl Into<Cow<'static, str>>,
+        duration: Duration,
+    ) {
+        self.title_flash = Some((note.into(), Instant::now() + duration));
         self.update_title();
     }
 
@@ -218,7 +245,8 @@ impl DesktopApp {
     pub(super) fn expire_title_flash(&mut self) {
         if self
             .title_flash
-            .is_some_and(|(_, until)| Instant::now() >= until)
+            .as_ref()
+            .is_some_and(|&(_, until)| Instant::now() >= until)
         {
             self.title_flash = None;
             self.update_title();

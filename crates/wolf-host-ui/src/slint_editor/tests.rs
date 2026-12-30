@@ -78,6 +78,8 @@ fn a_picker_takes_the_whole_window() {
     let mut editor = editor();
     let chrome = EditorChrome {
         popup: Some(EditorPopup {
+            cards: Vec::new(),
+            picture: None,
             kind: PopupKind::Add,
             title: "Add".to_owned(),
             items: (1..=40).map(|n| format!("P{n}")).collect(),
@@ -96,6 +98,8 @@ fn a_picker_takes_the_whole_window() {
 fn key_picker() -> EditorChrome {
     EditorChrome {
         popup: Some(EditorPopup {
+            cards: Vec::new(),
+            picture: None,
             kind: PopupKind::Add,
             title: "Add a control".to_owned(),
             items: ["OK", "Back", "Sub"].map(str::to_owned).to_vec(),
@@ -174,4 +178,19 @@ fn the_layer_holds_the_chrome_and_is_clear_over_the_canvas() {
     let toolbar = at(5, 5);
     assert!(toolbar.a > 0, "the toolbar is drawn");
     assert_eq!(at(400, 330).a, 0, "the canvas is clear");
+}
+
+#[test]
+fn the_toolbar_starts_under_the_safe_top() {
+    let mut editor = editor();
+    editor.set_chrome(&EditorChrome::default());
+    editor.compose(1600, 720, 1.0);
+    let (plain, _, _) = editor.bars();
+    editor.set_safe_top(90);
+    editor.compose(1600, 720, 1.0);
+    let (below, _, _) = editor.bars();
+    let inset = 90.0 / editor.scale();
+    assert!((below - plain - inset).abs() < 0.5, "{plain} {below}");
+    let scale = f64::from(editor.scale());
+    assert!(editor.chrome_at(800.0, f64::from(below - 2.0) * scale));
 }

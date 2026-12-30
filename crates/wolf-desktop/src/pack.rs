@@ -185,6 +185,8 @@ pub struct PackRequest {
     pub creator_key: Option<PathBuf>,
     /// The `easywolf.toml` the builds get, in place of the game's own.
     pub config: Option<PathBuf>,
+    /// A SoundFont (`.sf2`) for the MIDI music of a game whose folder holds none.
+    pub soundfont: Option<PathBuf>,
     /// The preset of the builds' manifest, over the one its file names.
     pub preset: Option<PackPreset>,
     /// The builds' manifest itself, as the Export sheet's distribution profile made it: over
@@ -193,6 +195,9 @@ pub struct PackRequest {
     /// Carry the manifest inside the Windows and Linux executables instead of beside them
     /// (`--embed-config`); the macOS bundle keeps the file.
     pub embed_config: bool,
+    /// Put the save files of the game's folder in the builds too (`--include-saves`). Without
+    /// it they are left out, and the run names them.
+    pub include_saves: bool,
 }
 
 /// What a run made.
@@ -214,7 +219,7 @@ impl Outcome {
         let mut lines: Vec<String> = self
             .done
             .iter()
-            .map(|(target, path)| format!("{}: {}", target.label(), path.display()))
+            .map(|(target, path)| format!("{}: {}", target.label(), plain_path(path).display()))
             .collect();
         lines.extend(
             self.failed
@@ -342,7 +347,22 @@ pub fn default_out_dir(game_root: &Path, safe_name: &str, home: Option<&Path>) -
         .filter(|desktop| desktop.is_dir())
         .or_else(|| game_root.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("EasyWolf-Exports").join(safe_name)
+    plain_path(&base.join("EasyWolf-Exports").join(safe_name))
+}
+
+/// `path` as a person writes it: without the `\\?\` form Windows gives a resolved path.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        // Only a drive letter has a plain form; a volume GUID does not.
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -550,6 +570,30 @@ fn embed_notes(request: &PackRequest, config: Option<&PackConfig>) -> Vec<String
     notes
 }
 
+/// What a run tells the creator about the game's save files: which were left out, or which of
+/// the included ones a build cannot take.
+fn save_notes(game: &Game, request: &PackRequest) -> Option<String> {
+    let left = game.saves_left_out();
+    if !left.is_empty() {
+        return Some(format!(
+            "Left out the save files (--include-saves packs them): {}",
+            left.join(", ")
+        ));
+    }
+    let outside: Vec<String> = game
+        .outside_saves()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    let cannot = |target: &Target| matches!(target, Target::Android | Target::Web);
+    (!outside.is_empty() && request.targets.iter().any(cannot)).then(|| {
+        format!(
+            "Android and Web builds take only the save files inside Data, not: {}",
+            outside.join(", ")
+        )
+    })
+}
+
 /// Makes one target.
 fn make<F: Fetch>(
     target: Target,
@@ -623,6 +667,20 @@ fn make<F: Fetch>(
     .map_err(failed)
 }
 
+/// Gives a game whose folder holds no SoundFont the one the creator named.
+fn add_soundfont(game: &mut Game, soundfont: Option<&Path>) -> Result<(), String> {
+    let Some(path) = soundfont else {
+        return Ok(());
+    };
+    if !path.is_file() {
+        return Err(format!("{}: the SoundFont is not a file", path.display()));
+    }
+    if game.soundfonts.is_empty() {
+        game.soundfonts.push(path.to_path_buf());
+    }
+    Ok(())
+}
+
 /// Packages the game of `request` for each of its targets. A target that fails does not stop the
 /// others; it is listed in [`Outcome::failed`]. `say` is told what is happening.
 ///
@@ -638,6 +696,8 @@ pub fn run<F: Fetch>(
     }
     // An archive's files are deleted when `_unpacked` is dropped: it lives until the run ends.
     let (mut game, _unpacked) = open_game(&request.game, Scope::Release)?;
+    add_soundfont(&mut game, request.soundfont.as_deref())?;
+    game.include_saves = request.include_saves;
     if let Some(title) = request.title.as_deref().filter(|t| !t.trim().is_empty()) {
         game.title = Some(title.to_owned());
     }
@@ -647,6 +707,7 @@ pub fn run<F: Fetch>(
         notes: embed_notes(request, config.as_ref()),
         ..Outcome::default()
     };
+    outcome.notes.extend(save_notes(&game, request));
     // Before anything is written, so that the creator can still stop the run.
     for warning in &outcome.warnings {
         eprintln!("warning: easywolf.toml: {warning}");
@@ -753,13 +814,13 @@ pub fn open_folder(folder: &Path) -> Result<(), String> {
 pub fn run_cli(request: &PackRequest, cache: Option<PathBuf>) -> Result<(), String> {
     let outcome = run_with_network(request, cache, &mut |text| println!("{text}"))?;
     for (target, path) in &outcome.done {
-        println!("{}: {}", target.label(), path.display());
+        println!("{}: {}", target.label(), plain_path(path).display());
     }
     for note in &outcome.notes {
         println!("note: {note}");
     }
     if outcome.failed.is_empty() {
-        println!("Done: {}", request.out.display());
+        println!("Done: {}", plain_path(&request.out).display());
         Ok(())
     } else {
         Err(outcome
@@ -811,6 +872,8 @@ mod tests {
             source: Source::Dir(templates),
             android_key: None,
             creator_key: None,
+            soundfont: None,
+            include_saves: false,
             config: None,
             preset: None,
             manifest: None,
@@ -822,6 +885,18 @@ mod tests {
     impl Fetch for NoNetwork {
         fn get(&self, url: &str, _limit: u64) -> Result<Vec<u8>, String> {
             panic!("no request expected: {url}")
+        }
+    }
+
+    #[test]
+    fn a_resolved_windows_path_is_shown_plain() {
+        for (from, to) in [
+            (r"\\?\C:\Games\Out", r"C:\Games\Out"),
+            (r"\\?\UNC\host\share\Out", r"\\host\share\Out"),
+            (r"\\?\Volume{a}\Out", r"\\?\Volume{a}\Out"),
+            ("/home/p/Out", "/home/p/Out"),
+        ] {
+            assert_eq!(plain_path(Path::new(from)), PathBuf::from(to), "{from}");
         }
     }
 
@@ -964,6 +1039,77 @@ mod tests {
         assert!(path.join("game.zip").is_file());
         let index = fs::read_to_string(path.join("index.html")).unwrap();
         assert!(index.contains("Fancy Title"), "the typed title is used");
+    }
+
+    #[test]
+    fn the_given_soundfont_reaches_a_game_that_has_none_and_never_replaces_its_own() {
+        let root = scratch("soundfont");
+        let (game, templates, _) = game_with_png(&root);
+        let given = root.join("given.sf2");
+        fs::write(&given, b"given").unwrap();
+        let source = Templates::new(Source::Dir(templates.clone()), None, NoNetwork);
+        let build = |name: &str, soundfont: &Path| {
+            let mut request = request(
+                game.clone(),
+                root.join(name),
+                templates.clone(),
+                vec![Target::Linux],
+            );
+            request.soundfont = Some(soundfont.to_path_buf());
+            run(&request, &source, &mut |_| {})
+        };
+
+        let outcome = build("given", &given).unwrap();
+        assert_eq!(
+            fs::read(outcome.done[0].1.join("given.sf2")).unwrap(),
+            b"given"
+        );
+
+        fs::write(game.join("own.sf2"), b"own").unwrap();
+        let outcome = build("own", &given).unwrap();
+        assert!(outcome.done[0].1.join("own.sf2").is_file());
+        assert!(!outcome.done[0].1.join("given.sf2").exists());
+
+        fs::remove_file(game.join("own.sf2")).unwrap();
+        let error = build("missing", &root.join("no.sf2")).unwrap_err();
+        assert!(error.contains("no.sf2"), "{error}");
+    }
+
+    #[test]
+    fn a_run_names_the_saves_it_left_out_and_packs_them_when_asked() {
+        let root = scratch("saves");
+        let (game, templates, _) = game_with_png(&root);
+        for save in ["Data/Save/SaveData01.sav", "Save/System.sav"] {
+            fs::create_dir_all(game.join(save).parent().unwrap()).unwrap();
+            fs::write(game.join(save), b"save").unwrap();
+        }
+        let source = Templates::new(Source::Dir(templates.clone()), None, NoNetwork);
+        let build = |include: bool, name: &str| {
+            let mut request = request(
+                game.clone(),
+                root.join(name),
+                templates.clone(),
+                vec![Target::Linux],
+            );
+            request.include_saves = include;
+            run(&request, &source, &mut |_| {}).unwrap()
+        };
+
+        let outcome = build(false, "without");
+        let release = &outcome.done[0].1;
+        assert!(!release.join("Data/Save/SaveData01.sav").exists());
+        assert!(!release.join("Save/System.sav").exists());
+        assert_eq!(
+            outcome.notes,
+            ["Left out the save files (--include-saves packs them): \
+              Data/Save/SaveData01.sav, Save/System.sav"]
+        );
+
+        let outcome = build(true, "with");
+        let release = &outcome.done[0].1;
+        assert!(release.join("Data/Save/SaveData01.sav").is_file());
+        assert!(release.join("Save/System.sav").is_file());
+        assert!(outcome.notes.is_empty(), "{:?}", outcome.notes);
     }
 
     #[test]

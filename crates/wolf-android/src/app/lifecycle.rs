@@ -2,6 +2,7 @@
 //! resume.
 
 use super::*;
+use wolf_text::tr;
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
 /// `Resumed` and the system's `Resized` may never follow, which would leave
@@ -44,9 +45,16 @@ impl MobileApp {
         self.adopt_stored_settings();
     }
 
-    pub(super) fn reapply_system_ui(&self) {
+    pub(super) fn reapply_system_ui(&mut self) {
         if let Some(apply) = &self.system_ui {
             apply();
+        }
+        if let Some(read) = &self.safe_top {
+            let top = read();
+            self.session.set_safe_top(top);
+            if let Some(editor) = &mut self.editor {
+                editor.safe_top = top;
+            }
         }
     }
 
@@ -81,6 +89,12 @@ impl MobileApp {
             self.install_game(index);
             return;
         }
+        // Asked here, so that it cannot be missed, and the game waits for the answer.
+        if let Some(found) = library.own_saves(&game) {
+            scene.ask_own_saves(found.files);
+            self.own_saves_asked = Some((game.slug, found));
+            return;
+        }
         let scope = library.settings_file(&game).map(|file| GameScope {
             title: game.title.clone(),
             slug: game.slug.clone(),
@@ -94,7 +108,7 @@ impl MobileApp {
             .or_else(|| cache.as_ref()?.load(&game.slug));
         match library.prepare_start(&game, known.is_none()) {
             Some(Ok(job)) => {
-                scene.show_task(format!("Starting {}...", game.title));
+                scene.show_task(tr::messages_starting_title(&game.title));
                 scene.set_import_cancellable(false);
                 self.start_job = Some(StartGameJob {
                     job,
@@ -104,6 +118,9 @@ impl MobileApp {
                 });
                 self.sync_wake_lock();
                 self.sync_orientation();
+                if let Some(presenter) = &mut self.presenter {
+                    presenter.prepare_scene_renderer();
+                }
             }
             Some(Err(message)) => scene.set_message(Some(format!("{}: {message}", game.title))),
             None => {
@@ -116,6 +133,7 @@ impl MobileApp {
                 };
                 match library.start(&game) {
                     Ok(session) => {
+                        self.running_game = Some((game.slug.clone(), game.title.clone()));
                         self.note_launched(&game.slug);
                         self.begin(session, scope);
                         self.begin_controls(&game.slug, known, scan_files);
@@ -146,7 +164,7 @@ impl MobileApp {
             }
             None => {
                 self.tracker.set_mode(self.pad_mode_for(None));
-                // The pill offers only its own buttons until the scan says what the game reads.
+                // The island offers only its own buttons until the scan says what the game reads.
                 self.session.set_quick_keys(Vec::new());
                 self.controls_scan = files.map(|files| ControlsScan {
                     slug: slug.to_owned(),
@@ -241,6 +259,7 @@ impl MobileApp {
         self.quick_fingers.clear();
         self.host = prepared(session.host);
         self.install_settings();
+        self.keep_moments(session.saves.as_deref());
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
@@ -265,13 +284,26 @@ impl MobileApp {
         let Some(library) = &mut self.library else {
             return;
         };
-        let games = library.scan();
+        let remembered = library.remembered();
+        let games = match &remembered {
+            Some(_) => Vec::new(),
+            None => library.scan(),
+        };
+        self.forget_check();
+        if remembered.is_some() {
+            self.check = self
+                .library
+                .as_mut()
+                .and_then(|library| library.begin_check());
+        }
         self.flush_settings();
         self.session.close();
         // The game's settings are a drawer; the library's are one too when the window is wide
         // enough, and a dialog in the middle of a narrow portrait screen.
         self.set_library_presentation();
         self.leave_game_scope();
+        self.running_game = None;
+        self.switch_to = None;
         self.modal_fingers.clear();
         self.panel_fingers.clear();
         self.quick_fingers.clear();
@@ -291,12 +323,17 @@ impl MobileApp {
         self.session.clear_audio();
         self.cancel_speech();
 
+        self.keep_moments(None);
         self.host = idle_host();
         self.audio = Box::new(NoAudioHandle);
         let mut scene = LauncherScene::new(games, self.screen.0, self.screen.1);
         scene.set_font(self.ui_font.clone());
         scene.set_ui_scale(self.session.settings().ui_scale);
         scene.set_theme(self.session.settings().theme_mode, self.system_light);
+        let known = remembered.is_some();
+        if let Some(list) = remembered {
+            scene.show_shelved(list);
+        }
         self.mode = Mode::Launcher(Box::new(scene));
         self.sync_orientation();
         self.sync_keep_screen_on();
@@ -306,10 +343,16 @@ impl MobileApp {
         // whatever pace the game it replaces ran at.
         self.timestep = FixedTimestep::new(LIBRARY_HZ, Instant::now());
         self.last_render = None;
-        self.sync_favorites();
-        self.sync_patches();
-        self.sync_saves();
-        self.sync_location();
+        if known {
+            self.sync_after_list();
+        } else {
+            self.sync_favorites();
+            self.sync_patches();
+            self.sync_saves();
+            self.sync_shortcuts();
+            self.sync_location();
+            self.remember_games();
+        }
         self.refresh_settings();
         self.clear_seen_notifications();
         self.request_redraw();
@@ -337,6 +380,15 @@ impl MobileApp {
             self.screen.0,
             self.screen.1,
         )
+        .below(self.game_top(), self.screen.0, self.screen.1)
+    }
+
+    /// The row the game starts at or below on an upright screen with room to spare: under the
+    /// camera hole and the closed handle of the quick bar, which would else cover the top of the
+    /// game's own menus. The touch controls are placed against the screen and do not move.
+    pub(super) fn game_top(&self) -> u32 {
+        self.session
+            .quick_bar_closed_height(self.screen.0, self.screen.1)
     }
 
     /// Gives the host the shape of the screen when "Extend Map" is on, so it draws the map out
@@ -412,6 +464,9 @@ impl MobileApp {
     /// `Resumed`, and no lift events will arrive for the fingers down.
     pub fn suspend(&mut self) {
         self.window_focused = false;
+        // What it reads may be changed while the app is away.
+        self.forget_check();
+        self.just_listed = false;
         self.flush_settings();
         self.presenter = None;
         self.modal_fingers.clear();
@@ -438,9 +493,7 @@ impl MobileApp {
         }
         // The picker or the system's settings may have run meanwhile, and files may have come or
         // gone: list them again.
-        self.sync_shared_folder();
-        self.refresh_games();
-        self.refresh_settings();
+        self.list_after_return();
         presenter.window.request_redraw();
         presenter
             .window
@@ -451,7 +504,9 @@ impl MobileApp {
         self.host.set_window_active(true);
         self.window_focused = true;
         self.clear_seen_notifications();
-        self.audio.resume();
+        if self.switch_to.is_none() {
+            self.audio.resume();
+        }
         self.timestep.reset(Instant::now());
         // The gap while the app was away is not a frame interval.
         self.last_render = None;

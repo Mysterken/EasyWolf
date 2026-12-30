@@ -2,12 +2,19 @@
 // The one root `build.rs` compiles: it re-exports what the host instantiates, so every window
 // comes out of a single `slint::include_modules!`.
 
-import "../fonts/EasyWolfUI-Regular.ttf";
+// Two files of one family: the compiler takes the last one imported for the family's own
+// and would embed it twice, so the Regular comes last.
+import "../fonts/EasyWolfUI-Japanese-Semibold.ttf";
+import "../fonts/EasyWolfUI-Japanese-Regular.ttf";
 
 export { TabEntry } from "settings/nav.slint";
-export { Motion, Pal, Shown, Spot, GamepadRow, SliderTrack, Env, GameItem, GameText, Label, OptionItem, PatchItem } from "palette.slint";
+export { Motion, Pal, Shown, Spot, GamepadRow, SliderTrack, Env, GameItem, GameText, Label, OptionItem, PatchItem, SaveCopy, SaveRow } from "palette.slint";
 export { Typeface } from "user_text.slint";
+export { SheetControl, SheetKeys } from "launcher/game_sheet/keys.slint";
 export { LauncherWindow } from "launcher/window.slint";
 export { SettingsModal } from "settings/modal.slint";
 export { DeveloperHud, HudCellData, HudRowData } from "hud/diagnostic.slint";
 export { TouchEditor } from "editor/touch_editor.slint";
+export { PresetCardData, PresetDot } from "editor/presets.slint";
+export { HistoryRow, MomentRow, PlayPanel } from "panels/play_panel.slint";
+export { Tr } from "tr.slint";

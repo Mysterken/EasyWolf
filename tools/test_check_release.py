@@ -1,10 +1,13 @@
 """Tests of tools/check_release.py and of what release.yml relies on."""
 
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -59,8 +62,10 @@ class Version(unittest.TestCase):
     def test_the_version_of_the_crates_is_accepted(self):
         self.assertEqual(self.errors("v0.1.1"), [])
 
-    def test_another_version_fails_for_every_crate(self):
-        self.assertEqual(len(self.errors("v0.1.2")), len(check_release.PROGRAM_CRATES))
+    def test_a_wrong_tag_fails_and_says_what_to_change(self):
+        (error,) = self.errors("v0.1.2")
+        for part in ("v0.1.2", "0.1.1", "wolf-android", "wolf-desktop", "[workspace.package]"):
+            self.assertIn(part, error)
 
     def test_one_crate_left_behind_fails(self):
         versions = dict.fromkeys(check_release.PROGRAM_CRATES, "0.1.1") | {"wolf-web": "0.1.0"}
@@ -81,13 +86,27 @@ class Version(unittest.TestCase):
 
     def test_metadata_is_read_by_crate_name(self):
         metadata = {"packages": [{"name": "wolf-host", "version": "1.2.3"}, {"name": "other", "version": "9.9.9"}]}
-        self.assertEqual(check_release.crate_versions(metadata), {"wolf-host": "1.2.3"})
+        self.assertEqual(check_release.crate_versions(metadata), {"wolf-host": "1.2.3", "other": "9.9.9"})
+
+    def test_the_command_fails_on_a_wrong_tag(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check_release.main(["version", "v999.0.0"]), 1)
+        self.assertIn("::error::the tag v999.0.0 does not match", out.getvalue())
+
+    def test_every_crate_reads_the_workspace_version(self):
+        root = tomllib.loads((check_release.ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertRegex(root["workspace"]["package"]["version"], r"^\d+\.\d+\.\d+")
+        for member in root["workspace"]["members"]:
+            manifest = tomllib.loads((check_release.ROOT / member / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["package"]["version"], {"workspace": True}, member)
 
     def test_every_build_job_waits_for_the_version(self):
         docker = (check_release.ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
         for workflow in (RELEASE_YML, docker):
             for name, text in jobs(workflow).items():
-                if name not in ("version", "release"):
+                # linux-start builds nothing and waits for builds that wait for the version.
+                if name not in ("version", "release", "linux-start"):
                     self.assertIn("needs: version\n", text, name)
             self.assertIn('check_release.py version "$TAG"', jobs(workflow)["version"])
 
@@ -109,6 +128,15 @@ class Workflow(unittest.TestCase):
         needs = re.search(r"needs: \[([^\]]*)\]", all_jobs["release"]).group(1)
         self.assertLessEqual(builders, {n.strip() for n in needs.split(",")})
 
+    def test_the_linux_files_are_started_before_the_draft(self):
+        all_jobs = jobs(RELEASE_YML)
+        self.assertIn("needs: [linux, linux-arm64]\n", all_jobs["linux-start"])
+        self.assertIn("check_linux_release.sh start", all_jobs["linux-start"])
+        self.assertIn("linux-start,", all_jobs["release"])
+        for name in ("linux", "linux-arm64"):
+            self.assertIn("container: ubuntu:22.04\n", all_jobs[name], name)
+            self.assertIn("check_linux_release.sh glibc", all_jobs[name], name)
+
     def test_the_files_are_checked_before_the_draft(self):
         release = jobs(RELEASE_YML)["release"]
         self.assertLess(release.index("check_release.py files"), release.index("gh release create"))
@@ -128,8 +156,11 @@ class SigningKey(unittest.TestCase):
         return "\n".join(lines)
 
     def test_only_the_android_job_uses_the_release_environment(self):
-        users = [name for name, text in jobs(RELEASE_YML).items() if "environment: release\n" in text]
-        self.assertEqual(users, ["android"])
+        lines = {name: [line.strip() for line in text.splitlines() if line.strip().startswith("environment:")]
+                 for name, text in jobs(RELEASE_YML).items()}
+        # The environment admits only master and version tags: a run elsewhere has to go without.
+        self.assertEqual({name: found for name, found in lines.items() if found}, {"android": [
+            "environment: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/master') && 'release' || '' }}"]})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "runs the step as the Linux runner does")
     def test_a_tag_build_without_a_key_fails(self):

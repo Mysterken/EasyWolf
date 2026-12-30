@@ -13,6 +13,7 @@ use crate::sideload::GameDescriptor;
 const NEW_FILE: &str = "new_games.txt";
 /// The file holding when each game was last started: `<slug>\t<seconds since the Unix epoch>`.
 const PLAYED_FILE: &str = "recent_games.txt";
+const DECLINED_FILE: &str = "own_saves_declined.txt";
 
 /// The "new" marks and the launch times of a library, kept in one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +99,26 @@ impl LibraryState {
         for game in games {
             game.is_new = !game.is_installable && new.contains(&game.slug);
             game.last_played = played.get(&game.slug).copied();
+        }
+    }
+
+    /// The games whose own saves the player declined to import.
+    pub fn declined_own_saves(&self) -> HashSet<String> {
+        std::fs::read_to_string(self.dir.join(DECLINED_FILE))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Notes that the player declined the saves the game `slug` came with.
+    pub fn decline_own_saves(&self, slug: &str) {
+        let mut slugs = self.declined_own_saves();
+        if slugs.insert(slug.to_owned()) {
+            let mut sorted: Vec<&String> = slugs.iter().collect();
+            sorted.sort();
+            let text: String = sorted.iter().map(|slug| format!("{slug}\n")).collect();
+            self.write(DECLINED_FILE, &text);
         }
     }
 

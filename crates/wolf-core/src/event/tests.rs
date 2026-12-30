@@ -221,6 +221,17 @@ fn a_five_pattern_hero_stands_on_the_neutral_column_2() {
 }
 
 #[test]
+fn a_restart_of_the_game_keeps_how_its_version_moves_pictures() {
+    let mut runner = EventRunner::new();
+    // What a host sets for a version 2 game, once, at boot.
+    runner.world.pictures.set_legacy_move(true);
+    runner.reset_game();
+    let mut expected = crate::picture::Pictures::new();
+    expected.set_legacy_move(true);
+    assert_eq!(runner.world.pictures, expected);
+}
+
+#[test]
 fn action_key_needs_an_event_and_a_resting_player() {
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
@@ -2574,6 +2585,14 @@ fn choices_take_cursor_and_cancel_presses() {
     assert_eq!(runner.interpreter.choices(), None);
     let picked = runner.tick(&mut player, &held(None, false), &events, &world);
     assert_eq!(picked, shown("No!"));
+    // A host is told the pick and both messages, in the order the player met them.
+    assert_eq!(
+        runner.world.said.take(),
+        [
+            crate::Said::Choice("No".to_owned()),
+            crate::Said::Message("No!".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -7660,4 +7679,33 @@ fn parallel_ce_turning_self_off_and_waiting_is_purged_next_tick() {
         tick_idle(&mut runner);
     }
     assert_eq!((v(&runner, 20), v(&runner, 21)), (1, 0));
+}
+
+#[test]
+fn an_event_shifted_off_the_top_row_is_also_listed_at_the_bottom_before_ver_3_73_9() {
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut shifted = test_event(3, 2, 0, 0, Vec::new());
+    shifted.pages[0].flags |= page_options::HALF_TILE_UP;
+    let events = [shifted];
+    for (version, expected) in [
+        (
+            372,
+            vec![HalfPoint { x: 4, y: -1 }, HalfPoint { x: 4, y: 17 }],
+        ),
+        (373, vec![HalfPoint { x: 4, y: -1 }]),
+    ] {
+        let mut runner = runner_with(&[]);
+        runner.compat = CompatProfile::from_adjusted_version(version, 0xC4);
+        runner.step_unit = StepUnit::Half;
+        runner.reset_actors(&events);
+        let mut player = Player::new(4, 4);
+        runner.tick(&mut player, &held(None, false), &events, &world);
+        let at: Vec<HalfPoint> = runner
+            .unit_occupants(&events, None, None)
+            .iter()
+            .map(|occupant| occupant.at)
+            .collect();
+        assert_eq!(at, expected, "version {version}");
+    }
 }

@@ -12,7 +12,7 @@
 //! - `LauncherWindow`: the game launcher (its add, details, options, import and confirmation
 //!   sheets are part of it).
 //!
-//! The item structs the windows exchange with the host are `GameItem`, `PatchItem`, `OptionItem`,
+//! The item structs the windows exchange with the host are `GameItem`, `PatchItem`, `SaveCopy`, `OptionItem`,
 //! `HudRowData`, `HudCellData`, `Label`, `Spot`, `GamepadRow` and `SliderTrack`; the globals `Pal`, `GameText`
 //! and `Env` carry the palette, the game's text styling and the environment.
 //!

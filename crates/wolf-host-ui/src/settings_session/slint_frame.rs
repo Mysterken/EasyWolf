@@ -3,6 +3,24 @@
 use super::*;
 
 impl SettingsSession {
+    /// For a front end that shows a screen of its own and composes no overlay while the modal is
+    /// closed (the library): a modal just closed is put aside at once, and the frames the
+    /// overlay holds, each a window's worth of pixels, are given back. Nothing while the modal
+    /// is open.
+    pub fn release_frames(&mut self) {
+        if self.freezes_game() {
+            return;
+        }
+        if let Some(mut slint) = self.slint.take() {
+            slint.release_frame();
+            self.slint_parked = Some(slint);
+        }
+        self.layer.release();
+        self.layer_is_slint = false;
+        self.hud_drawn = None;
+        self.quick_bar_drawn = None;
+    }
+
     /// Draws the Slint UI's new frame into the layer, when it has one or the layer is not its
     /// own.
     pub(super) fn compose_slint(&mut self, width: u32, height: u32) {

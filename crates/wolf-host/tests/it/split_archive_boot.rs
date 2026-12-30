@@ -168,7 +168,7 @@ fn boot_to_the_title(host: &mut EngineHost) {
         }
     }
     let skipped: Vec<String> = host
-        .skipped
+        .skipped()
         .iter()
         .map(|command| host.describe(command))
         .collect();
@@ -177,7 +177,7 @@ fn boot_to_the_title(host: &mut EngineHost) {
         "the title screen was not reached; skipped {skipped:?}"
     );
     assert_eq!(skipped, Vec::<String>::new(), "unsupported commands");
-    assert_eq!(host.faults.len(), 0, "faults: {:?}", host.faults);
+    assert_eq!(host.faults().len(), 0, "faults: {:?}", host.faults());
 }
 
 #[test]

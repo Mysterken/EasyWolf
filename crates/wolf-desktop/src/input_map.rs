@@ -24,6 +24,7 @@ use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use wolf_core::InputSnapshot;
 use wolf_host::pack_config::ControlsPolicy;
+use wolf_host_ui::PlayPanelKind;
 use wolf_render::HudKey;
 
 /// The diagnostic panel key `code` is, if it is one. The function keys are
@@ -57,6 +58,15 @@ pub enum SystemKey {
     ToggleFullscreen,
     /// `F12`: back to the title screen.
     ReturnToTitle,
+}
+
+/// The panel `code` opens and closes: Page Up the messages, Page Down "Save anywhere".
+pub fn panel_key(code: KeyCode) -> Option<PlayPanelKind> {
+    match code {
+        KeyCode::PageUp => Some(PlayPanelKind::Messages),
+        KeyCode::PageDown => Some(PlayPanelKind::SaveAnywhere),
+        _ => None,
+    }
 }
 
 /// The system key `code` is, if it is one.
@@ -95,6 +105,8 @@ pub enum DebugToolKey {
     QuickLoad,
     /// `F10`: saves a bug bundle (`.ewbug.zip`).
     BugBundle,
+    /// `Shift+F9`: saves in memory and loads at once, the start of the bundle's recording.
+    TestStart,
 }
 
 /// The developer savestate or bundle key `code` is with Shift held (`shift`) or not. `F6` and
@@ -103,6 +115,7 @@ pub fn debug_tool_key(code: KeyCode, shift: bool) -> Option<DebugToolKey> {
     match (code, shift) {
         (KeyCode::F6, true) => Some(DebugToolKey::QuickSave),
         (KeyCode::F7, true) => Some(DebugToolKey::QuickLoad),
+        (KeyCode::F9, true) => Some(DebugToolKey::TestStart),
         (KeyCode::F10, _) => Some(DebugToolKey::BugBundle),
         _ => None,
     }
@@ -212,7 +225,7 @@ impl InputMap {
 
     /// [`Self::sample_and_clear`], then the pack's keyboard rules (`wasd_movement`,
     /// `[controls.keys]`) over the keys the player pressed, before a gamepad or the Quick Actions
-    /// pill add theirs.
+    /// island add theirs.
     pub fn sample_with_rules(&mut self, controls: &ControlsPolicy) -> InputSnapshot {
         let mut sampled = self.sample_and_clear();
         if controls.has_key_rules() {
@@ -312,6 +325,11 @@ mod tests {
             Some(DebugToolKey::BugBundle)
         );
         assert_eq!(debug_tool_key(KeyCode::F8, true), None);
+        assert_eq!(
+            debug_tool_key(KeyCode::F9, true),
+            Some(DebugToolKey::TestStart)
+        );
+        assert_eq!(debug_tool_key(KeyCode::F9, false), None, "F9 is a tab");
         assert_eq!(hud_key(KeyCode::F10), None, "F10 is no panel key");
         assert_eq!(system_key(KeyCode::F10), None, "F10 is no system key");
     }

@@ -26,6 +26,7 @@ use crate::bitmap_strike::BitmapStrikes;
 use crate::color::Color;
 use crate::error::RenderError;
 use crate::font::{draw_char_scaled, glyph_scale};
+use crate::font_data::FontInput;
 use crate::font_face::{FontFace, Hinting};
 use crate::framebuffer::FrameBuffer;
 use crate::text_layout::GlyphStyle;
@@ -34,12 +35,14 @@ use crate::typography_constants::STEM_DILATION_LOOKUP;
 mod cache;
 mod deferred;
 mod raster;
+mod source;
 mod substitute;
 
 use cache::GlyphCache;
 pub use deferred::FontReader;
 use deferred::{Deferred, Shared};
-use raster::Raster;
+use raster::{Raster, blended_rows};
+use source::FontSource;
 
 /// Fonts `Game.dat` names: the primary font and three sub-fonts.
 pub const FONT_SLOTS: usize = 4;
@@ -111,7 +114,7 @@ fn dilation_in(table: &[f32; 10], thickness: i32) -> f32 {
 /// Which font drew a glyph, which character, how large, the radius it
 /// is grown by (0: the glyph itself), and how far it is drawn below the pixel grid, in
 /// supersampled pixels.
-type GlyphKey = (usize, char, i32, u8, u8);
+type GlyphKey = (usize, char, i32, u8, u8, bool);
 
 /// How a glyph is painted: its face, the border under it
 /// (`\E`, `\wE`, `\cE`), the drop shadow under that (`\sh+`, `\cS`), and
@@ -163,42 +166,6 @@ struct Place {
 
 impl Place {
     const PLAIN: Self = Self { block: 1, shift: 0 };
-}
-
-/// Which bytes and which face of them a font was parsed from: the file's length, a hash of
-/// all of its bytes and the collection index. Two loads with the same source are the same font.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FontSource {
-    len: usize,
-    hash: u64,
-    index: u32,
-    /// Whether the face draws its ASCII in half-width forms.
-    half_width: bool,
-    /// Whether the face covers the font beneath it ([`FontEngine::cover_with_stand_in`]).
-    stand_in: bool,
-}
-
-impl FontSource {
-    fn of(bytes: &[u8], index: u32) -> Self {
-        // FxHash over 8-byte words: not cryptographic, but a file of 30 MiB hashes in a few
-        // milliseconds, which parsing it again would not.
-        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        let mut hash = 0u64;
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(*word)).wrapping_mul(SEED);
-        }
-        for &byte in rest {
-            hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
-        }
-        Self {
-            len: bytes.len(),
-            hash,
-            index,
-            half_width: false,
-            stand_in: false,
-        }
-    }
 }
 
 /// The four fonts of a game and the text drawn with them.
@@ -270,6 +237,8 @@ pub struct FontEngine {
     space_advance_half_round: bool,
     /// `\ay[n]` resets the line's height so far (a rule of the game's editor version).
     ay_resets_line_height: bool,
+    /// Set by [`Self::set_pen_y_records_before_move`].
+    pub(crate) pen_y_records_before_move: bool,
     /// Whether a line holding nothing takes no line spacing
     /// ([`Self::set_empty_line_skips_spacing`]).
     empty_line_skips_spacing: bool,
@@ -400,6 +369,7 @@ impl FontEngine {
             bordered_space_zero: false,
             space_advance_half_round: false,
             ay_resets_line_height: true,
+            pen_y_records_before_move: false,
             empty_line_skips_spacing: true,
             code_page_slots: [false; FONT_SLOTS],
             deferred: RefCell::new(None),
@@ -475,16 +445,16 @@ impl FontEngine {
     }
 
     /// Loads face `index` of the font collection (`.ttc`) in `bytes`.
-    pub fn load_font_face(
+    pub fn load_font_face<'a>(
         &mut self,
         slot: usize,
-        bytes: &[u8],
+        bytes: impl Into<FontInput<'a>>,
         index: u32,
     ) -> Result<(), RenderError> {
         if slot >= FONT_SLOTS {
             return Err(RenderError::FontSlot(slot));
         }
-        self.load_into(slot, bytes, index)
+        self.load_into(slot, bytes.into(), index)
     }
 
     /// Empties font slot `slot`: its text falls back as for a slot the game names no font for.
@@ -506,18 +476,22 @@ impl FontEngine {
     /// Loads face `index` of `bytes` as the fallback font: it draws what no
     /// slot's font has, such as kana when the game's fonts are Latin. No
     /// `\font[n]` selects it.
-    pub fn load_fallback_bytes(&mut self, bytes: &[u8], index: u32) -> Result<(), RenderError> {
-        self.load_into(FALLBACK, bytes, index)
+    pub fn load_fallback_bytes<'a>(
+        &mut self,
+        bytes: impl Into<FontInput<'a>>,
+        index: u32,
+    ) -> Result<(), RenderError> {
+        self.load_into(FALLBACK, bytes.into(), index)
     }
 
     /// Loads face `index` of `bytes` as `DxLib`'s default font, the one the key input box draws in
     /// ([`Self::default_ui_slot`]). No `\font[n]` selects it, and no glyph is searched in it.
-    pub fn load_default_ui_font_face(
+    pub fn load_default_ui_font_face<'a>(
         &mut self,
-        bytes: &[u8],
+        bytes: impl Into<FontInput<'a>>,
         index: u32,
     ) -> Result<(), RenderError> {
-        self.load_into(DEFAULT_UI, bytes, index)
+        self.load_into(DEFAULT_UI, bytes.into(), index)
     }
 
     /// The slot text drawn in `DxLib`'s default font takes: its own once loaded, else slot 0.
@@ -532,22 +506,22 @@ impl FontEngine {
     /// Loads face `index` of `bytes` as the symbol fallback font, searched
     /// after the fallback font: it draws the symbols (`✔`, `■`) the other
     /// fonts lack, as Windows font linking finds them in Segoe UI Symbol.
-    pub fn load_symbol_fallback_bytes(
+    pub fn load_symbol_fallback_bytes<'a>(
         &mut self,
-        bytes: &[u8],
+        bytes: impl Into<FontInput<'a>>,
         index: u32,
     ) -> Result<(), RenderError> {
-        self.load_into(SYMBOL_FALLBACK, bytes, index)
+        self.load_into(SYMBOL_FALLBACK, bytes.into(), index)
     }
 
     /// Loads face `index` of `bytes` as the Hangul fallback font, searched
     /// last: it draws the Korean text (`한국어`) that no other font has.
-    pub fn load_hangul_fallback_bytes(
+    pub fn load_hangul_fallback_bytes<'a>(
         &mut self,
-        bytes: &[u8],
+        bytes: impl Into<FontInput<'a>>,
         index: u32,
     ) -> Result<(), RenderError> {
-        self.load_into(HANGUL_FALLBACK, bytes, index)
+        self.load_into(HANGUL_FALLBACK, bytes.into(), index)
     }
 
     /// Registers the symbol fallback font ([`Self::load_symbol_fallback_bytes`]) to be read by
@@ -584,8 +558,13 @@ impl FontEngine {
         self.touch();
     }
 
-    fn load_into(&mut self, place: usize, bytes: &[u8], index: u32) -> Result<(), RenderError> {
-        self.load_source(place, bytes, FontSource::of(bytes, index))
+    fn load_into(
+        &mut self,
+        place: usize,
+        input: FontInput<'_>,
+        index: u32,
+    ) -> Result<(), RenderError> {
+        self.load_source(place, input, FontSource::of_input(input, index))
     }
 
     /// What the face of `place` was parsed from, if it is in memory.
@@ -727,6 +706,11 @@ impl FontEngine {
     /// Whether `\ay[n]` resets the line's height so far.
     pub(crate) fn ay_resets_line_height(&self) -> bool {
         self.ay_resets_line_height
+    }
+
+    /// Sets whether `\ay[n]` and `\my[n]` record the line before moving the pen; off by default.
+    pub fn set_pen_y_records_before_move(&mut self, on: bool) {
+        self.pen_y_records_before_move = on;
     }
 
     /// Sets whether a line with no character, image or pen move takes no line spacing, as
@@ -961,7 +945,7 @@ impl FontEngine {
         c: char,
         size: i32,
     ) -> Option<Arc<StrikeRaster>> {
-        let key = (used, c, size, 0, 0);
+        let key = (used, c, size, 0, 0, false);
         if let Some(found) = self.strike_cache.borrow().get(&key) {
             return found.clone();
         }
@@ -1458,7 +1442,7 @@ impl FontEngine {
                 &grown
             }
             None => {
-                outline = self.raster(used, face, c, size, (grow, drop));
+                outline = self.raster(used, face, c, size, (grow, drop, smooth));
                 &outline
             }
         };
@@ -1507,19 +1491,21 @@ impl FontEngine {
         }
     }
 
-    /// `c` rasterized at `size` by font `used`, grown by `grow` pixels and drawn `drop`
-    /// supersampled pixels below the pixel grid, kept for the next frame.
+    /// `c` rasterized at `size` by font `used`, grown by `grow` pixels (as smoothed text grows
+    /// when `smooth`) and drawn `drop` supersampled pixels below the pixel grid, kept for the
+    /// next frame.
     fn raster(
         &self,
         used: usize,
         face: &FontFace,
         c: char,
         size: i32,
-        (grow, drop): (u8, u8),
+        (grow, drop, smooth): (u8, u8, bool),
     ) -> Arc<Raster> {
-        self.cache
-            .borrow_mut()
-            .get_or_insert_with((used, c, size, grow, drop), || {
+        let blended = blended_rows(grow).filter(|_| smooth);
+        self.cache.borrow_mut().get_or_insert_with(
+            (used, c, size, grow, drop, blended.is_some()),
+            || {
                 // A linked face is drawn as large as it is measured ([`GDI_LINK_SCALE`]).
                 let em = self.em_px(used, size);
                 let bold = self.synthetic_bold(used, face);
@@ -1527,7 +1513,8 @@ impl FontEngine {
                     self.emboldened_truetype(face, c, em, drop)
                 } else {
                     let drop = f32::from(drop) / px(self.supersample());
-                    Raster::new(face.rasterize_dropped(c, em, self.hinting, drop))
+                    let n = self.supersample();
+                    Raster::new(face.rasterize_placed(c, em, self.hinting, drop, n))
                 };
                 let dilation = self.thickness_dilation();
                 if dilation > 0.0 && plain.width > 0 && plain.height > 0 {
@@ -1540,12 +1527,13 @@ impl FontEngine {
                     let extra = em.saturating_add(10) / 37 + 1;
                     plain = plain.widened(px(extra) / (2.0 * px(n)));
                 }
-                if grow == 0 {
-                    plain
-                } else {
-                    plain.dilated(grow)
+                match blended {
+                    _ if grow == 0 => plain,
+                    Some(rows) => plain.blended(grow, rows),
+                    None => plain.dilated(grow),
                 }
-            })
+            },
+        )
     }
 
     /// `c` of a `TrueType` face at `em` pixels per em, emboldened as GDI does it at the

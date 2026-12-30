@@ -25,8 +25,9 @@ impl Raster {
     }
 
     /// The glyph grown by `radius` pixels all around: each pixel takes the
-    /// strongest coverage within `radius` of it (a disc), which is the
-    /// outline `\E` draws under the face.
+    /// strongest coverage within `radius` of it (a disc). This is the outline
+    /// `\E` draws under 1-bit text, and under smoothed text at the widths
+    /// [`blended_rows`] has no offsets for.
     pub(super) fn dilated(&self, radius: u8) -> Self {
         let radius = radius.min(MAX_BORDER_WIDTH);
         let r = i32::from(radius);
@@ -53,6 +54,46 @@ impl Raster {
         Self {
             xmin: self.xmin - r,
             ymin: self.ymin - r,
+            width,
+            height,
+            coverage,
+        }
+    }
+
+    /// The outline `\E` draws under smoothed text, `radius` pixels wide: the glyph blended once
+    /// at every offset of `rows` (see [`blended_rows`]), so a pixel's coverage is
+    /// `1 - prod(1 - f)` over the glyph coverages `f` that reach it.
+    pub(super) fn blended(&self, radius: u8, rows: &[usize]) -> Self {
+        let grow = usize::from(radius);
+        let (width, height) = (self.width + 2 * grow, self.height + 2 * grow);
+        // How much of what lies under each pixel still shows through, `u16::MAX` for all of it.
+        let mut clear = vec![u16::MAX; width * height];
+        for (index, &ink) in self.coverage.iter().enumerate() {
+            if ink == 0 {
+                continue;
+            }
+            let through = u32::from(u8::MAX - ink);
+            let (col, row) = (index % self.width, index / self.width);
+            for dy in 0..=2 * grow {
+                let half = rows[dy.abs_diff(grow)];
+                // No offset is further than `radius`, so its cells are inside the grown bitmap.
+                let start = (row + dy) * width + col + grow - half;
+                for slot in &mut clear[start..=start + 2 * half] {
+                    let left = (u32::from(*slot) * through + 127) / 255;
+                    *slot = u16::try_from(left).unwrap_or(u16::MAX);
+                }
+            }
+        }
+        let coverage = clear
+            .into_iter()
+            .map(|left| {
+                let shows = (u32::from(left) * 255 + 32_767) / 65_535;
+                u8::MAX - u8::try_from(shows).unwrap_or(u8::MAX)
+            })
+            .collect();
+        Self {
+            xmin: self.xmin - i32::from(radius),
+            ymin: self.ymin - i32::from(radius),
             width,
             height,
             coverage,
@@ -174,6 +215,17 @@ impl Raster {
             height,
             coverage,
         }
+    }
+}
+
+/// The offsets an outline of `width` pixels blends a smoothed glyph at, as half-widths by row:
+/// `[|dy|]` is how far that row reaches either side. Only the widths measured have one: 1 is the
+/// eight neighbours, 4 the offsets with `dx² + dy² <= 20`.
+pub(super) fn blended_rows(width: u8) -> Option<&'static [usize]> {
+    match width {
+        1 => Some(&[1, 1]),
+        4 => Some(&[4, 4, 4, 3, 2]),
+        _ => None,
     }
 }
 

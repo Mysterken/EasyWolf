@@ -207,7 +207,10 @@ impl SettingsOverlay {
         // The developer rows of `System` reset while they show; the gate that shows them stays
         // as the player set it, or the rows would vanish under the finger that reset them.
         for setting in self.page_rows(tab, settings.developer_options) {
-            if setting != Setting::DeveloperOptions {
+            // An unpackaged game's "Reset Tab" leaves the look and the language alone.
+            let kept = self.policy.preset() == PackPreset::Full
+                && matches!(setting, Setting::ThemeMode | Setting::MenuLanguage);
+            if setting != Setting::DeveloperOptions && !kept {
                 setting.reset(settings, &defaults);
             }
         }
@@ -234,9 +237,6 @@ impl SettingsOverlay {
         }
         let visible = |key: &str| self.policy.is_setting_visible(key);
         if flat || tab == SettingsTab::Display {
-            if visible("theme_mode") {
-                settings.theme_mode = defaults.theme_mode;
-            }
             if visible("portrait_position") {
                 settings.portrait_position = defaults.portrait_position;
             }

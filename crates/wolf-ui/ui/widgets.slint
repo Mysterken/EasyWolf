@@ -5,8 +5,9 @@
 import { Typeface, UserText } from "user_text.slint";
 import { ArrowRightIcon, CrossIcon, GaugeIcon, GridIcon, InfoCircleIcon, ListIcon, PlayTriangleIcon, ResetArrowIcon, SearchIcon } from "icons.slint";
 import { Env, Label, Motion, Pal, SliderTrack, Spot } from "palette.slint";
+import { Tr } from "tr.slint";
 
-// Text or the host's image of it, clipped at the right (and, for a title, at the second line).
+// Text or the host's image of it, ending in "…" at the right (for a title, at the second line).
 export component LabelView inherits Rectangle {
     in property <Label> label;
     in property <length> font-size: 14px;
@@ -15,11 +16,18 @@ export component LabelView inherits Rectangle {
     in property <bool> centered: false;
     // Room for two lines: the text wraps and elides at the second.
     in property <bool> two-lines: false;
+    // As many lines as the whole text takes: for a question, which ends in its question mark.
+    in property <bool> whole: false;
+    // The height of the text or its image at this width: what a label with `whole` needs.
+    out property <length> full-height: root.label.has-art ? art.height : txt.preferred-height;
+    property <int> lines: root.whole ? 8 : root.two-lines ? 2 : 1;
+    property <image> fitted: root.label.has-art && root.width > 0px ? Typeface.art-for(root.label.text, Math.floor(root.width / 1px * Env.px-scale), root.label.art.height, root.fg, root.lines, root.centered) : root.label.art;
     // The width the text or its image would take on one line: for whoever sets something right after it.
-    out property <length> natural-width: root.label.has-art ? art.width : txt.preferred-width;
+    out property <length> natural-width: root.label.has-art ? root.label.art.width * 1px / Env.px-scale : txt.preferred-width;
     clip: true;
     min-height: root.font-size * 1.35;
-    preferred-height: root.font-size * (root.two-lines ? 2.7 : 1.35);
+    // A picture is as tall as the lines it took.
+    preferred-height: root.label.has-art && (root.two-lines || root.whole) ? art.height : root.font-size * (root.two-lines ? 2.7 : 1.35);
     txt := UserText {
         visible: !root.label.has-art;
         width: parent.width;
@@ -29,17 +37,18 @@ export component LabelView inherits Rectangle {
         font-size: root.font-size;
         font-weight: root.weight;
         overflow: elide;
-        wrap: root.two-lines ? word-wrap : no-wrap;
-        vertical-alignment: root.two-lines ? top : center;
+        wrap: root.two-lines || root.whole ? word-wrap : no-wrap;
+        vertical-alignment: root.two-lines || root.whole ? top : center;
         horizontal-alignment: root.centered ? center : left;
     }
     art := Image {
         visible: root.label.has-art;
-        source: root.label.art;
+        // A host that fits no images leaves the one it drew.
+        source: root.fitted.width > 0 ? root.fitted : root.label.art;
         width: self.source.width * 1px / Env.px-scale;
         height: self.source.height * 1px / Env.px-scale;
         x: root.centered ? (parent.width - self.width) / 2 : 0px;
-        y: root.two-lines ? 0px : (parent.height - self.height) / 2;
+        y: root.two-lines || root.whole ? 0px : (parent.height - self.height) / 2;
     }
 }
 
@@ -58,7 +67,7 @@ export component CountPill inherits Rectangle {
         text: root.text;
         color: Pal.muted;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 400;
         vertical-alignment: center;
     }
 }
@@ -77,13 +86,14 @@ export component Btn inherits Rectangle {
     border-radius: root.radius;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: !root.enabled ? Pal.surface : root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed ? Pal.outline-hover : Pal.surface-hi);
+    property <bool> lit: touch.pressed || (Env.desktop && touch.has-hover);
+    background: !root.enabled ? Pal.surface : root.primary ? (root.lit ? Pal.primary-pressed : Pal.primary) : root.danger ? (root.lit ? Pal.danger-tint : Pal.danger-faint) : (root.lit ? Pal.outline-hover : Pal.surface-hi);
     animate background { duration: 120ms; }
     UserText {
         text: root.text;
         color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
         font-size: root.font-size;
-        font-weight: 700;
+        font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -110,7 +120,8 @@ export component ActionRow inherits Rectangle {
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: root.primary ? (touch.pressed ? Pal.primary-pressed : Pal.primary) : root.danger ? (touch.pressed && root.enabled ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    property <bool> lit: root.enabled && (touch.pressed || (Env.desktop && touch.has-hover));
+    background: root.primary ? (root.lit ? Pal.primary-pressed : Pal.primary) : root.danger ? (root.lit ? Pal.danger-tint : Pal.danger-faint) : (root.lit ? Pal.surface-hi : Pal.surface);
     animate background { duration: 120ms; }
     HorizontalLayout {
         padding-left: 16px;
@@ -124,7 +135,7 @@ export component ActionRow inherits Rectangle {
                 text: root.text;
                 color: !root.enabled ? Pal.dim : root.primary ? Pal.on-primary : root.danger ? Pal.danger : Pal.text;
                 font-size: 15px;
-                font-weight: root.primary ? 800 : 600;
+                font-weight: 400;
                 overflow: elide;
             }
             if root.hint != "": UserText {
@@ -153,7 +164,7 @@ export component IconButton inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: root.active || touch.has-hover ? Pal.outline-hover : Pal.outline;
-    background: touch.pressed ? Pal.surface-hi : root.active ? Pal.primary-container : Pal.surface;
+    background: touch.pressed || (Env.desktop && touch.has-hover && !root.active) ? Pal.surface-hi : root.active ? Pal.primary-container : Pal.surface;
     animate background { duration: 120ms; }
     @children
     touch := TouchArea {
@@ -189,7 +200,7 @@ export component ZipBadge inherits Rectangle {
         text: "ZIP";
         color: Pal.primary;
         font-size: 9px;
-        font-weight: 700;
+        font-weight: 400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -237,7 +248,8 @@ export component RowBox inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: root.danger ? Pal.danger-tint : Pal.outline;
-    background: root.danger ? (touch.pressed ? Pal.danger-tint : Pal.danger-faint) : (touch.pressed && root.enabled ? Pal.surface-hi : Pal.surface);
+    property <bool> lit: root.enabled && (touch.pressed || (Env.desktop && touch.has-hover));
+    background: root.danger ? (root.lit ? Pal.danger-tint : Pal.danger-faint) : (root.lit ? Pal.surface-hi : Pal.surface);
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
@@ -257,7 +269,7 @@ export component IconBtn inherits Rectangle {
     in property <string> text;
     in property <color> fg: Pal.text;
     in property <length> font-size: 13px;
-    in property <int> weight: 700;
+    in property <int> weight: 400;
     in property <bool> flat: false;
     in property <bool> enabled: true;
     callback clicked();
@@ -314,7 +326,7 @@ export component CtaRow inherits Rectangle {
             text: root.text;
             color: Pal.on-primary;
             font-size: 15px;
-            font-weight: 800;
+            font-weight: 400;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -325,7 +337,7 @@ export component CtaRow inherits Rectangle {
             text: root.note;
             color: Pal.dim;
             font-size: 11px;
-            font-weight: 700;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -376,13 +388,14 @@ export component SourceActionRow inherits Rectangle {
                 text: root.text;
                 color: Pal.text;
                 font-size: 15px;
-                font-weight: 700;
+                font-weight: 400;
                 overflow: elide;
             }
             UserText {
                 text: root.hint;
                 color: Pal.muted;
                 font-size: 12px;
+                wrap: word-wrap;
                 overflow: elide;
             }
         }
@@ -416,6 +429,8 @@ export component SearchField inherits Rectangle {
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     // The keycap shows while there is text to clear or the cursor is in the field.
     // It is a keyboard's: a touch-only window leaves it out.
+    // What the empty field says.
+    in property <string> placeholder: Tr.common-search-games;
     in property <bool> show-keycap: true;
     property <bool> keycap-shown: root.show-keycap && (root.text != "" || input.has-focus);
     // What the right end holds: the clear button, then the keycap.
@@ -437,7 +452,7 @@ export component SearchField inherits Rectangle {
     if root.text == "": Text {
         x: 40px;
         height: parent.height;
-        text: "Search games";
+        text: root.placeholder;
         color: Pal.dim;
         font-size: 14px;
         vertical-alignment: center;
@@ -477,7 +492,7 @@ export component SearchField inherits Rectangle {
             text: "[ESC]";
             color: Pal.muted;
             font-size: 10px;
-            font-weight: 700;
+            font-weight: 400;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -705,7 +720,7 @@ export component Hint inherits HorizontalLayout {
                 text: root.key;
                 color: Pal.muted;
                 font-size: 10.5px;
-                font-weight: 600;
+                font-weight: 400;
                 vertical-alignment: center;
             }
         }
@@ -758,7 +773,7 @@ export component SheetTitle inherits VerticalLayout {
     LabelView {
         label: root.label;
         font-size: 18px;
-        weight: 700;
+        weight: 600;
     }
     if root.subtitle != "": UserText {
         text: root.subtitle;
@@ -930,7 +945,7 @@ export component Stepper inherits Rectangle {
             text: root.model[root.current-index];
             color: Pal.text;
             font-size: 12px;
-            font-weight: 600;
+            font-weight: 400;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -993,7 +1008,7 @@ export component ModalButton inherits Rectangle {
             text: root.text;
             color: root.primary ? Pal.on-primary : Pal.text;
             font-size: 13px;
-            font-weight: 700;
+            font-weight: 400;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -1079,7 +1094,7 @@ export component Section inherits VerticalLayout {
             text: root.title;
             color: Pal.muted;
             font-size: 11px;
-            font-weight: 700;
+            font-weight: 600;
             letter-spacing: 1px;
             overflow: elide;
         }
@@ -1188,7 +1203,7 @@ export component SegmentedChoice inherits Rectangle {
                 text: option;
                 color: i == root.current-index ? Pal.on-primary : (touch.pressed ? Pal.text : Pal.muted);
                 font-size: 12px;
-                font-weight: i == root.current-index ? 700 : 500;
+                font-weight: 400;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -1253,7 +1268,7 @@ export component ChoiceRow inherits VerticalLayout {
             text: root.badge;
             color: Pal.muted;
             font-size: 11.5px;
-            font-weight: 700;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -1349,7 +1364,7 @@ export component SliderTile inherits VerticalLayout {
                 text: root.value-text;
                 color: Pal.text;
                 font-size: 12px;
-                font-weight: 700;
+                font-weight: 400;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }

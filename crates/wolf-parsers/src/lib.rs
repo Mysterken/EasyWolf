@@ -97,7 +97,7 @@ pub use error::{ParserError, ParserResult};
 pub use game_dat::WolfGameDat;
 pub use map::WolfMap;
 pub use map_tree::{MapTree, MapTreeNode};
-pub use pe_icon::extract_pe_icon;
+pub use pe_icon::{extract_pe_icon, extract_pe_icon_from};
 pub use pe_version::{ExeVersion, read_exe_version};
 pub use text::{WolfEncoding, WolfString, decode_utf8, encoded_len, read_wolf_bytes};
 pub use tileset::{WolfTileSet, WolfTileSetData};

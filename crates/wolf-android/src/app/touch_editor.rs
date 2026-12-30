@@ -10,20 +10,22 @@
 //! list that is edited and loses nothing, until Save or Cancel.
 
 use std::path::PathBuf;
+use wolf_text::tr;
 
 use wolf_host::custom_controls::{
-    AnchorCorner, BuiltInPreset, ButtonBehavior, ButtonShape, ControlTarget, CustomControlsProfile,
+    AnchorCorner, ButtonBehavior, ButtonShape, ControlTarget, CustomControlsProfile,
     MAX_BUTTON_LABEL_CHARS, MAX_CONTROLS_PER_LAYOUT, OrientationLayout, SCALE_RANGE,
-    TargetCategory, TouchControlKind, TouchControlSpec, UserPreset, list_user_presets,
+    TargetCategory, TouchControlKind, TouchControlSpec, TouchPreset, UserPreset, list_user_presets,
     save_user_preset,
 };
 use wolf_host_ui::{
-    EditorChrome, EditorEvent, EditorInspector, EditorPopup, EditorSelection, PopupKind,
+    EditorChrome, EditorEvent, EditorInspector, EditorPicture, EditorPopup, EditorSelection,
+    PRESET_ARROW, PopupKind, PresetCard, PresetDot,
 };
 
 use crate::input::{
-    CustomPad, HudLayout, PadItem, PadMode, PadOptions, TouchControl, nearest_corner, offsets_for,
-    place,
+    Circle, CustomPad, HudLayout, PadItem, PadMode, PadOptions, TouchControl, nearest_corner,
+    offsets_for, place,
 };
 
 /// How far a size step moves the scale.
@@ -55,7 +57,7 @@ enum NewControl {
 enum PopupAction {
     Add(NewControl),
     Bind(ControlTarget),
-    Builtin(BuiltInPreset),
+    Builtin(TouchPreset),
     User(usize),
     SavePreset,
 }
@@ -74,10 +76,17 @@ struct Drag {
 /// See the [module](self).
 pub(super) struct TouchEditor {
     layout: OrientationLayout,
-    /// What the pad is without a custom layout: where "Reset" and "Auto" put it back.
+    /// What the pad is without a custom layout, under the preset in force.
     baseline: OrientationLayout,
     /// The layout differs from the game's own (Save keeps it; else the override is cleared).
     custom: bool,
+    /// The preset in force; a layout the player edited keeps the one it began from.
+    preset: TouchPreset,
+    /// Which buttons the game wants.
+    mode: PadMode,
+    walk_by_tap_locked_off: bool,
+    /// The paused game, for the preset pictures.
+    picture: Option<EditorPicture>,
     options: PadOptions,
     screen: (u32, u32),
     snap: bool,
@@ -114,11 +123,15 @@ pub(super) struct EditorSetup {
     pub game_keys: Vec<ControlTarget>,
     /// Where the player's presets are kept; `None` where nothing can be.
     pub preset_dir: Option<PathBuf>,
+    /// The preset the player chose before.
+    pub preset: TouchPreset,
+    /// The game's pack keeps walking by tapping off.
+    pub walk_by_tap_locked_off: bool,
 }
 
 impl TouchEditor {
     pub(super) fn new(setup: EditorSetup) -> Self {
-        let baseline = baseline_layout(&setup.options, setup.mode, setup.screen);
+        let baseline = baseline_layout(&setup.options, setup.mode, setup.screen, setup.preset);
         let custom = setup.stored.is_some();
         let layout = setup.stored.unwrap_or_else(|| baseline.clone());
         let presets = setup
@@ -130,6 +143,10 @@ impl TouchEditor {
             layout,
             baseline,
             custom,
+            preset: setup.preset,
+            mode: setup.mode,
+            walk_by_tap_locked_off: setup.walk_by_tap_locked_off,
+            picture: None,
             options: setup.options,
             screen: setup.screen,
             snap: true,
@@ -158,6 +175,21 @@ impl TouchEditor {
     /// What Save keeps: the layout, or `None` (the game's own) when nothing was customized.
     pub(super) fn result(&self) -> Option<OrientationLayout> {
         self.custom.then(|| self.layout.clone().sanitized())
+    }
+
+    /// The preset Save keeps with the layout.
+    pub(super) fn preset(&self) -> TouchPreset {
+        self.preset
+    }
+
+    /// Takes the paused game's picture for the preset cards, once.
+    pub(super) fn set_picture(&mut self, picture: EditorPicture) {
+        self.picture.get_or_insert(picture);
+    }
+
+    /// Whether the chooser is up and has no picture yet.
+    pub(super) fn wants_picture(&self) -> bool {
+        self.picture.is_none() && self.popup == Some(PopupKind::Presets)
     }
 
     /// The pad's options changed (the player's size, side or style): the controls are placed by
@@ -548,7 +580,7 @@ impl TouchEditor {
     }
 
     fn preset_actions(&self) -> Vec<PopupAction> {
-        let mut actions: Vec<PopupAction> = BuiltInPreset::ALL
+        let mut actions: Vec<PopupAction> = TouchPreset::ALL
             .into_iter()
             .map(PopupAction::Builtin)
             .collect();
@@ -602,12 +634,12 @@ impl TouchEditor {
                 .find(|c| c.kind == TouchControlKind::Dpad)
         {
             self.selected = Some(existing.id);
-            self.notice = Some("The D-pad is already on the screen".to_owned());
+            self.notice = Some(tr::messages_the_d_pad_is_already().to_owned());
             self.update_inspector_side();
             return;
         }
         if self.controls().len() >= MAX_CONTROLS_PER_LAYOUT {
-            self.notice = Some("The layout is full".to_owned());
+            self.notice = Some(tr::messages_the_layout_is_full().to_owned());
             return;
         }
         let kind = match control {
@@ -648,19 +680,26 @@ impl TouchEditor {
         }
     }
 
-    fn apply_builtin(&mut self, preset: BuiltInPreset) {
-        self.selected = None;
-        match preset.touch_layout(self.options.left_handed) {
-            Some(layout) => {
-                self.layout = layout;
-                self.custom = true;
-            }
-            None => {
-                self.layout = self.baseline.clone();
-                self.custom = false;
-            }
+    /// Whether the game and its pack allow what `preset` promises.
+    fn offers(&self, preset: TouchPreset) -> bool {
+        match preset {
+            TouchPreset::Automatic | TouchPreset::Simple => true,
+            // Pad button 4 stands where Dash would.
+            TouchPreset::DashStaysOn => self.mode == PadMode::Classic,
+            TouchPreset::TapToWalk => !self.walk_by_tap_locked_off,
         }
-        self.notice = Some(format!("Applied {}", preset.name()));
+    }
+
+    fn apply_builtin(&mut self, preset: TouchPreset) {
+        if !self.offers(preset) {
+            return;
+        }
+        self.selected = None;
+        self.preset = preset;
+        self.baseline = baseline_layout(&self.options, self.mode, self.screen, preset);
+        self.layout = self.baseline.clone();
+        self.custom = false;
+        self.notice = Some(tr::messages_applied(preset.name()));
     }
 
     fn apply_user(&mut self, index: usize) {
@@ -669,34 +708,64 @@ impl TouchEditor {
         };
         self.selected = None;
         let name = preset.name.clone();
+        self.preset = preset.profile.preset;
+        self.baseline = baseline_layout(&self.options, self.mode, self.screen, self.preset);
+        self.custom = preset.profile.touch.is_some();
         self.layout = preset
             .profile
             .touch
             .clone()
             .unwrap_or_else(|| self.baseline.clone());
-        self.custom = true;
-        self.notice = Some(format!("Applied {name}"));
+        self.notice = Some(tr::messages_applied_name(&name));
+    }
+
+    /// The four preset cards: each draws where it puts the controls on this window held
+    /// sideways, with the player's hand and button layout.
+    fn preset_cards(&self) -> Vec<PresetCard> {
+        let (short, long) = (
+            self.screen.0.min(self.screen.1),
+            self.screen.0.max(self.screen.1),
+        );
+        TouchPreset::ALL
+            .into_iter()
+            .map(|preset| {
+                let enabled = self.offers(preset);
+                let note = match preset {
+                    _ if enabled => preset.description(),
+                    TouchPreset::DashStaysOn => tr::editor_preset_needs_dash(),
+                    _ => tr::editor_preset_needs_tap_to_walk(),
+                };
+                PresetCard {
+                    name: preset.name().to_owned(),
+                    note: note.to_owned(),
+                    chosen: !self.custom && self.preset == preset,
+                    enabled,
+                    dots: preset_dots(&self.options, self.mode, (long, short), preset),
+                }
+            })
+            .collect()
     }
 
     /// Keeps the layout as a preset with the next free name, "Custom 1", "Custom 2"...
     fn save_preset(&mut self) {
         let Some(dir) = self.preset_dir.clone() else {
-            self.notice = Some("Presets cannot be saved here".to_owned());
+            self.notice = Some(tr::messages_presets_cannot_be_saved_here().to_owned());
             return;
         };
         let name = (1..)
-            .map(|n| format!("Custom {n}"))
+            .map(tr::messages_custom_n)
             .find(|name| !self.presets.iter().any(|p| p.name == *name))
-            .unwrap_or_else(|| "Custom".to_owned());
+            .unwrap_or_else(|| tr::messages_custom().to_owned());
         let profile = CustomControlsProfile {
             touch: Some(self.layout.clone().sanitized()),
+            preset: self.preset,
             ..CustomControlsProfile::new()
         };
         self.notice = Some(match save_user_preset(&dir, &name, &profile) {
-            Ok(_) => format!("Saved preset {name}"),
+            Ok(_) => tr::messages_saved_preset_name(&name),
             Err(error) => {
                 log::warn!("The preset was not kept: {error}");
-                "The preset could not be saved".to_owned()
+                tr::messages_the_preset_could_not_be().to_owned()
             }
         });
         self.presets = list_user_presets(&dir);
@@ -705,6 +774,8 @@ impl TouchEditor {
     /// "Reset": the list being edited goes back to the game's own layout. The other orientation
     /// stays as it is.
     fn reset_orientation(&mut self) {
+        self.preset = TouchPreset::Automatic;
+        self.baseline = baseline_layout(&self.options, self.mode, self.screen, self.preset);
         let fresh = if self.is_portrait() {
             self.baseline.portrait.clone()
         } else {
@@ -714,22 +785,21 @@ impl TouchEditor {
         self.selected = None;
         self.label_editing = false;
         self.custom = self.layout != self.baseline;
-        self.notice = Some("Reset to the default layout".to_owned());
+        self.notice = Some(tr::messages_reset_to_the_default_layout().to_owned());
     }
 
     // ----- what the chrome shows -----
 
     /// What the chrome shows now.
     pub(super) fn chrome(&self) -> EditorChrome {
-        let orientation = if self.is_portrait() {
-            "Portrait"
-        } else {
-            "Landscape"
-        };
-        let status = self
-            .notice
-            .clone()
-            .unwrap_or_else(|| format!("{orientation} layout - drag to move, tap to select"));
+        let status = self.notice.clone().unwrap_or_else(|| {
+            if self.is_portrait() {
+                tr::messages_portrait_layout()
+            } else {
+                tr::messages_landscape_layout()
+            }
+            .to_owned()
+        });
         let selected = self.selected.and_then(|id| {
             let spec = self.controls().iter().find(|spec| spec.id == id)?;
             Some((spec.clone(), self.item(id)?))
@@ -747,7 +817,7 @@ impl TouchEditor {
 
     fn inspector_of(&self, spec: &TouchControlSpec) -> EditorInspector {
         let opacity = spec.opacity.map_or_else(
-            || "Auto".to_owned(),
+            || tr::messages_auto().to_owned(),
             |o| format!("{}%", (o * 100.0).round()),
         );
         let size = format!("{:.1}x", spec.scale);
@@ -783,9 +853,9 @@ impl TouchEditor {
     fn popup_view(&self) -> Option<EditorPopup> {
         let kind = self.popup?;
         let title = match kind {
-            PopupKind::Add => "Add a control",
-            PopupKind::Presets => "Presets",
-            PopupKind::Bind => "Bind to",
+            PopupKind::Add => tr::messages_add_a_control(),
+            PopupKind::Presets => tr::messages_presets(),
+            PopupKind::Bind => tr::messages_bind_to(),
         };
         let items = self
             .popup_actions()
@@ -793,7 +863,14 @@ impl TouchEditor {
             .map(|action| self.chip_text(*action))
             .collect();
         let (tabs, tab) = self.tab_view();
+        let presets = kind == PopupKind::Presets;
         Some(EditorPopup {
+            cards: if presets {
+                self.preset_cards()
+            } else {
+                Vec::new()
+            },
+            picture: self.picture.clone().filter(|_| presets),
             kind,
             title: title.to_owned(),
             items,
@@ -815,7 +892,7 @@ impl TouchEditor {
                 .presets
                 .get(index)
                 .map_or_else(String::new, |preset| preset.name.clone()),
-            PopupAction::SavePreset => "Save as Preset".to_owned(),
+            PopupAction::SavePreset => tr::editor_save_layout_as_preset().to_owned(),
         }
     }
 }
@@ -847,6 +924,70 @@ fn selection_of(item: &PadItem) -> EditorSelection {
     }
 }
 
+/// The buttons `preset` shows of a game that wants those of `mode`.
+pub(super) fn preset_mode(preset: TouchPreset, mode: PadMode) -> PadMode {
+    match preset {
+        TouchPreset::Simple | TouchPreset::TapToWalk => PadMode::Two,
+        TouchPreset::Automatic | TouchPreset::DashStaysOn => mode,
+    }
+}
+
+/// The controls of `preset` on a `screen` sized window, as fractions of it.
+fn preset_dots(
+    options: &PadOptions,
+    mode: PadMode,
+    screen: (u32, u32),
+    preset: TouchPreset,
+) -> Vec<PresetDot> {
+    let layout =
+        HudLayout::with_options(screen.0, screen.1, options).with_mode(preset_mode(preset, mode));
+    #[allow(clippy::cast_possible_truncation)]
+    let dot = |circle: Circle, text: &str| PresetDot {
+        x: (circle.x / f64::from(screen.0)) as f32,
+        y: (circle.y / f64::from(screen.1)) as f32,
+        radius: (circle.radius / f64::from(screen.0)) as f32,
+        text: text.to_owned(),
+        pad: false,
+        filled: false,
+        tap: false,
+    };
+    let mut out = Vec::new();
+    if preset != TouchPreset::TapToWalk && options.shows_dpad() {
+        out.push(PresetDot {
+            pad: true,
+            ..dot(layout.dpad, "")
+        });
+    }
+    if preset == TouchPreset::TapToWalk {
+        out.push(PresetDot {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.035,
+            tap: true,
+            ..PresetDot::default()
+        });
+    }
+    let fourth = if mode == PadMode::Four {
+        "Y"
+    } else {
+        PRESET_ARROW
+    };
+    for (control, text) in [
+        (TouchControl::Confirm, "Z"),
+        (TouchControl::Cancel, "X"),
+        (TouchControl::Sub, "C"),
+        (TouchControl::Dash, fourth),
+    ] {
+        if let Some(circle) = layout.button(control) {
+            out.push(PresetDot {
+                filled: control == TouchControl::Dash && preset == TouchPreset::DashStaysOn,
+                ..dot(circle, text)
+            });
+        }
+    }
+    out
+}
+
 /// The pad as it stands without a custom layout, as the editor's starting point: the D-pad, and
 /// the buttons `mode` shows, where the standard layout puts them for `options`, for a window held
 /// either way. The portrait list is made for the window's short side across, the landscape one for
@@ -855,11 +996,12 @@ pub(super) fn baseline_layout(
     options: &PadOptions,
     mode: PadMode,
     screen: (u32, u32),
+    preset: TouchPreset,
 ) -> OrientationLayout {
     let (short, long) = (screen.0.min(screen.1), screen.0.max(screen.1));
     OrientationLayout {
-        portrait: baseline_controls(options, mode, (short, long)),
-        landscape: baseline_controls(options, mode, (long, short)),
+        portrait: baseline_controls(options, mode, (short, long), preset),
+        landscape: baseline_controls(options, mode, (long, short), preset),
     }
 }
 
@@ -867,20 +1009,25 @@ fn baseline_controls(
     options: &PadOptions,
     mode: PadMode,
     screen: (u32, u32),
+    preset: TouchPreset,
 ) -> Vec<TouchControlSpec> {
-    let layout = HudLayout::with_options(screen.0, screen.1, options).with_mode(mode);
+    let layout =
+        HudLayout::with_options(screen.0, screen.1, options).with_mode(preset_mode(preset, mode));
     let (w, h) = (f64::from(screen.0), f64::from(screen.1));
     let spec = |id: u32, kind: TouchControlKind, x: f64, y: f64| {
         let anchor = nearest_corner(x, y, w, h);
         let (nx, ny) = offsets_for(anchor, screen, (x, y));
         TouchControlSpec::new(id, kind, anchor, nx, ny)
     };
-    let mut out = vec![spec(
-        1,
-        TouchControlKind::Dpad,
-        layout.dpad.x,
-        layout.dpad.y,
-    )];
+    let mut out = Vec::new();
+    if preset != TouchPreset::TapToWalk {
+        out.push(spec(
+            1,
+            TouchControlKind::Dpad,
+            layout.dpad.x,
+            layout.dpad.y,
+        ));
+    }
     // Pad button 4 takes the place of Dash when the game reads it.
     let fourth = if mode == PadMode::Four {
         ControlTarget::Pad(4)
@@ -896,12 +1043,14 @@ fn baseline_controls(
     for (control, target) in buttons {
         if let Some(circle) = layout.button(control) {
             let id = u32::try_from(out.len() + 1).unwrap_or(u32::MAX);
-            out.push(spec(
-                id,
-                TouchControlKind::button(target),
-                circle.x,
-                circle.y,
-            ));
+            let mut placed = spec(id, TouchControlKind::button(target), circle.x, circle.y);
+            if let TouchControlKind::Button { behavior, .. } = &mut placed.kind
+                && target == ControlTarget::Dash
+                && preset == TouchPreset::DashStaysOn
+            {
+                *behavior = ButtonBehavior::Toggle;
+            }
+            out.push(placed);
         }
     }
     out

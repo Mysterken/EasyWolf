@@ -7,6 +7,7 @@
 //! as it is; the Android front end adds a shared public folder that needs a permission.
 
 use std::path::PathBuf;
+use wolf_text::tr;
 
 /// The folder inside a library root that holds the games.
 pub const GAMES_DIR: &str = "Games";
@@ -49,6 +50,11 @@ pub trait LibraryLocation {
     /// answer changes; nothing is moved or deleted. A failure is logged and the app goes on.
     fn prepare(&self) {}
 
+    /// The games used where they are, for a library that takes them; by default none does.
+    fn linked_games(&self) -> Option<super::LinkedGames> {
+        None
+    }
+
     /// What the Settings screen says of the shared folder.
     fn shared_folder(&self) -> SharedFolderState {
         SharedFolderState::Hidden
@@ -81,7 +87,7 @@ impl AppFolders {
     pub fn new(root: Option<PathBuf>) -> Self {
         Self {
             root,
-            label: "App folder",
+            label: tr::messages_app_folder(),
             make_folders: false,
         }
     }
@@ -141,6 +147,20 @@ pub mod test_support {
     use std::path::{Path, PathBuf};
 
     use super::LibraryLocation;
+
+    /// The two folders [`namesakes`] writes. Neither name has a Latin letter or digit, so both
+    /// suggest one name (`game`) for what is kept by game.
+    pub const NAMESAKES: [&str; 2] = ["星の庭", "月の庭"];
+
+    /// Writes two different games with one suggested name into `games_dir`. Every test library
+    /// that keeps something by game holds them, so that two games never share it unnoticed.
+    pub fn namesakes(games_dir: &Path) {
+        for name in NAMESAKES {
+            let dir = games_dir.join(name);
+            std::fs::create_dir_all(&dir).expect("a test folder");
+            std::fs::write(dir.join("Data.wolf"), name).expect("a test file");
+        }
+    }
 
     /// A location with the folders it is given, for the tests that need two game folders or none.
     pub struct FixedDirs(pub Vec<PathBuf>);

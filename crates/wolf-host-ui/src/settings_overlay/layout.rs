@@ -2,6 +2,7 @@
 //! corner.
 
 use super::*;
+use wolf_text::tr;
 
 /// Whether the window pixel `(x, y)` is inside `bounds`.
 pub(super) fn contains(bounds: HudBounds, x: i32, y: i32) -> bool {
@@ -217,9 +218,9 @@ fn wide_footer(
         let button_w =
             |label: &str| text_width(label, scale).saturating_add(m(8).saturating_add(slot));
         (
-            button_w(RESET_LABEL),
-            button_w(RETURN_TO_LAUNCHER_LABEL),
-            button_w(CLOSE_LABEL),
+            button_w(tr::settings_reset_tab()),
+            button_w(tr::settings_return_to_launcher()),
+            button_w(tr::settings_close()),
         )
     };
     let with_icons = widths(m(FOOTER_ICON_SLOT));

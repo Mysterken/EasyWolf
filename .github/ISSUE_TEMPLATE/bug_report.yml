@@ -91,6 +91,13 @@ body:
     validations:
       required: false
   - type: textarea
+    id: bundle
+    attributes:
+      label: Bug bundle (.ewbug.zip, optional)
+      description: "The most useful thing on desktop. Turn on Developer Mode (Settings > System), save shortly before the bug, load that save, make the bug happen and press F10, all within about a minute, then drag the file here. A bundle holds a copy of your save and what you typed in the game: check that you are happy to share it."
+    validations:
+      required: false
+  - type: textarea
     id: log
     attributes:
       label: easywolf.log (optional)

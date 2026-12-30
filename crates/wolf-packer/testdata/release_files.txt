@@ -1,0 +1,35 @@
+# What a packaged game takes. Read by the tests of wolf-packer and of tools/release_files.py, so
+# that the two rules agree. Each line: save (left out unless asked for), private (never packed)
+# or kept, then the path. A private settings.ini or .pem gets the content that makes it one.
+save Data/Save/SaveData01.sav
+save Data/Save/System.sav
+save Data/Save/SAVEDATA02.SAV
+save Data/MySaves/deep/er/slot.Sav
+save Data/loose.sav
+save Save/SaveData03.sav
+kept Data/Save/face.png
+kept Data/Save/list.csv
+kept Data/Save/.sav
+kept Data/Save/SaveData01.sav.png
+kept Data/BasicData/Game.dat
+kept Data/cert.pem
+kept Data/Other/settings.ini
+kept Data/savesbackups/picture.png
+private signing-key/easywolf/creator-signing.pem
+private Data/Creator-Signing.PEM
+private Data/release.pem
+private Data/keys.toml
+private Data/SavesBackup/SaveData01.sav
+private Data/SavesBackup/notes.png
+private Data/.replaced-1/SaveData01.sav
+private easywolf-saves.txt
+private easywolf-hud.txt
+private Data/easywolf-hud-report.txt
+private settings.ini
+private Data/quicksave.ewstate
+private bug.ewbug.zip
+private Data/Save/SaveData01.sav.ew-tmp
+private Data/Save.backup/SaveData01.sav
+private Data/Save.easywolf-history/Save/SaveData01.sav/000000000000001.bak
+private Save.easywolf-history/Save/System.sav/000000000000001.bak
+kept Data/BasicData/Save.backup.dat

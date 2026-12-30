@@ -5,6 +5,8 @@
 //! that the drawn camera may ease behind the game's ([`SmoothCamera`]). All of it is only what is
 //! drawn: the camera, the characters and the pictures the game holds are never written.
 
+mod repeated_frames;
+
 use super::*;
 use wolf_core::picture::{PictureAction, PictureChange, PictureCommand, Pictures};
 
@@ -40,6 +42,24 @@ struct PicturePose {
     moving: bool,
 }
 
+impl PicturePose {
+    /// Whether a frame between `self` and `other` would look unlike either: a picture nothing
+    /// shows in both has no look to differ.
+    fn looks_unlike(&self, other: &Self) -> bool {
+        let look = |pose: &Self| {
+            (
+                pose.x,
+                pose.y,
+                pose.zoom_x,
+                pose.zoom_y,
+                pose.angle,
+                pose.opacity,
+            )
+        };
+        (self.opacity > 0.0 || other.opacity > 0.0) && look(self) != look(other)
+    }
+}
+
 /// What one tick left to be seen.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct TickSnapshot {
@@ -68,7 +88,12 @@ impl TickSnapshot {
             || self.events != other.events
             || self.panorama_accum != other.panorama_accum
             || self.fog_offset != other.fog_offset
-            || self.pictures != other.pictures
+            || self.pictures.iter().any(|(id, pose)| {
+                other
+                    .pictures
+                    .get(id)
+                    .is_some_and(|other| pose.looks_unlike(other))
+            })
     }
 }
 
@@ -161,6 +186,9 @@ struct ShownFrame {
 /// The host's memory of the last two ticks and of the drawn camera.
 #[derive(Debug, Default)]
 pub(super) struct MotionState {
+    /// Tells repeated CPU frames ([`EngineHost::set_repeated_frames_detected`]); `None` when
+    /// off.
+    pub(super) repeated: Option<repeated_frames::RepeatedFrames>,
     previous: TickSnapshot,
     current: TickSnapshot,
     /// [`Self::current`] holds a tick.
@@ -187,6 +215,14 @@ impl MotionState {
             .as_deref()
             .and_then(|shown| shown.pictures.as_ref())
             .unwrap_or(live)
+    }
+
+    /// The game was put at another moment: no frame leads from the old one to it.
+    pub(super) fn forget(&mut self) {
+        self.captured = false;
+        self.camera_placed = false;
+        self.camera_jumped = true;
+        self.smoothing_offset = (0.0, 0.0);
     }
 
     /// The hero was moved by a transfer: nothing before it leads up to what follows.
@@ -767,7 +803,8 @@ impl EngineHost {
     }
 
     /// The `output_size` the last [`Self::render_frame_at`] was given.
-    pub fn output_size(&self) -> Option<(u32, u32)> {
+    #[cfg(any(feature = "gpu", test))]
+    pub(crate) fn output_size(&self) -> Option<(u32, u32)> {
         self.motion.output_size
     }
 
@@ -786,6 +823,49 @@ impl EngineHost {
             && motion.previous.differs_in_view(&motion.current);
         let easing = self.camera_smoothing != CameraSmoothing::Off && !motion.smoother.is_settled();
         moving || easing
+    }
+}
+
+impl EngineHost {
+    /// Keeps [`Self::boot_veil`]: on for the tick of a load on the first tick, then until the fade
+    /// has ended and the game has put up its own screen, at most [`BOOT_VEIL_MAX_TICKS`] ticks in.
+    ///
+    /// An autorun event still running on the first tick over an empty picture list (a title built
+    /// by the map's own autorun) also raises it, and lowers it as soon as the game shows a
+    /// picture, opens a message, choice or input box, transfers, or the autorun ends.
+    pub(super) fn update_boot_veil(&mut self, boot_load: bool, transferred: bool) {
+        let ui_open = self.events.shown_message().is_some()
+            || self.events.interpreter.choices().is_some()
+            || self.text_entry.is_some();
+        if boot_load {
+            self.boot_veil = true;
+            self.boot_veil_autorun = false;
+            self.boot_veil_pictures = None;
+            return;
+        }
+        if self.tick_count == 1
+            && !transferred
+            && self.events.is_busy()
+            && self.events.world.pictures.is_empty()
+            && !ui_open
+        {
+            self.boot_veil = true;
+            self.boot_veil_autorun = true;
+            self.boot_veil_pictures = None;
+        }
+        if !self.boot_veil {
+            return;
+        }
+        let pictures = self.events.world.pictures.len();
+        let settled = *self.boot_veil_pictures.get_or_insert(pictures);
+        let ended = !self.events.world.screen_transition.is_running();
+        let autorun_done =
+            self.boot_veil_autorun && (ui_open || transferred || !self.events.is_busy());
+        if self.tick_count > BOOT_VEIL_MAX_TICKS || (ended && (pictures > settled || autorun_done))
+        {
+            self.boot_veil = false;
+            self.boot_veil_autorun = false;
+        }
     }
 }
 
@@ -901,6 +981,43 @@ mod tests {
             settled(pose(0.0, true, false), pose(20.0, true, true)),
             20.0
         );
+    }
+
+    #[test]
+    fn only_a_change_the_player_can_see_asks_for_frames_between_ticks() {
+        let pose = |zoom_x: f32, opacity: f32, moving: bool| PicturePose {
+            x: 0.0,
+            y: 0.0,
+            zoom_x,
+            zoom_y: 100.0,
+            angle: 0.0,
+            opacity,
+            map_scroll: false,
+            moving,
+        };
+        let differs = |from: PicturePose, to: PicturePose| {
+            let snapshot = |pose| TickSnapshot {
+                pictures: HashMap::from([(1, pose)]),
+                ..TickSnapshot::default()
+            };
+            snapshot(from).differs_in_view(&snapshot(to))
+        };
+        // A picture nothing shows may zoom and turn all it likes.
+        assert!(!differs(pose(100.0, 0.0, true), pose(115.0, 0.0, true)));
+        // A move that has not moved anything yet, or has just ended, draws the same frame.
+        assert!(!differs(
+            pose(100.0, 255.0, false),
+            pose(100.0, 255.0, true)
+        ));
+        assert!(differs(pose(100.0, 0.0, true), pose(100.0, 20.0, true)));
+        assert!(differs(pose(100.0, 20.0, true), pose(100.0, 0.0, true)));
+        assert!(differs(pose(100.0, 255.0, true), pose(115.0, 255.0, true)));
+        // A picture there in one tick only is drawn where it is: there is nothing between.
+        let one = TickSnapshot {
+            pictures: HashMap::from([(1, pose(100.0, 255.0, false))]),
+            ..TickSnapshot::default()
+        };
+        assert!(!one.differs_in_view(&TickSnapshot::default()));
     }
 
     #[test]

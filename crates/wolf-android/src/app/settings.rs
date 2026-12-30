@@ -1,6 +1,7 @@
 //! The player's settings: reading them, applying them to the host and writing them back.
 
 use super::*;
+use wolf_text::tr;
 impl MobileApp {
     /// The player's settings as the app holds them now.
     pub fn player_settings(&self) -> &PlayerSettings {
@@ -8,7 +9,7 @@ impl MobileApp {
     }
 
     /// Takes the policy of the packaged game's manifest ([`crate::files::bundled_policy`]): the
-    /// settings modal, the Quick Actions pill, the developer panel and the Back button follow it,
+    /// settings modal, the quick bar island, the developer panel and the Back button follow it,
     /// and its locks are written over the settings. Call it before [`Self::set_settings`], which
     /// then reads the file between the manifest's defaults and its locks.
     pub fn set_policy(&mut self, policy: SettingsPolicy) {
@@ -66,6 +67,10 @@ impl MobileApp {
         }
         self.session
             .sync_host(&mut self.host, self.hardware_keys.no_clip());
+        // A preset without a pad needs walking by tapping, unless the pack keeps it off.
+        self.host.tap_to_walk = self.session.settings().tap_to_walk
+            || (self.tracker.walks_by_tapping()
+                && self.session.policy().locked_value("tap_to_walk") != Some("0"));
         // How frames are drawn between ticks.
         let settings = self.session.settings();
         self.host.frame_interpolation = settings.frame_interpolation;
@@ -108,7 +113,7 @@ impl MobileApp {
         }
     }
 
-    /// Shows the Quick Actions pill in a game, and hides it over the library and while the game
+    /// Shows the quick bar island in a game, and hides it over the library and while the game
     /// asks for text (the input box has the touches then). Hiding it lets go of its keys.
     pub(super) fn sync_quick_bar(&mut self) {
         let shown = matches!(self.mode, Mode::Game)
@@ -157,9 +162,15 @@ impl MobileApp {
         // A game's settings write only what differs from the system's, to the game's own file;
         // the system's go to theirs.
         let result = match (self.session.context(), &self.game_scope) {
-            (SettingsContext::Game { .. }, Some(scope)) => edited
-                .save_override(store.settings(), &scope.file)
-                .map_err(|error| format!("The game's settings could not be saved: {error}")),
+            (SettingsContext::Game { .. }, Some(scope)) => store
+                .settings()
+                .taking_menu_language(&edited)
+                .map_or(Ok(()), |system| store.save_settings(system))
+                .and_then(|()| {
+                    edited
+                        .save_override(store.settings(), &scope.file)
+                        .map_err(|error| tr::messages_the_game_s_settings_could(&error))
+                }),
             _ => store.save_settings(edited),
         };
         if let Err(message) = result {
@@ -190,6 +201,28 @@ impl MobileApp {
         if let Some(store) = &self.settings {
             self.session.apply_defaults(store.settings().clone());
         }
+    }
+
+    /// Gives "Save anywhere" the folder of the running game's moments, beside its saves;
+    /// `None` (the library, a game that runs unsaved) keeps none.
+    pub(crate) fn keep_moments(&mut self, saves: Option<&std::path::Path>) {
+        // A phone is played with fingers.
+        self.session.set_touch_screen(true);
+        use wolf_host::moments::MomentFolder;
+        self.session.close_panel();
+        let folder = saves.map(MomentFolder::beside);
+        self.session
+            .set_moment_files(folder.map(|folder| Box::new(folder) as _));
+    }
+
+    /// Tells the session the time: what a new moment is stamped with.
+    pub(super) fn stamp_moment_time(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let offset = self.utc_offset(i64::try_from(now.as_secs()).unwrap_or(i64::MAX));
+        self.session
+            .set_moment_time(u64::try_from(now.as_millis()).unwrap_or(u64::MAX), offset);
     }
 
     /// Saves whatever is left, at the moments the app can end without notice.
@@ -223,10 +256,11 @@ impl MobileApp {
         }
         self.take_gamepad_bindings();
         self.serve_about();
-        let open = self.session.is_open();
+        let open = self.session.freezes_game();
         if open && !was_open {
             self.release_touches();
         }
+        self.stamp_moment_time();
         self.apply_settings();
         self.save_settings(open && !self.modal_fingers.is_empty());
         // "Customize Touch Layout" closed the modal: the editor opens over the paused game.

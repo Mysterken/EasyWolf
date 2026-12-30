@@ -1,24 +1,22 @@
-//! Android audio through `rodio`: sound effects and looping
-//! background music and sounds (Ogg, or MIDI through a SoundFont) read
-//! through the game's [`GameFiles`], so APK assets and a sideloaded `Data`
-//! folder play alike. Fades come from [`wolf_core::AudioMixer`] as sink
-//! volumes. The sinks play into [`crate::out_stream`]'s output: a low-latency `AAudio` stream on
-//! Android, `rodio`'s default stream where that does not open.
+//! Android audio: the shared player ([`wolf_native::sound`]) on the output of
+//! [`crate::out_stream`] (a low-latency `AAudio` stream on Android, `rodio`'s default stream where
+//! that does not open), with the game's sounds read through its [`GameFiles`], so APK assets and a
+//! sideloaded `Data` folder play alike, and the app's SoundFont. What is Android's own is here too:
+//! pausing while the app is away ([`AudioControl`]) and the stream of the UI sounds ([`UiAudio`]).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rodio::source::ChannelVolume;
-use rodio::{Player, Source};
-use wolf_core::{AudioEngine, BgmTrack, SoundEffect, VideoAudio, VideoAudioState};
+use rodio::Player;
+use wolf_core::BgmTrack;
 use wolf_host::GameFiles;
 use wolf_host::files::{data_path, join};
-use wolf_host::native_audio::{SoundFiles, SoundLibrary, UiVoice, VideoVoices};
+use wolf_host::native_audio::{SoundFiles, UiVoice};
 use wolf_host::settings::PlayerSettings;
 use wolf_host::ui_feedback::{DEFAULT_RATE, UiCue, cue_gain};
+use wolf_native::forward_audio_engine;
+use wolf_native::sound::{GameSounds, SoundPlayer, Voices};
 
 pub use wolf_host::native_audio::{
     BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, TaggedLoop, is_midi,
@@ -28,67 +26,11 @@ pub use wolf_host::native_audio::{
 use crate::midi::{SoundFontSource, soundfont_loader};
 use crate::out_stream;
 
-/// A sound effect that may still be playing.
-struct ActiveSound {
-    channel: i32,
-    /// The file as asked for.
-    file: String,
-    sink: Player,
-}
-
-/// The sinks playing now.
-#[derive(Default)]
-struct Playing {
-    bgm: RefCell<Option<Player>>,
-    /// One looping sink per BGS channel.
-    bgs: RefCell<HashMap<i32, Player>>,
-    /// Sound effects still playing, so a stop can reach them.
-    sounds: RefCell<Vec<ActiveSound>>,
-    /// The sound of each video picture on screen.
-    videos: VideoVoices,
-}
-
-impl Playing {
-    /// Pauses every sink, or lets them go on from where they stopped.
-    fn set_paused(&self, paused: bool) {
-        let set = |sink: &Player| if paused { sink.pause() } else { sink.play() };
-        self.bgm.borrow().iter().for_each(set);
-        self.bgs.borrow().values().for_each(set);
-        self.sounds
-            .borrow()
-            .iter()
-            .for_each(|sound| set(&sound.sink));
-        // A video the game has paused stays paused when the app comes back.
-        self.videos.set_suspended(paused);
-    }
-
-    /// Stops every sink on every channel and forgets them.
-    fn stop_all(&self) {
-        if let Some(sink) = self.bgm.borrow_mut().take() {
-            sink.stop();
-        }
-        for (_, sink) in self.bgs.borrow_mut().drain() {
-            sink.stop();
-        }
-        for sound in self.sounds.borrow_mut().drain(..) {
-            sound.sink.stop();
-        }
-        self.videos.stop_all();
-    }
-}
-
-/// An open output device.
-struct Output {
-    /// Dropping the stream stops all audio, so it lives as long as the host.
-    stream: out_stream::Output,
-    playing: Rc<Playing>,
-}
-
 /// Pauses and resumes an [`AndroidAudio`] that the host owns: the activity
 /// going to the background must not keep the speaker busy.
 #[derive(Clone, Default)]
 pub struct AudioControl {
-    playing: Option<Rc<Playing>>,
+    playing: Option<Rc<Voices<Player>>>,
     /// The output stream's figures and the way to ask for a new one.
     link: Option<out_stream::StreamLink>,
 }
@@ -275,17 +217,28 @@ impl UiAudio {
 /// Plays audio on the default output device, or nothing when there is none
 /// (headless runs, no permission): every call is then a no-op.
 pub struct AndroidAudio {
-    library: SoundLibrary<AndroidFiles>,
-    output: Option<Output>,
+    player: SoundPlayer<AndroidFiles, out_stream::Output>,
     /// Where MIDI music's SoundFont comes from; `None` skips it.
     soundfont: Option<SoundFontSource>,
 }
 
+forward_audio_engine!(AndroidAudio, player);
+
 /// The game's files, as the sound library reads them: a sound named by the game is `Data/<name>`,
 /// else its file name in the `fallback` folder.
+/// A sound effect that would take more than this once decoded is decoded as it plays: some 1.5 s
+/// of CD stereo. Decoding that much, or starting to decode as it plays, costs a few milliseconds
+/// of the game's thread.
+const STREAM_EFFECTS_OVER: usize = 512 << 10;
+
+/// What the kept sound effects may take: decoded samples and long ones' files.
+const EFFECT_BUDGET: usize = 32 << 20;
+
 struct AndroidFiles {
     files: Option<Arc<dyn GameFiles>>,
 }
+
+impl GameSounds for AndroidFiles {}
 
 impl SoundFiles for AndroidFiles {
     fn candidates(&self, relative: &str, fallback: &str) -> Vec<String> {
@@ -310,42 +263,39 @@ impl AndroidAudio {
         let output = match out_stream::open() {
             Ok(stream) => {
                 log::info!("audio output: {:?}", stream.opened);
-                Some(Output {
-                    stream,
-                    playing: Rc::default(),
-                })
+                Some(stream)
             }
             Err(error) => {
                 log::warn!("no audio output ({error}); running silent");
                 None
             }
         };
-        let mut audio = Self::silent(files).with_soundfont(soundfont);
+        let audio = Self::silent(files).with_soundfont(soundfont);
         // MIDI is synthesized at the stream's native rate (48 kHz on most phones), so neither the
         // mixer nor AudioFlinger resamples it.
-        if let Some(rate) = output
-            .as_ref()
-            .and_then(|output| output.stream.mixer_rate())
-        {
-            audio.library.set_midi_rate(rate);
+        if let Some(output) = output {
+            audio.player.install(Ok(output));
         }
-        audio.output = output;
         audio
     }
 
     /// Resolves and decodes files but never opens a device; MIDI is skipped
     /// until [`AndroidAudio::with_soundfont`] names a SoundFont.
     pub fn silent(files: Option<Arc<dyn GameFiles>>) -> Self {
+        let mut player = SoundPlayer::new(AndroidFiles { files });
+        let library = player.library_mut();
+        library.set_stream_over(Some(STREAM_EFFECTS_OVER));
+        library.set_budget(Some(EFFECT_BUDGET));
         Self {
-            library: SoundLibrary::new(AndroidFiles { files }),
-            output: None,
+            player,
             soundfont: None,
         }
     }
 
     /// Synthesizes MIDI with the SoundFont at `source` (read on first use).
     pub fn with_soundfont(mut self, source: Option<SoundFontSource>) -> Self {
-        self.library
+        self.player
+            .library_mut()
             .set_soundfont(source.as_ref().map(soundfont_loader));
         self.soundfont = source;
         self
@@ -353,26 +303,21 @@ impl AndroidAudio {
 
     /// Returns whether an output stream is open.
     pub fn has_output(&self) -> bool {
-        self.output.is_some()
+        self.player.output().is_some()
     }
 
     /// The handle that pauses and resumes this engine's sinks, usable after
     /// the engine moved into the host.
     pub fn control(&self) -> AudioControl {
         AudioControl {
-            playing: self
-                .output
-                .as_ref()
-                .map(|output| Rc::clone(&output.playing)),
-            link: self.output.as_ref().and_then(|output| output.stream.link()),
+            playing: self.player.voices().map(Rc::clone),
+            link: self.player.output().and_then(out_stream::Output::link),
         }
     }
 
     /// What the output stream reports of its timing and health, for the developer HUD.
     pub fn telemetry(&self) -> Option<wolf_render::AudioTelemetry> {
-        self.output
-            .as_ref()
-            .and_then(|output| output.stream.telemetry())
+        self.player.output().and_then(out_stream::Output::telemetry)
     }
 
     /// The SoundFont MIDI music uses, if any.
@@ -384,21 +329,14 @@ impl AndroidAudio {
     /// once) when it is missing or not a format `rodio` decodes (MIDI
     /// included). Decoded on first use only.
     pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
-        self.library.decode(relative, fallback)
+        self.player.library().decode(relative, fallback)
     }
 
     /// `bgm` as a looping source with its volume and pitch, or `None`
     /// (reported once) when it cannot play. MIDI without a SoundFont gives
     /// one warning for all tracks.
     pub fn bgm_source(&self, bgm: &BgmTrack) -> Option<BgmSource> {
-        self.library.bgm_source(bgm)
-    }
-
-    /// A sink playing `bgm` looped on `output`, or `None` (reported).
-    fn music_sink(&self, output: &Output, bgm: &BgmTrack) -> Option<Player> {
-        let source = self.library.bgm_source(bgm)?;
-        // The source is queued before the mixer can poll the sink: see `Mixing::sink_with`.
-        Some(output.stream.mixing.sink_with(source))
+        self.player.library().bgm_source(bgm)
     }
 }
 
@@ -406,146 +344,9 @@ impl AndroidAudio {
 /// as long as anything still holds the output stream.
 impl Drop for AndroidAudio {
     fn drop(&mut self) {
-        if let Some(output) = &self.output {
-            output.playing.stop_all();
-            output.playing.set_paused(true);
-        }
-    }
-}
-
-impl AudioEngine for AndroidAudio {
-    fn active_sounds(&self) -> usize {
-        self.output.as_ref().map_or(0, |output| {
-            output
-                .playing
-                .sounds
-                .borrow()
-                .iter()
-                .filter(|sound| !sound.sink.empty())
-                .count()
-        })
-    }
-
-    fn play_sound(&self, sound: &SoundEffect) {
-        let Some(output) = &self.output else {
-            return;
-        };
-        let Some(decoded) = self.decode(&sound.file, "SE") else {
-            return;
-        };
-        let (left, right) = pan_gains(sound.pan);
-        let source = PcmSource::new(&decoded)
-            .amplify(sound.volume)
-            .speed(sound.pitch);
-        let panned = ChannelVolume::new(source, vec![left, right]);
-        let mut sounds = output.playing.sounds.borrow_mut();
-        // Channel 0 has one handle per file, so a replay restarts it; other
-        // channels play a copy each, which overlaps.
-        sounds.retain(|active| {
-            let restarted = sound.channel == 0
-                && active.channel == 0
-                && active.file.eq_ignore_ascii_case(&sound.file);
-            if restarted {
-                active.sink.stop();
-            }
-            !restarted && !active.sink.empty()
-        });
-        sounds.push(ActiveSound {
-            channel: sound.channel,
-            file: sound.file.clone(),
-            sink: output.stream.mixing.sink_with(panned),
-        });
-    }
-
-    fn play_bgm(&self, bgm: &BgmTrack) {
-        let Some(output) = &self.output else {
-            return;
-        };
-        self.stop_bgm();
-        *output.playing.bgm.borrow_mut() = self.music_sink(output, bgm);
-    }
-
-    fn set_bgm_level(&self, level: f32) {
-        if let Some(output) = &self.output
-            && let Some(sink) = output.playing.bgm.borrow().as_ref()
-        {
-            sink.set_volume(level);
-        }
-    }
-
-    fn play_bgs(&self, channel: i32, bgs: &BgmTrack) {
-        let Some(output) = &self.output else {
-            return;
-        };
-        self.stop_bgs(channel);
-        if let Some(sink) = self.music_sink(output, bgs) {
-            output.playing.bgs.borrow_mut().insert(channel, sink);
-        }
-    }
-
-    fn set_bgs_level(&self, channel: i32, level: f32) {
-        if let Some(output) = &self.output
-            && let Some(sink) = output.playing.bgs.borrow().get(&channel)
-        {
-            sink.set_volume(level);
-        }
-    }
-
-    fn stop_bgs(&self, channel: i32) {
-        if let Some(output) = &self.output
-            && let Some(sink) = output.playing.bgs.borrow_mut().remove(&channel)
-        {
-            sink.stop();
-        }
-    }
-
-    fn stop_sounds(&self, channel: Option<i32>) {
-        if let Some(output) = &self.output {
-            output.playing.sounds.borrow_mut().retain(|sound| {
-                let stop = channel.is_none_or(|channel| channel == sound.channel);
-                if stop {
-                    sound.sink.stop();
-                }
-                !stop && !sound.sink.empty()
-            });
-        }
-    }
-
-    fn stop_bgm(&self) {
-        if let Some(output) = &self.output
-            && let Some(sink) = output.playing.bgm.borrow_mut().take()
-        {
-            sink.stop();
-        }
-    }
-
-    fn play_video_audio(&self, video: &VideoAudio) {
-        if let Some(output) = &self.output {
-            output
-                .playing
-                .videos
-                .play(video, |source| output.stream.mixing.sink_with(source));
-        }
-    }
-
-    fn set_video_audio_state(&self, file: &str, state: VideoAudioState) {
-        if let Some(output) = &self.output {
-            output.playing.videos.set_state(file, state);
-        }
-    }
-
-    fn seek_video_audio(&self, file: &str, ms: u32) {
-        if let Some(output) = &self.output {
-            output
-                .playing
-                .videos
-                .seek(file, ms, |source| output.stream.mixing.sink_with(source));
-        }
-    }
-
-    fn stop_video_audio(&self, file: &str) {
-        if let Some(output) = &self.output {
-            output.playing.videos.stop(file);
+        if let Some(playing) = self.player.voices() {
+            playing.stop_all();
+            playing.set_paused(true);
         }
     }
 }
@@ -562,8 +363,10 @@ fn candidates(relative: &str, fallback: &str) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rodio::Source;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use wolf_core::{AudioEngine, SoundEffect};
 
     use crate::files::DirFiles;
     use pretty_assertions::assert_eq;
@@ -621,21 +424,18 @@ mod tests {
 
     #[test]
     fn dropping_the_engine_stops_every_sink_and_empties_the_mixer_state() {
-        let playing = Rc::new(Playing::default());
-        let mut audio = AndroidAudio::silent(None);
+        let audio = AndroidAudio::silent(None);
         let Ok(stream) = out_stream::open() else {
             // Test runners have no sound card; the silent engine's drop is a no-op.
             drop(audio);
             return;
         };
-        audio.output = Some(Output {
-            stream,
-            playing: Rc::clone(&playing),
-        });
+        audio.player.install(Ok(stream));
+        let playing = audio.player.voices().map(Rc::clone).expect("open");
         drop(audio);
-        assert!(playing.bgm.borrow().is_none());
-        assert!(playing.bgs.borrow().is_empty());
-        assert!(playing.sounds.borrow().is_empty());
+        assert!(!playing.has_bgm());
+        assert_eq!(playing.bgs_count(), 0);
+        assert_eq!(playing.active_sounds(), 0);
     }
 
     #[test]
@@ -664,7 +464,7 @@ mod tests {
             assert!(audio.decode("SE/bad.ogg", "SE").is_none());
         }
         assert!(audio.decode("BGM/Town.mid", "BGM").is_none());
-        let mut reported: Vec<String> = audio.library.reported();
+        let mut reported: Vec<String> = audio.player.library().reported();
         reported.sort();
         assert_eq!(reported, ["BGM/Town.mid", "SE/bad.ogg", "SE/missing.ogg"]);
     }
@@ -680,10 +480,10 @@ mod tests {
         assert!(audio.bgm_source(&track("BGM/A.mid")).is_none());
         assert!(audio.bgm_source(&track("BGM/B.mid")).is_none());
         audio.play_bgm(&track("BGM/A.mid"));
-        assert_eq!(audio.library.reported(), [NO_SOUNDFONT]);
+        assert_eq!(audio.player.library().reported(), [NO_SOUNDFONT]);
         // Ogg is unaffected: a missing file is its own warning.
         assert!(audio.bgm_source(&track("BGM/C.ogg")).is_none());
-        assert_eq!(audio.library.reported().len(), 2);
+        assert_eq!(audio.player.library().reported().len(), 2);
     }
 
     #[test]
@@ -707,8 +507,15 @@ mod tests {
         );
         // Bad SMF data is reported, checked through the parser: once the
         // missing SoundFont has failed to load, MIDI tracks skip parsing.
-        assert!(audio.library.parse_midi("BGM/Bad.mid").is_none());
-        assert!(audio.library.reported().iter().any(|r| r == "BGM/Bad.mid"));
+        assert!(audio.player.library().parse_midi("BGM/Bad.mid").is_none());
+        assert!(
+            audio
+                .player
+                .library()
+                .reported()
+                .iter()
+                .any(|r| r == "BGM/Bad.mid")
+        );
     }
 
     #[test]
@@ -716,22 +523,22 @@ mod tests {
         let files = memory(&[("SE/Get.ogg", b"a"), ("BGM/Town.mid", b"b")]);
         let audio = AndroidAudio::silent(Some(files));
         assert_eq!(
-            audio.library.bytes("SE/Get.ogg", "SE").as_deref(),
+            audio.player.library().bytes("SE/Get.ogg", "SE").as_deref(),
             Some(&b"a"[..])
         );
         assert_eq!(
-            audio.library.bytes(r"SE\Get.ogg", "SE").as_deref(),
+            audio.player.library().bytes(r"SE\Get.ogg", "SE").as_deref(),
             Some(&b"a"[..])
         );
         assert_eq!(
-            audio.library.bytes("Get.ogg", "SE").as_deref(),
+            audio.player.library().bytes("Get.ogg", "SE").as_deref(),
             Some(&b"a"[..])
         );
         assert_eq!(
-            audio.library.bytes("Town.mid", "BGM").as_deref(),
+            audio.player.library().bytes("Town.mid", "BGM").as_deref(),
             Some(&b"b"[..])
         );
-        assert_eq!(audio.library.bytes("SE/Nope.ogg", "SE"), None);
+        assert_eq!(audio.player.library().bytes("SE/Nope.ogg", "SE"), None);
     }
 
     #[test]
@@ -746,16 +553,24 @@ mod tests {
         }
         let audio = AndroidAudio::silent(Some(Arc::new(memory_files)));
         for n in 0..BGM_CACHE_LIMIT {
-            audio.library.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
+            audio
+                .player
+                .library()
+                .bytes(&format!("BGM/{n}.ogg"), "BGM")
+                .unwrap();
         }
-        assert_eq!(audio.library.cached_music(), 4);
-        audio.library.bytes("BGM/4.ogg", "BGM").unwrap();
-        assert_eq!(audio.library.cached_music(), 1, "the fifth track made room");
+        assert_eq!(audio.player.library().cached_music(), 4);
+        audio.player.library().bytes("BGM/4.ogg", "BGM").unwrap();
+        assert_eq!(
+            audio.player.library().cached_music(),
+            1,
+            "the fifth track made room"
+        );
         // Sound effects keep their own, larger, bound: a music track does not count in it.
         for n in 0..SOUND_CACHE_LIMIT {
             audio.decode(&format!("SE/{n}.ogg"), "SE");
         }
-        assert_eq!(audio.library.cached_music(), 1);
+        assert_eq!(audio.player.library().cached_music(), 1);
     }
 
     #[test]
@@ -765,21 +580,26 @@ mod tests {
             memory_files.insert(&format!("BGM/{n}.ogg"), vec![0]);
         }
         let audio = AndroidAudio::silent(Some(Arc::new(memory_files)));
-        let first = audio.library.bytes("BGM/0.ogg", "BGM").unwrap();
+        let first = audio.player.library().bytes("BGM/0.ogg", "BGM").unwrap();
         assert!(Arc::ptr_eq(
             &first,
-            &audio.library.bytes("BGM/0.ogg", "BGM").unwrap()
+            &audio.player.library().bytes("BGM/0.ogg", "BGM").unwrap()
         ));
         for n in 1..BGM_CACHE_LIMIT {
-            audio.library.bytes(&format!("BGM/{n}.ogg"), "BGM").unwrap();
+            audio
+                .player
+                .library()
+                .bytes(&format!("BGM/{n}.ogg"), "BGM")
+                .unwrap();
         }
-        assert_eq!(audio.library.cached_music(), BGM_CACHE_LIMIT);
+        assert_eq!(audio.player.library().cached_music(), BGM_CACHE_LIMIT);
         // One more than the limit empties the cache before inserting.
         audio
-            .library
+            .player
+            .library()
             .bytes(&format!("BGM/{BGM_CACHE_LIMIT}.ogg"), "BGM")
             .unwrap();
-        assert_eq!(audio.library.cached_music(), 1);
+        assert_eq!(audio.player.library().cached_music(), 1);
     }
 
     /// A 16-bit PCM WAV file of `samples` (interleaved).
@@ -869,11 +689,11 @@ mod tests {
         // Found by file name in the fallback folder, it is the same entry.
         let third = audio.decode("Beep.wav", "SE").expect("cache hit");
         assert!(Arc::ptr_eq(&first.samples, &third.samples));
-        assert_eq!(audio.library.cached_sounds(), 1);
+        assert_eq!(audio.player.library().cached_sounds(), 1);
     }
 
     #[test]
-    fn the_decoded_sound_cache_is_bounded() {
+    fn small_sounds_are_kept_by_their_size_not_their_count() {
         let mut files = MemoryFiles::new();
         for n in 0..=SOUND_CACHE_LIMIT {
             files.insert(&format!("SE/{n}.wav"), wav(1, 8_000, &[0, 1]));
@@ -882,12 +702,15 @@ mod tests {
         for n in 0..SOUND_CACHE_LIMIT {
             audio.decode(&format!("SE/{n}.wav"), "SE").unwrap();
         }
-        assert_eq!(audio.library.cached_sounds(), SOUND_CACHE_LIMIT);
-        // One more than the limit empties the cache before inserting.
+        assert_eq!(audio.player.library().cached_sounds(), SOUND_CACHE_LIMIT);
+        // The budget, not a count, bounds what Android keeps.
         audio
             .decode(&format!("SE/{SOUND_CACHE_LIMIT}.wav"), "SE")
             .unwrap();
-        assert_eq!(audio.library.cached_sounds(), 1);
+        assert_eq!(
+            audio.player.library().cached_sounds(),
+            SOUND_CACHE_LIMIT + 1
+        );
     }
 
     #[test]
@@ -908,7 +731,7 @@ mod tests {
         }
         // Decoded twice, decoded once: the second comes from the cache.
         audio.decode("SE/System_Get2_wolf.ogg", "SE").unwrap();
-        assert_eq!(audio.library.cached_sounds(), 4);
+        assert_eq!(audio.player.library().cached_sounds(), 4);
     }
 
     /// A silent MPEG-1 Layer III file of `frames` frames (stereo, 44.1 kHz),
@@ -988,41 +811,18 @@ mod tests {
             let name = entry.unwrap().file_name().into_string().unwrap();
             if is_midi(&name) {
                 assert!(
-                    audio.library.parse_midi(&format!("BGM/{name}")).is_some(),
+                    audio
+                        .player
+                        .library()
+                        .parse_midi(&format!("BGM/{name}"))
+                        .is_some(),
                     "{name}"
                 );
                 tracks += 1;
             }
         }
         assert_eq!(tracks, 72);
-        assert!(audio.library.reported().is_empty());
-    }
-
-    #[test]
-    fn pausing_stops_every_sink_and_resuming_restarts_them() {
-        let (sink, _queue) = Player::new();
-        let (loop_sink, _loop_queue) = Player::new();
-        let (sound_sink, _sound_queue) = Player::new();
-        let playing = Playing::default();
-        *playing.bgm.borrow_mut() = Some(sink);
-        playing.bgs.borrow_mut().insert(1, loop_sink);
-        playing.sounds.borrow_mut().push(ActiveSound {
-            channel: 0,
-            file: "SE/blip.wav".to_owned(),
-            sink: sound_sink,
-        });
-        let paused = |playing: &Playing| {
-            (
-                playing.bgm.borrow().as_ref().unwrap().is_paused(),
-                playing.bgs.borrow()[&1].is_paused(),
-                playing.sounds.borrow()[0].sink.is_paused(),
-            )
-        };
-        assert_eq!(paused(&playing), (false, false, false));
-        playing.set_paused(true);
-        assert_eq!(paused(&playing), (true, true, true));
-        playing.set_paused(false);
-        assert_eq!(paused(&playing), (false, false, false));
+        assert!(audio.player.library().reported().is_empty());
     }
 
     /// A UI voice playing into the mixer that is returned.

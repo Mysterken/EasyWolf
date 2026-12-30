@@ -7,6 +7,7 @@
 
 use super::ControlTarget;
 use crate::pack_config::parse_dik_name;
+use wolf_text::tr;
 
 /// A group of the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,28 +44,28 @@ impl TargetCategory {
     ];
 
     /// The text of the group's tab: `Game`, `Core`, `Common`, `A–Z`, `0–9`, `F1–F12`, `Pad`.
-    pub const fn short_label(self) -> &'static str {
+    pub fn short_label(self) -> &'static str {
         match self {
-            Self::Game => "Game",
-            Self::Core => "Core",
-            Self::Common => "Common",
+            Self::Game => tr::editor_tab_game(),
+            Self::Core => tr::editor_tab_core(),
+            Self::Common => tr::editor_tab_common(),
             Self::Letters => "A–Z",
             Self::Numbers => "0–9",
             Self::Function => "F1–F12",
-            Self::Pad => "Pad",
+            Self::Pad => tr::editor_tab_pad(),
         }
     }
 
     /// The group's section header.
-    pub const fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
-            Self::Game => "Game Keys",
-            Self::Core => "Core Actions",
-            Self::Common => "Common Keys",
-            Self::Letters => "Letters A–Z",
-            Self::Numbers => "Numbers 0–9",
-            Self::Function => "Function Keys F1–F12",
-            Self::Pad => "WOLF Pad P1–P15",
+            Self::Game => tr::messages_game_keys(),
+            Self::Core => tr::messages_core_actions(),
+            Self::Common => tr::messages_common_keys(),
+            Self::Letters => tr::messages_letters_a_z(),
+            Self::Numbers => tr::messages_numbers_0_9(),
+            Self::Function => tr::messages_function_keys_f1_f12(),
+            Self::Pad => tr::messages_wolf_pad_p1_p15(),
         }
     }
 

@@ -94,51 +94,51 @@ fn walls_stop_the_player() {
 fn camera_tracks_the_player() {
     let mut host = scrolling_host();
     // Player at (20, 15): its tile center (328, 248) is the viewport center.
-    assert_eq!((host.camera.x, host.camera.y), (168.0, 128.0));
+    assert_eq!((host.camera().x, host.camera().y), (168.0, 128.0));
     // The first tick starts the step; four more reach its halfway point.
     walk(&mut host, Direction::Right, 5);
-    assert_eq!(host.camera.x, 168.0 + 8.0, "follows mid-step");
+    assert_eq!(host.camera().x, 168.0 + 8.0, "follows mid-step");
     // Four more complete it (and chain the next step while still held).
     walk(&mut host, Direction::Right, 4);
     assert_eq!(host.player.tile_x, 21);
-    assert_eq!(host.camera.x, 168.0 + 16.0);
+    assert_eq!(host.camera().x, 168.0 + 16.0);
     // Clamped at the map's left edge.
     walk(&mut host, Direction::Left, 255);
-    assert_eq!(host.camera.x, 0.0);
+    assert_eq!(host.camera().x, 0.0);
 }
 
 #[test]
 fn camera_stays_put_when_the_map_fits() {
     let mut host = synthetic_host();
     walk(&mut host, Direction::Right, 24);
-    assert_eq!((host.camera.x, host.camera.y), (0.0, 0.0));
+    assert_eq!((host.camera().x, host.camera().y), (0.0, 0.0));
 }
 
 #[test]
 fn autotile_frame_advances_every_sixteen_ticks() {
     let mut host = synthetic_host();
-    assert_eq!((host.tick_count, host.autotile_frame), (0, 0));
+    assert_eq!((host.tick_count, host.autotile_frame()), (0, 0));
     for _ in 0..TICKS_PER_AUTOTILE_FRAME - 1 {
         host.step();
     }
-    assert_eq!(host.autotile_frame, 0, "after 15 steps");
+    assert_eq!(host.autotile_frame(), 0, "after 15 steps");
     host.step();
-    assert_eq!((host.tick_count, host.autotile_frame), (16, 1));
+    assert_eq!((host.tick_count, host.autotile_frame()), (16, 1));
     for _ in 0..TICKS_PER_AUTOTILE_FRAME {
         host.step();
     }
-    assert_eq!((host.tick_count, host.autotile_frame), (32, 2));
+    assert_eq!((host.tick_count, host.autotile_frame()), (32, 2));
 }
 
 #[test]
 fn renders_autotiles_from_their_images() {
     let mut host = synthetic_host();
-    assert!(host.autotile_textures.iter().all(Option::is_none));
+    assert!(host.autotile_textures().iter().all(Option::is_none));
     // Autotile 1, solid center, at (2, 2) on the ground layer; its image
     // is one 16 x 80 frame of magenta.
     let magenta = Color::rgb(255, 0, 255);
     let image = Texture::from_rgba(16, 80, vec![magenta; 16 * 80]).unwrap();
-    host.autotile_textures[0] = Some(image);
+    host.autotile_textures_mut()[0] = Some(image);
     let cell = 2 * host.map.width as usize + 2;
     host.map.tiles[cell] = 2 * wolf_core::collision::AUTOTILE_ID_BASE + 4444;
     host.render();
@@ -200,7 +200,7 @@ fn renders_events_depth_sorted_with_the_player() {
     // an invisible trigger right of it.
     let npc = Color::rgb(1, 2, 3);
     let sheet = Texture::from_rgba(48, 128, vec![npc; 48 * 128]).unwrap();
-    host.event_textures
+    host.event_textures_mut()
         .insert("CharaChip/Npc.png".to_owned(), sheet);
     add_event(&mut host, px, py + 1, -1, "CharaChip/Npc.png");
     add_event(&mut host, px - 1, py, 7, "");
@@ -236,7 +236,7 @@ fn renders_a_non_empty_frame() {
     let mut host = synthetic_host();
     host.render();
     let fb = &host.framebuffer;
-    assert!(fb.pixels.iter().any(|&c| c != host.clear_color));
+    assert!(fb.pixels.iter().any(|&c| c != host.clear_color()));
     // Grass inside tile (1, 1), a wall in tile (0, 0).
     assert_eq!(fb.get_pixel(24, 24), Some(Color::rgb(34, 139, 34)));
     assert_eq!(fb.get_pixel(8, 8), Some(Color::rgb(105, 105, 105)));
@@ -563,7 +563,7 @@ fn sample_game_exits_connect_the_maps() {
     assert_eq!((host.player.tile_x, host.player.tile_y), (12, 24));
     assert_eq!(host.map.events.len(), 6);
     assert!(
-        host.event_textures
+        host.event_textures()
             .contains_key("CharaChip/Animal_Dog1_pochi.png")
     );
     // Mode 1 (flags 16): SampleMapA fades out over SampleMapB, in CE
@@ -786,7 +786,7 @@ fn sample_game_continue_icon_and_window_defaults() {
     let Some(host) = sample_host() else {
         return;
     };
-    let skin = &host.window_skin;
+    let skin = &host.window_skin();
     let pause = skin.pause.as_ref().expect("Text_Pause.png");
     assert_eq!((pause.width, pause.height, skin.pause_frames), (17, 90, 6));
     let vars = &host.events.world.variables;
@@ -817,14 +817,14 @@ fn sample_game_windows_draw_their_images_and_icons() {
         return;
     };
     let size = |texture: Option<&Texture>| texture.map(|t| (t.width, t.height));
-    assert_eq!(size(host.window_skin.window.as_ref()), Some((18, 18)));
-    assert_eq!(size(host.window_skin.cursor.as_ref()), Some((12, 12)));
-    assert_eq!(host.window_skin.cursor_frames, 1);
+    assert_eq!(size(host.window_skin().window.as_ref()), Some((18, 18)));
+    assert_eq!(size(host.window_skin().cursor.as_ref()), Some((12, 12)));
+    assert_eq!(host.window_skin().cursor_frames, 1);
     // Type 12 "Text Colors": row 1 "Blue", row 13 "[Sys] Ruby Text".
-    let colors = &host.window_skin.text_colors;
+    let colors = &host.window_skin().text_colors;
     assert_eq!(colors.len(), 30);
     assert_eq!(colors[1], wolf_render::Color::rgb(130, 130, 210));
-    assert_eq!(host.window_skin.text_color(13), wolf_render::Color::WHITE);
+    assert_eq!(host.window_skin().text_color(13), wolf_render::Color::WHITE);
     let raw = host
         .map
         .events
@@ -843,12 +843,12 @@ fn sample_game_windows_draw_their_images_and_icons() {
         wolf_core::message::Typewriter::default(),
     );
     host.load_images(&message.lines);
-    let icon = |id| host.inline_images.get(&InlineImage::Icon(id));
+    let icon = |id| host.inline_images().get(&InlineImage::Icon(id));
     for id in 0..10 {
         assert_eq!(size(icon(id)), Some((12, 12)), "{id}");
     }
     // Icon 0 is drawn as its image, after "0-9 " on the first line.
-    let images = &host.inline_images;
+    let images = &host.inline_images();
     let image_size = |image: &InlineImage| wolf_render::picture::image_size(images, image);
     let fonts = host.fonts.borrow();
     let layout =
@@ -865,7 +865,7 @@ fn sample_game_windows_draw_their_images_and_icons() {
     );
     let mut fb = wolf_render::FrameBuffer::new(320, 240);
     let style = wolf_render::WindowStyle {
-        skin: &host.window_skin,
+        skin: host.window_skin(),
         images,
         fonts: &fonts,
         scale: 1,
@@ -974,7 +974,7 @@ fn sample_game_inn_windows_are_solid_wall() {
     // The inn's south wall face (y = 22): windows on layer 2 "match the
     // layer below", the wall on layer 1. From the street, every cell of
     // it is solid, windows included.
-    let world = MapCollision::new(&host.map, &host.tileset);
+    let world = MapCollision::new(&host.map, host.tileset());
     for x in 29..=37 {
         assert!(!world.is_passable(x, 23, Direction::Up), "({x}, 22)");
     }
@@ -1083,7 +1083,7 @@ fn sample_game_goblin_patrols_its_route() {
     let back = down.and_then(|i| visited[i..].iter().position(|&p| p == (32, 17)));
     assert!(down.is_some() && back.is_some(), "path: {visited:?}");
     // One tile per step, never through a wall or another solid event.
-    let world = MapCollision::new(&host.map, &host.tileset);
+    let world = MapCollision::new(&host.map, host.tileset());
     for pair in visited.windows(2) {
         let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
         let direction = Direction::from_delta(dx, dy).expect("adjacent tiles");
@@ -1453,9 +1453,9 @@ fn sample_game_title_event_waits_for_the_hero_spin() {
     assert!(zoomed_at < route_end, "zoomed on tick {zoomed_at}");
     assert_eq!(host.events.world.map_zoom.percent(), 100);
     assert!(
-        host.skipped.is_empty(),
+        host.skipped().is_empty(),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()
@@ -1478,9 +1478,9 @@ fn sample_game_transitions_wipe_through_the_rule_image() {
     // wipe leaves unchanged. The Sample Game's hero starts without a
     // graphic, so it is given the stock sheet it used to get.
     let files = host.files.clone().expect("the Sample Game's files");
-    host.player_texture =
+    *host.player_texture_mut() =
         wolf_host::assets::load_picture_texture(&*files, "CharaChip/Special_Wolfarl.png");
-    assert!(host.player_texture.is_some());
+    assert!(host.player_texture().is_some());
     host.events.world.transition.set(0, 20, false);
     host.render();
     assert!(host.events.world.screen_transition.prepare());
@@ -1490,7 +1490,7 @@ fn sample_game_transitions_wipe_through_the_rule_image() {
     assert!(host.events.world.screen_transition.execute(&settings));
     // Turn the scene white so the wipe shows where it reached.
     host.map.layer_count = 0;
-    host.clear_color = Color::rgb(255, 255, 255);
+    *host.clear_color_mut() = Color::rgb(255, 255, 255);
     let mut drawn = Vec::new();
     while host.events.world.screen_transition.is_running() {
         host.step();
@@ -1558,9 +1558,9 @@ fn sample_game_recoverer_flashes_the_screen() {
     assert_eq!((alphas[0], alphas[19]), (242, 12));
     assert!(host.events.world.screen_tone.is_neutral());
     assert!(
-        host.skipped.is_empty(),
+        host.skipped().is_empty(),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()
@@ -1578,7 +1578,7 @@ fn sample_game_dungeon_chest_battle_runs_headlessly() {
     press_action(&mut host);
     assert!(host.events.is_busy(), "the chest's event starts");
     let run = drive(&mut host, 40_000);
-    let entered = host.skipped.iter().any(|c| {
+    let entered = host.skipped().iter().any(|c| {
         c.common_event
             .and_then(|id| host.events.world.common_events.get(id))
             .is_some_and(|e| e.name.starts_with('X'))
@@ -1594,12 +1594,12 @@ fn sample_game_dungeon_chest_battle_runs_headlessly() {
     );
     eprintln!("  messages: {:?}", run.messages);
     eprintln!("  menu frame: {:?}", run.menu_frame);
-    match host.skipped.first() {
+    match host.skipped().first() {
         Some(first) => eprintln!("  first skipped: {}", host.describe(first)),
         None => eprintln!("  nothing skipped"),
     }
     let mut by_opcode = std::collections::BTreeMap::new();
-    for command in &host.skipped {
+    for command in host.skipped() {
         *by_opcode.entry(command.opcode).or_insert(0) += 1;
     }
     eprintln!("  places skipped, by opcode: {by_opcode:?}");
@@ -1609,7 +1609,7 @@ fn sample_game_dungeon_chest_battle_runs_headlessly() {
     assert!(entered, "the challenge reaches the Base System's battle");
     // It must not hang silently: it ends, or names what it skipped.
     assert!(
-        run.completed || !host.skipped.is_empty(),
+        run.completed || !host.skipped().is_empty(),
         "still running with nothing reported: {:?}",
         call_stack(&host)
     );
@@ -1655,9 +1655,9 @@ fn sample_game_menu_talk_calls_its_common_event() {
         call_stack(&host)
     );
     assert!(
-        !host.skipped.iter().any(|c| c.opcode == 210),
+        !host.skipped().iter().any(|c| c.opcode == 210),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()
@@ -1770,9 +1770,9 @@ fn sample_game_left_ctrl_turns_save_into_load() {
         "{texts:?}"
     );
     assert!(
-        !host.skipped.iter().any(|c| c.opcode == 123),
+        !host.skipped().iter().any(|c| c.opcode == 123),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()
@@ -1906,9 +1906,11 @@ fn sample_game_taiga_switches_pixel_movement_on() {
     assert_eq!(moved.1, start.1);
     assert!(!host.player.is_moving, "no tile steps");
     assert!(
-        host.skipped.iter().all(|c| ![126, 290].contains(&c.opcode)),
+        host.skipped()
+            .iter()
+            .all(|c| ![126, 290].contains(&c.opcode)),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()
@@ -1983,10 +1985,10 @@ fn sample_game_dungeon_chest_battle_runs_with_half_tiles() {
         "half-tile Dungeon chest run: completed {} after {} ticks, skipped {}",
         run.completed,
         run.ticks,
-        host.skipped.len()
+        host.skipped().len()
     );
     assert!(run.completed, "the battle ends");
-    assert!(host.skipped.is_empty());
+    assert!(host.skipped().is_empty());
 }
 
 /// Steps walked back and forth on `SampleMapB`'s encounter zone, with
@@ -2035,7 +2037,7 @@ fn sample_game_encounter_zone_rolls_a_battle() {
 #[test]
 fn synthetic_games_are_silent() {
     let mut host = synthetic_host();
-    assert_eq!(host.mixer.bgm(), None);
+    assert_eq!(host.mixer().bgm(), None);
     let audio = wolf_core::RecordingAudio::new();
     host.set_audio(Box::new(audio.clone()));
     host.step();
@@ -2127,7 +2129,7 @@ fn sample_game_effect_lady_flashes_and_shakes() {
     assert!(effects(&host).is_idle());
 
     pick_effect(&mut host, 4);
-    let tile = i32::try_from(host.tile_size).unwrap();
+    let tile = i32::try_from(host.tile_size()).unwrap();
     let mut screen = Vec::new();
     for _ in 0..60 {
         host.step();
@@ -2142,9 +2144,9 @@ fn sample_game_effect_lady_flashes_and_shakes() {
     assert_eq!(peak, 2 * tile * 1638 / 2048, "{screen:?}");
     assert!(host.events.world.screen_shake.is_still());
     assert!(
-        host.skipped.is_empty(),
+        host.skipped().is_empty(),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()
@@ -2265,9 +2267,9 @@ fn sample_game_voice_synth_witch_speaks_both_voices() {
     // Spoken: S0 holds the answer "1".
     assert_eq!(host.events.world.variables.string(0), "1");
     assert!(
-        host.skipped.is_empty(),
+        host.skipped().is_empty(),
         "skipped: {:?}",
-        host.skipped
+        host.skipped()
             .iter()
             .map(|c| host.describe(c))
             .collect::<Vec<_>>()

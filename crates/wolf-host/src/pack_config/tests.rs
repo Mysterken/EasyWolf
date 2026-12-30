@@ -111,12 +111,13 @@ fn writing_and_reading_back_keeps_the_manifest() {
 }
 
 /// A value of every setting that is not its default.
-const OTHER_VALUES: [(&str, &str); 43] = [
+const OTHER_VALUES: [(&str, &str); 45] = [
     ("pad_layout", "off"),
     ("dpad_style", "joystick"),
     ("pad_opacity", "0.75"),
     ("pad_scale", "1.25"),
     ("left_handed", "1"),
+    ("button_layout", "confirm_right"),
     ("haptics", "0"),
     ("pad_confirm_cancel_swap", "1"),
     ("key_confirm", "157"),
@@ -142,6 +143,7 @@ const OTHER_VALUES: [(&str, &str); 43] = [
     ("camera_smoothing", "smooth"),
     ("ui_scale", "1.20"),
     ("theme_mode", "light"),
+    ("menu_language", "ja"),
     ("portrait_position", "center"),
     ("vsync_mode", "mailbox"),
     ("master_volume", "10"),
@@ -336,7 +338,9 @@ fn an_unpackaged_game_is_as_before() {
             policy.resolve_settings(Some(ini)),
             PlayerSettings::parse(ini)
         );
-        assert!(setting_keys().all(|key| policy.is_setting_visible(key)));
+        // The computers draw no buttons on the screen, so they have no layout of them to choose.
+        assert!(setting_keys().all(|key| policy.is_setting_visible(key)
+            != (key == "button_layout" && platform == TargetPlatform::Desktop)));
         // A row that is no saved setting shows too.
         assert!(policy.is_setting_visible("fast_forward_latch"));
     }
@@ -376,6 +380,25 @@ fn the_closed_presets_lock_the_developer_settings_whatever_was_saved() {
 }
 
 #[test]
+fn the_button_layout_row_is_only_where_buttons_are_drawn_on_the_screen() {
+    let manifest = "preset = \"full\"\n[ui]\nvisible_settings = [\"button_layout\"]\n";
+    for (platform, shown) in [(DESKTOP, false), (ANDROID, true), (WEB, true)] {
+        let full = PackConfig::from_preset(PackPreset::Full).resolve(platform);
+        assert_eq!(
+            full.is_setting_visible("button_layout"),
+            shown,
+            "{platform:?}"
+        );
+        let listed = PackConfig::parse(manifest).resolve(platform);
+        assert_eq!(
+            listed.is_setting_visible("button_layout"),
+            shown,
+            "{platform:?}"
+        );
+    }
+}
+
+#[test]
 fn each_preset_shows_its_own_settings() {
     let shown = |preset, platform| visible_keys(&PackConfig::from_preset(preset).resolve(platform));
     assert_eq!(
@@ -402,6 +425,7 @@ fn each_preset_shows_its_own_settings() {
         "pad_opacity",
         "pad_scale",
         "left_handed",
+        "button_layout",
         "haptics",
         "tap_to_walk",
         "tap_to_interact",

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mysterken.easywolf</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>EasyWolf</name>
+  <summary>Player for WOLF RPG Editor games</summary>
+  <description>
+    <p>
+      EasyWolf plays your own copy of a WOLF RPG Editor game, from its folder or
+      from a .zip, .7z or .rar archive. No game data is included.
+    </p>
+  </description>
+  <launchable type="desktop-id">easywolf.desktop</launchable>
+  <url type="homepage">https://github.com/Mysterken/EasyWolf</url>
+  <developer_name>Mysterken</developer_name>
+  <provides>
+    <binary>easywolf</binary>
+  </provides>
+</component>

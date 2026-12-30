@@ -13,6 +13,7 @@ import { SystemTab } from "system_tab.slint";
 import { TabBar, TabEntry } from "nav.slint";
 import { TouchTab } from "touch_tab.slint";
 import { CloseButton, ModalButton } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component SettingsModal inherits Window {
     // The menu face of `fonts/`, the same on every build machine.
@@ -28,11 +29,11 @@ export component SettingsModal inherits Window {
     out property <int> tab-count: root.tab-entries.length;
     // The tabs of the bar: the ones that hold something.
     in property <[TabEntry]> tab-entries: [
-        { title: "Controls", id: 0 },
-        { title: "Touch", id: 1 },
-        { title: "Display", id: 2 },
-        { title: "Audio", id: 3 },
-        { title: "System", id: 4 },
+        { title: Tr.settings-controls, id: 0 },
+        { title: Tr.settings-touch, id: 1 },
+        { title: Tr.settings-display, id: 2 },
+        { title: Tr.settings-audio, id: 3 },
+        { title: Tr.settings-system, id: 4 },
     ];
     // One flat "Settings" sheet with no tab bar: the pages that hold something, one under the
     // other. `focus-tab` is then the page `focused-row` counts in.
@@ -50,6 +51,7 @@ export component SettingsModal inherits Window {
     in-out property <float> pad-opacity: 0.5;
     in-out property <float> pad-scale: 1.0;
     in-out property <bool> left-handed: false;
+    in-out property <int> button-layout: 0; // 0 Standard, 1 Confirm on the right
     in-out property <bool> haptics: true;
 
     // Touch
@@ -81,6 +83,9 @@ export component SettingsModal inherits Window {
     in-out property <int> hud-corner: 1; // 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
     in-out property <int> ui-size: 1; // Small 0, Medium 1, Large 2
     in-out property <int> theme-mode: 0; // 0 Dark, 1 Light, 2 System
+    in-out property <int> menu-language: 0; // 0 Automatic, 1 English, 2 Japanese
+    in property <bool> system-japanese;
+    callback open-correction-clicked();
     in-out property <int> portrait-position: 0; // 0 Top (Handheld), 1 Center
     in-out property <int> vsync-mode: 0; // 0 Auto, 1 Mailbox, 2 VRR (adaptive), 3 Off
     in-out property <bool> frame-interpolation: true;
@@ -93,7 +98,7 @@ export component SettingsModal inherits Window {
     in-out property <float> se-volume: 1.0;
     // The engine's own interface sounds (a game's sound effects are not affected).
     in-out property <bool> ui-sounds: true;
-    in property <[string]> soundfont-names: ["Built-in"];
+    in property <[string]> soundfont-names: [Tr.settings-built-in];
     in-out property <int> soundfont-index: 0;
 
     // About (the end of the Display tab, shown only when the host sets it up)
@@ -138,6 +143,13 @@ export component SettingsModal inherits Window {
     in-out property <Spot> check-spot;
     in property <string> export-status;
     in-out property <Spot> export-spot;
+    in-out property <Spot> language-spot;
+    in property <bool> show-save-anywhere;
+    in property <bool> show-messages;
+    in-out property <Spot> save-anywhere-spot;
+    in-out property <Spot> messages-spot;
+    callback open-save-anywhere-clicked();
+    callback open-messages-clicked();
     in-out property <Spot> view-release-spot;
     out property <bool> about-shown: root.show-about;
     out property <bool> check-row-shown: root.show-about && root.show-updates;
@@ -149,11 +161,11 @@ export component SettingsModal inherits Window {
 
     // What the modal is about: the app's own settings, or one game's overrides. The host sets
     // these; the labels read the same on every screen size.
-    in property <string> context-eyebrow: "EASYWOLF SYSTEM";
-    in property <string> context-title: "System Settings";
-    in property <string> context-subtitle: "Global defaults applied to all games";
+    in property <string> context-eyebrow: Tr.settings-easywolf-system-caps;
+    in property <string> context-title: Tr.settings-system-settings;
+    in property <string> context-subtitle: Tr.settings-global-defaults-applied-to-all;
     // The bottom-left button: "Close", "Return to Launcher" or "Reset to Defaults".
-    in property <string> return-button-text: "Close";
+    in property <string> return-button-text: Tr.settings-close;
     in property <bool> show-return-button: true;
 
     out property <Spot> left-handed-spot <=> controls-tab.left-handed-spot;
@@ -220,8 +232,11 @@ export component SettingsModal inherits Window {
     property <length> header: 56px;
     // The recessed strip of the profile under the header.
     property <length> banner: root.single-page ? 0px : 32px;
-    // The room of the bar of tabs: the bar itself is 44 pixels high.
-    property <length> tabs: root.single-page ? 0px : 54px;
+    // A sheet too narrow for five names beside their icons puts each icon above its name.
+    property <bool> stacked-tabs: (root.side-drawer ? root.drawer-width : root.modal-width) - 24px < root.tab-entries.length * 100px;
+    // The room of the bar of tabs, 10 pixels more than the bar.
+    property <length> tab-bar: root.stacked-tabs ? 54px : 44px;
+    property <length> tabs: root.single-page ? 0px : root.tab-bar + 10px;
     property <length> footer: 56px;
     // The height each page takes on the flat sheet, and the sheet's.
     property <length> controls-span: root.single-page && Shown.controls-page ? controls-tab.natural-height : 0px;
@@ -318,9 +333,9 @@ export component SettingsModal inherits Window {
             y: (root.header - self.height) / 2;
             width: back-badge.x - 8px - self.x;
             height: 24px;
-            text: root.single-page ? "Settings" : root.context-title;
+            text: root.single-page ? Tr.settings-settings : root.context-title;
             font-size: 18px;
-            font-weight: 800;
+            font-weight: 600;
             color: Pal.text;
             vertical-alignment: center;
             overflow: elide;
@@ -342,14 +357,14 @@ export component SettingsModal inherits Window {
                     text: "[B]";
                     color: Pal.text;
                     font-size: 11px;
-                    font-weight: 800;
+                    font-weight: 400;
                     vertical-alignment: center;
                 }
                 Text {
-                    text: "BACK";
+                    text: Tr.settings-back-caps;
                     color: Pal.muted;
                     font-size: 10.5px;
-                    font-weight: 700;
+                    font-weight: 400;
                     letter-spacing: 0.6px;
                     vertical-alignment: center;
                 }
@@ -399,7 +414,7 @@ export component SettingsModal inherits Window {
                     text: root.context-eyebrow;
                     color: Pal.muted;
                     font-size: 10px;
-                    font-weight: 700;
+                    font-weight: 400;
                     letter-spacing: 0.8px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -409,7 +424,7 @@ export component SettingsModal inherits Window {
                     text: root.context-subtitle;
                     color: Pal.text;
                     font-size: 11.5px;
-                    font-weight: 700;
+                    font-weight: 400;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -421,7 +436,8 @@ export component SettingsModal inherits Window {
             x: 12px;
             y: root.header + root.banner + (root.tabs - self.height) / 2;
             width: parent.width - 24px;
-            height: 44px;
+            height: root.tab-bar;
+            stacked: root.stacked-tabs;
             entries: root.tab-entries;
             current <=> root.active-tab;
         }
@@ -461,9 +477,11 @@ export component SettingsModal inherits Window {
                     haptics <=> root.haptics;
                     key-cancel-index <=> root.key-cancel-index;
                     key-confirm-index <=> root.key-confirm-index;
+                    sideways: root.width > root.height;
                     key-names: root.key-names;
                     key-sub-index <=> root.key-sub-index;
                     left-handed <=> root.left-handed;
+                    button-layout <=> root.button-layout;
                     pad-layout <=> root.pad-layout;
                     pad-opacity <=> root.pad-opacity;
                     pad-scale <=> root.pad-scale;
@@ -584,12 +602,22 @@ export component SettingsModal inherits Window {
                     }
                     app-version: root.app-version;
                     auto-check-updates <=> root.auto-check-updates;
+                    menu-language <=> root.menu-language;
+                    system-japanese: root.system-japanese;
+                    open-correction-clicked() => { root.open-correction-clicked(); }
                     change-folder-spot <=> root.change-folder-spot;
                     change-games-folder-clicked() => { root.change-games-folder-clicked(); }
                     check-spot <=> root.check-spot;
                     export-status <=> root.export-status;
                     export-spot <=> root.export-spot;
+                    language-spot <=> root.language-spot;
                     export-logs-clicked() => { root.export-logs-clicked(); }
+                    show-save-anywhere: root.show-save-anywhere;
+                    show-messages: root.show-messages;
+                    save-anywhere-spot <=> root.save-anywhere-spot;
+                    messages-spot <=> root.messages-spot;
+                    open-save-anywhere-clicked() => { root.open-save-anywhere-clicked(); }
+                    open-messages-clicked() => { root.open-messages-clicked(); }
                     check-updates-clicked() => { root.check-updates-clicked(); }
                     custom-games-folder: root.custom-games-folder;
                     default-folder-spot <=> root.default-folder-spot;
@@ -645,7 +673,7 @@ export component SettingsModal inherits Window {
         // The footer: "Reset Tab" at the left, the return button ("Close", "Return to Launcher" or
         // "Reset to Defaults") after it, and "Done" at the right.
         reset-button := ModalButton {
-            text: root.single-page ? "Reset" : "Reset Tab";
+            text: root.single-page ? Tr.settings-reset : Tr.settings-reset-tab;
             reset-icon: true;
             x: 12px;
             y: parent.height - root.footer + (root.footer - self.height) / 2;
@@ -667,7 +695,7 @@ export component SettingsModal inherits Window {
             }
         }
         close-button := ModalButton {
-            text: "Done";
+            text: Tr.settings-done;
             primary: true;
             x: parent.width - 12px - self.width;
             y: parent.height - root.footer + (root.footer - self.height) / 2;

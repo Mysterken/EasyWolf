@@ -1,6 +1,7 @@
 //! winit application: window, fixed 60 Hz tick loop, and presentation through
 //! wgpu or, as a fallback, softbuffer.
 
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,13 +23,15 @@ use wolf_host::{
     EngineHost, EntryKey, HudMode, MappedPoint, OverlayLayer, PointerInput, VsyncMode,
     composite_onto,
 };
-use wolf_host_ui::SettingsSession;
+use wolf_host_ui::{PlayPanelKind, SettingsSession};
+use wolf_render::FrameBuffer;
 use wolf_render::{HudKey, PacingHud};
 
 use crate::input_map::{
     InputMap, NoClipChord, SystemKey, hud_key, is_debug_pause_key, is_fast_forward_key,
-    is_frame_step_key, system_key,
+    is_frame_step_key, panel_key, system_key,
 };
+use crate::library_window;
 use crate::options::{PacingOptions, RendererChoice, TimerMode};
 use crate::pacing_session::{PacingSession, PresentTiming};
 use crate::pointer_map::{Geometry, button_bit, view_rect};
@@ -49,6 +52,9 @@ mod debug_tools;
 mod input;
 mod present_gate;
 mod redraw;
+#[cfg(test)]
+mod repeated_frame_tests;
+mod rest;
 mod startup;
 
 /// How long `--tick-source auto` spins before a tick's deadline on a sharpened timer.
@@ -82,6 +88,25 @@ struct SoftbufferPresenter {
     _context: softbuffer::Context<Arc<Window>>,
     window: Arc<Window>,
     size: PhysicalSize<u32>,
+}
+
+/// Puts what a window of `size` shows into `buffer`: the game's `frame` scaled into it, with the
+/// overlay `layer` over it.
+fn compose_window(
+    buffer: &mut [u32],
+    size: PhysicalSize<u32>,
+    frame: &FrameBuffer,
+    layer: &OverlayLayer,
+) {
+    blit_framebuffer_integer(frame, buffer, size.width, size.height);
+    composite_onto(
+        layer,
+        buffer,
+        size.width,
+        size.height,
+        from_surface_pixel,
+        to_surface_pixel,
+    );
 }
 
 impl SoftbufferPresenter {
@@ -124,20 +149,7 @@ impl SoftbufferPresenter {
         };
         let acquire = acquiring.elapsed();
         let presenting = Instant::now();
-        blit_framebuffer_integer(
-            host.shown_frame(),
-            &mut buffer,
-            self.size.width,
-            self.size.height,
-        );
-        composite_onto(
-            layer,
-            &mut buffer,
-            self.size.width,
-            self.size.height,
-            from_surface_pixel,
-            to_surface_pixel,
-        );
+        compose_window(&mut buffer, self.size, host.shown_frame(), layer);
         // Lets winit request a frame callback, so RedrawRequested follows the
         // compositor's pace. Without it, Wayland stops releasing buffers and
         // softbuffer blocks in buffer_mut(), freezing the event loop.
@@ -412,6 +424,10 @@ pub struct DesktopApp {
     auto_timer: Option<TimerResolution>,
     /// Watches the frame-locked ticks `--tick-source auto` chose.
     vsync_watchdog: VsyncWatchdog,
+    /// Keeps the ticks off the display while nothing moves.
+    still: rest::StillWatch,
+    /// The ticks run since `still` last looked.
+    ticks_run: u32,
     /// The watchdog found that presenting does not wait, whatever the present mode says.
     display_unpaced: bool,
     /// The time between two refreshes of the window's monitor.
@@ -447,6 +463,8 @@ pub struct DesktopApp {
     session: SettingsSession,
     /// Where the settings are kept.
     store: SettingsStore,
+    /// The file of the game's own settings, when it has one ([`Preferences::game_file`]).
+    game_file: Option<std::path::PathBuf>,
     /// The no-clip chord (`Alt+Ctrl`): while held, no-clip besides the developer setting.
     no_clip_chord: NoClipChord,
     /// A developer fast-forward key (`F5`, backquote) is held.
@@ -461,20 +479,23 @@ pub struct DesktopApp {
     /// developer keys work without Developer Mode.
     launch_debug: bool,
     /// The note the window title shows after the game's title ("[STATE SAVED]"), and until when.
-    title_flash: Option<(&'static str, Instant)>,
+    title_flash: Option<(Cow<'static, str>, Instant)>,
     /// Where the savestates and bug bundles are written and read.
     debug_io: debug_tools::DebugIo,
     /// The left button went down on the modal and has not come up: moves drag its sliders.
     modal_mouse: bool,
     /// The fingers whose touch began on the modal.
     modal_touches: Vec<u64>,
-    /// A finger has touched the window: the Quick Actions pill shows from then on (a keyboard has
+    /// A finger has touched the window: the quick bar island shows from then on (a keyboard has
     /// Ctrl and Shift of its own, so a window driven by the mouse and the keys is kept clear).
     touch_seen: bool,
-    /// The fingers whose touch began on the Quick Actions pill: it owns them until they lift.
+    /// The fingers whose touch began on the quick bar island: it owns them until they lift.
     quick_touches: Vec<u64>,
-    /// The left button went down on the Quick Actions pill and has not come up.
+    /// The left button went down on the quick bar island and has not come up.
     quick_mouse: bool,
+    /// Without a touch, when the island's handle goes away again: set while a mouse pointer
+    /// moves near the top of the window.
+    quick_reveal: Option<Instant>,
     /// The left button went down on the diagnostic panel and has not come up: the window y the
     /// last scrolled line, and the x the rows were last panned, were measured from.
     panel_mouse: Option<(f64, f64)>,
@@ -494,6 +515,8 @@ pub struct PacingSetup {
 pub struct Preferences {
     pub session: SettingsSession,
     pub store: SettingsStore,
+    /// The file of this game's own settings, which the player's edits go to when it has one.
+    pub game_file: Option<std::path::PathBuf>,
 }
 
 impl DesktopApp {
@@ -512,8 +535,14 @@ impl DesktopApp {
             options,
             timer_note,
         } = pacing;
-        let Preferences { mut session, store } = preferences;
+        let Preferences {
+            mut session,
+            store,
+            game_file,
+        } = preferences;
         host.interactive_text_input = true;
+        // A frame identical to the one on screen is not presented again ([`present_gate`]).
+        host.set_repeated_frames_detected(!crate::options::presents_every_frame());
         // One game per process: there is no library to return to, so the modal offers to quit.
         session.set_has_launcher(false);
         // The mouse and touch screens drive menus as a finger does on a phone: a click is a
@@ -553,6 +582,8 @@ impl DesktopApp {
             window_moved: false,
             auto_timer: None,
             vsync_watchdog: VsyncWatchdog::default(),
+            still: rest::StillWatch::default(),
+            ticks_run: 0,
             display_unpaced: false,
             display_interval: redraw::display_interval(None),
             next_display_frame: None,
@@ -570,6 +601,7 @@ impl DesktopApp {
             timer_note,
             session,
             store,
+            game_file,
             no_clip_chord: NoClipChord::default(),
             fast_forward_held: false,
             debug_paused: false,
@@ -583,6 +615,7 @@ impl DesktopApp {
             touch_seen: false,
             quick_touches: Vec::new(),
             quick_mouse: false,
+            quick_reveal: None,
             panel_mouse: None,
             panel_touch: None,
             copy_sink: crate::diagnostics::copy_text,
@@ -714,6 +747,7 @@ impl DesktopApp {
         if let Some(applied) = window.request_inner_size(size) {
             presenter.resize(applied);
         }
+        library_window::shrink_to_screen(&window, size.to_physical(window.scale_factor()));
         window.request_redraw();
     }
 
@@ -742,6 +776,7 @@ impl DesktopApp {
     /// timer is sharpened; when they count frames, it is left alone.
     fn pace_ticks(&mut self, vsync: Option<VsyncSteps>) {
         self.vsync = vsync;
+        self.still.parked = None;
         self.vsync_watchdog.reset();
         if self.options.auto_sharpens_timer() {
             let on_timer = self.vsync.is_none();
@@ -779,7 +814,7 @@ impl DesktopApp {
         self.vsync_watchdog.reset();
         let (refresh, choice) = self.choose_ticks(presenter);
         let per_tick = |steps: &Option<VsyncSteps>| steps.map(|steps| steps.frames_per_tick());
-        if per_tick(&choice.vsync) == per_tick(&self.vsync) {
+        if per_tick(&choice.vsync) == per_tick(&self.vsync.or(self.still.parked)) {
             return;
         }
         if let Some(notice) = &choice.notice {
@@ -871,7 +906,7 @@ impl DesktopApp {
         if self.debug_paused {
             wanted.push_str(" [PAUSED]");
         }
-        if let Some((note, _)) = self.title_flash {
+        if let Some((note, _)) = &self.title_flash {
             wanted.push(' ');
             wanted.push_str(note);
         }
@@ -895,10 +930,25 @@ impl DesktopApp {
         self.session.quick_bar_release_all();
     }
 
-    /// Shows the Quick Actions pill once a finger has touched the window, except while the game
-    /// asks for text (the input box has the keys then). Hiding it lets go of its keys.
+    /// Tells the session the time: what a new moment is stamped with.
+    fn stamp_moment_time(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        self.session
+            .set_moment_time(now, crate::engine::local_utc_offset_now());
+    }
+
+    /// Shows the quick bar island once a finger has touched the window, and before that while
+    /// a mouse has called for it ([`Self::quick_bar_reveal`]) or it is open; never while the
+    /// game asks for text (the input box has the keys then). Hiding it lets go of its keys.
     fn sync_quick_bar(&mut self) {
-        let shown = self.touch_seen && self.host.text_entry.is_none();
+        let called = self.touch_seen
+            || self.quick_reveal.is_some()
+            || self.session.quick_bar().is_expanded();
+        let shown = called && self.host.text_entry.is_none();
         self.session.set_quick_bar_visible(shown);
     }
 
@@ -906,17 +956,18 @@ impl DesktopApp {
     /// the host takes the settings, the file is written, and a closed modal hands back the
     /// keys. `was_open` is whether the modal was open before the input.
     fn settings_touched(&mut self, was_open: bool) {
-        let is_open = self.session.is_open();
+        let is_open = self.session.freezes_game();
         if is_open && !was_open {
             self.release_game_input();
         }
+        self.stamp_moment_time();
         self.session
             .sync_host(&mut self.host, self.no_clip_chord.held());
         // Dragging a slider saves once, when the button or finger comes up; a closed modal saves
         // whatever is left.
         let held = self.modal_mouse || !self.modal_touches.is_empty();
         if self.session.take_save(held && is_open) {
-            self.store.save(self.session.settings());
+            self.save_settings();
         }
         // "Export Logs": easywolf.log goes to the game's folder and the modal says where.
         if self.session.take_log_export() {
@@ -928,12 +979,35 @@ impl DesktopApp {
         // The edits are written first, whatever a held button deferred.
         if self.session.take_return_to_launcher() {
             if self.session.take_save(false) {
-                self.store.save(self.session.settings());
+                self.save_settings();
             }
             self.host.should_exit = true;
         }
         if let Some(presenter) = &self.presenter {
             presenter.window().request_redraw();
+        }
+    }
+
+    /// Writes the settings: to the game's own file when it has one, as what differs from the
+    /// player's, else to the player's file.
+    fn save_settings(&mut self) {
+        let Some(file) = &self.game_file else {
+            self.store.save(self.session.settings());
+            return;
+        };
+        if let Some(system) = self
+            .store
+            .load()
+            .taking_menu_language(self.session.settings())
+        {
+            self.store.save(&system);
+        }
+        if let Err(error) = self
+            .session
+            .settings()
+            .save_override(&self.store.load(), file)
+        {
+            log::warn!("cannot save {}: {error}", file.display());
         }
     }
 
@@ -972,7 +1046,7 @@ impl ApplicationHandler for DesktopApp {
     /// `run_app` returns), the surface talks to a closed connection.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if self.session.has_unsaved() {
-            self.store.save(self.session.settings());
+            self.save_settings();
         }
         // Dropping the presenter waits for the cache file to be written.
         if let Some(presenter) = &mut self.presenter {
@@ -1004,6 +1078,9 @@ impl ApplicationHandler for DesktopApp {
                 return;
             }
         };
+        if window.fullscreen().is_none() {
+            library_window::shrink_to_screen(&window, size.to_physical(window.scale_factor()));
+        }
         // The player's look and vsync from the start: the swapchain is configured once, not with
         // the defaults first and again on the first frame.
         let settings = PresenterSettings {
@@ -1152,6 +1229,11 @@ impl ApplicationHandler for DesktopApp {
             Some(wake)
         };
         let wake = self.pace_display_frames(wake, ran_ticks);
+        let hide = self.expire_quick_reveal(Instant::now());
+        let wake = match (wake, hide) {
+            (Some(wake), Some(hide)) => Some(wake.min(hide)),
+            (wake, hide) => wake.or(hide),
+        };
         if self.host.should_exit {
             event_loop.exit();
             return;
@@ -1217,6 +1299,11 @@ impl DesktopApp {
 
     /// Plays the cues of the settings modal (a tick, a latch, a thud) on `voice` from now on: the
     /// voice of the game's own audio output ([`crate::audio::DesktopAudio::ui_voice`]).
+    /// Why the engine stopped the game on its own, if it did ([`EngineHost::halted_by`]).
+    pub(crate) fn halted_by(&self) -> Option<wolf_host::Refusal> {
+        self.host.halted_by()
+    }
+
     pub fn set_ui_voice(&mut self, voice: Option<UiVoice>) {
         self.ui_voice = voice;
     }
@@ -1260,6 +1347,7 @@ impl DesktopApp {
     /// Simulates `ticks` ticks with the input the window has seen so far; the first
     /// was scheduled for `first_due`.
     fn run_ticks(&mut self, ticks: u32, first_due: Instant) {
+        self.ticks_run = self.ticks_run.saturating_add(ticks);
         // The modal holds the game still: no tick, so neither the event VM nor a timer advances.
         // The ticks that were due are dropped, not caught up on after it closes.
         // So does a window out of focus under `pause_on_unfocus`.
@@ -1292,7 +1380,7 @@ impl DesktopApp {
                 .input_map
                 .sample_with_rules(self.session.policy().controls())
         };
-        // A key is held while the keyboard, a gamepad or the Quick Actions pill holds it.
+        // A key is held while the keyboard, a gamepad or the quick bar island holds it.
         let mut input = wolf_host::gamepad::either(keys, self.pads.held());
         self.session.add_quick_bar_input(&mut input);
         self.host.input = input;
@@ -1493,7 +1581,11 @@ mod tests {
                 options: PacingOptions::default(),
                 timer_note: String::new(),
             },
-            Preferences { session, store },
+            Preferences {
+                session,
+                store,
+                game_file: None,
+            },
         );
         let mut app = app;
         // A test writes no savestate or bundle to disk; the tool tests put memory in its place.
@@ -1507,6 +1599,23 @@ mod tests {
 
     pub(super) fn rig(tag: &str) -> Rig {
         rig_with(tag, PlayerSettings::default())
+    }
+
+    #[test]
+    fn a_game_with_its_own_settings_keeps_the_edits_in_its_file() {
+        let mut rig = rig("own-file");
+        let file = rig.path.with_file_name("alpha.ini");
+        rig.app.game_file = Some(file.clone());
+        rig.app.session.adopt(PlayerSettings {
+            master_volume: 30,
+            ..Default::default()
+        });
+        rig.app.save_settings();
+        assert!(!rig.path.exists(), "the player's own file is not written");
+        assert_eq!(
+            PlayerSettings::load_override(&PlayerSettings::default(), &file).master_volume,
+            30
+        );
     }
 
     #[test]
@@ -1611,7 +1720,7 @@ mod tests {
         )
     }
 
-    /// Where `button` of the open Quick Actions strip is.
+    /// Where `button` of the open quick bar island is.
     fn quick_button(app: &DesktopApp, button: wolf_host_ui::QuickButton) -> (f64, f64) {
         let layout = app.session.quick_bar_layout(WINDOW.0, WINDOW.1);
         let (_, at) = layout
@@ -1642,7 +1751,7 @@ mod tests {
 
         let ctrl = quick_button(app, wolf_host_ui::QuickButton::Key(QuickKey::Ctrl));
         assert!(app.quick_bar_touch(2, TouchPhase::Started, ctrl, WINDOW));
-        // Its moves and its lift are the pill's, wherever they go.
+        // Its moves and its lift are the island's, wherever they go.
         assert!(app.quick_bar_touch(2, TouchPhase::Moved, (10.0, 10.0), WINDOW));
         app.run_ticks(1, Instant::now());
         assert!(
@@ -1659,7 +1768,7 @@ mod tests {
                 .keys
                 .is_held(wolf_core::key_input::DIK_LCONTROL)
         );
-        // A finger off the pill is the game's.
+        // A finger off the island is the game's.
         assert!(!app.quick_bar_touch(3, TouchPhase::Started, (10.0, 10.0), WINDOW));
         assert!(!app.quick_bar_touch(3, TouchPhase::Ended, (10.0, 10.0), WINDOW));
     }
@@ -1693,15 +1802,68 @@ mod tests {
 
         app.cursor = Some(quick_button(app, wolf_host_ui::QuickButton::Settings));
         assert!(app.quick_bar_mouse(true, WINDOW));
-        assert!(app.session.is_open());
+        assert!(!app.session.is_open(), "the release acts");
         assert!(app.quick_bar_mouse(false, WINDOW));
-        assert!(app.session.is_open(), "the release opens nothing else");
+        assert!(app.session.is_open());
 
-        // Off the pill, the button is not the pill's.
+        // Off the island, the button is not the island's.
         app.session.close();
         app.cursor = Some((10.0, 10.0));
         assert!(!app.quick_bar_mouse(true, WINDOW));
         assert!(!app.quick_bar_mouse(false, WINDOW));
+    }
+
+    /// A game on a PC whose pointer has moved to `to` from a little above it.
+    fn pointed_at(app: &mut DesktopApp, to: (f64, f64), now: Instant) {
+        app.quick_bar_reveal(Some((to.0, to.1 - 1.0)), to, WINDOW, now);
+    }
+
+    #[test]
+    fn a_pointer_moving_near_the_top_shows_the_handle_for_two_seconds() {
+        let mut rig = rig("quick-reveal");
+        let app = &mut rig.app;
+        app.sync_quick_bar();
+        let now = Instant::now();
+        assert!(!app.session.quick_bar_shown(), "nothing at the start");
+        app.quick_bar_reveal(None, (600.0, 10.0), WINDOW, now);
+        app.quick_bar_reveal(Some((600.0, 10.0)), (600.0, 10.0), WINDOW, now);
+        assert!(!app.session.quick_bar_shown(), "nor for a still pointer");
+        pointed_at(app, (600.0, 500.0), now);
+        assert!(!app.session.quick_bar_shown(), "nor lower down");
+
+        pointed_at(app, (100.0, 10.0), now);
+        assert!(app.session.quick_bar_shown());
+        let later = now + Duration::from_millis(1500);
+        pointed_at(app, (600.0, 500.0), later);
+        assert!(app.expire_quick_reveal(later).is_some(), "not yet");
+        assert!(app.session.quick_bar_shown());
+        assert_eq!(app.expire_quick_reveal(now + Duration::from_secs(2)), None);
+        assert!(!app.session.quick_bar_shown());
+    }
+
+    #[test]
+    fn a_click_beside_the_revealed_handle_reaches_the_game() {
+        let mut rig = rig("quick-beside");
+        let app = &mut rig.app;
+        app.sync_quick_bar();
+        pointed_at(app, (600.0, 10.0), Instant::now());
+        let tab = app.session.quick_bar_layout(WINDOW.0, WINDOW.1).bounds;
+        let (x, y) = middle_of(tab);
+        for beside in [
+            (f64::from(tab.x) - 2.0, y),
+            (f64::from(tab.x + tab.width as i32) + 2.0, y),
+            (x, f64::from(tab.y + tab.height as i32) + 2.0),
+        ] {
+            app.cursor = Some(beside);
+            assert!(!app.quick_bar_mouse(true, WINDOW), "{beside:?}");
+        }
+        app.cursor = Some((x, y));
+        assert!(app.quick_bar_mouse(true, WINDOW), "the handle takes it");
+        assert!(app.quick_bar_mouse(false, WINDOW));
+        assert!(app.session.quick_bar().is_expanded());
+        // Open, it stays until closed.
+        app.expire_quick_reveal(Instant::now() + Duration::from_secs(60));
+        assert!(app.session.quick_bar_shown());
     }
 
     #[test]
@@ -1769,6 +1931,37 @@ mod tests {
         assert_eq!(next_window_scale(1, base, hd, 1.5), 1, "2x is 1920x1440");
         assert_eq!(next_window_scale(1, base, Some((2560, 1600)), 1.25), 2);
         assert_eq!(next_window_scale(2, (320, 240), hd, 1.0), 3);
+    }
+
+    #[test]
+    fn a_panel_opens_from_the_game_and_the_key_that_closes_it_is_not_the_games() {
+        let mut rig = rig("panel");
+        let app = &mut rig.app;
+        app.input_map
+            .handle_key(PhysicalKey::Code(KeyCode::Enter), ElementState::Pressed);
+        app.on_mouse_input(ElementState::Pressed, winit::event::MouseButton::Back);
+        assert_eq!(app.session.panel(), Some(PlayPanelKind::Messages));
+        assert!(app.session.freezes_game());
+        assert!(
+            !app.input_map.snapshot.action,
+            "opening lets go of held keys"
+        );
+        assert!(key(app, KeyCode::KeyZ));
+        assert!(key(app, KeyCode::Escape));
+        assert_eq!(app.session.panel(), None);
+        assert!(!app.input_map.snapshot.cancel);
+
+        // Its own key closes it too, and so does the settings' key.
+        assert!(app.open_panel_from_game(PlayPanelKind::Messages));
+        assert!(key(app, KeyCode::PageUp));
+        assert_eq!(app.session.panel(), None);
+        assert!(app.open_panel_from_game(PlayPanelKind::Messages));
+        assert!(key(app, KeyCode::F2));
+        assert_eq!(app.session.panel(), None);
+        assert!(!app.session.is_open());
+
+        // This run keeps no moments: the press stays the game's.
+        assert!(!app.open_panel_from_game(PlayPanelKind::SaveAnywhere));
     }
 
     #[test]

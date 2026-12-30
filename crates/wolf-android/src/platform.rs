@@ -13,7 +13,9 @@ pub struct AndroidPlatform {
     /// Where the SoundFont of a game's MIDI music is looked for besides the game's own files.
     pub soundfonts: SoundFontPlan,
     /// The device locale's language; Japanese when it is not known.
-    pub language: wolf_core::SystemLanguage,
+    pub language: std::cell::Cell<wolf_core::SystemLanguage>,
+    /// The device's local time, in seconds east of UTC.
+    pub utc_offset: i32,
 }
 
 impl AndroidPlatform {
@@ -21,22 +23,37 @@ impl AndroidPlatform {
     pub fn new(soundfonts: SoundFontPlan) -> Self {
         Self {
             soundfonts,
-            language: wolf_core::SystemLanguage::default(),
+            language: std::cell::Cell::default(),
+            utc_offset: 0,
         }
     }
 
     /// This platform on a device of the locale language `language` (`ja`, `en`), if it
     /// says one.
     #[must_use]
-    pub fn with_locale(mut self, language: Option<&str>) -> Self {
-        self.language = wolf_core::SystemLanguage::from_locale_name(language.unwrap_or_default());
+    pub fn with_locale(self, language: Option<&str>) -> Self {
+        self.follow_locale(language);
         self
+    }
+
+    /// Takes the device's locale language anew, as when the player changes it while the app
+    /// runs: for the games started from now on and for the app's own menus.
+    pub fn follow_locale(&self, language: Option<&str>) {
+        let language = language.unwrap_or_default();
+        self.language
+            .set(wolf_core::SystemLanguage::from_locale_name(language));
+        // The app's own menus follow the system too, unless the settings say otherwise.
+        wolf_text::set_system_language(language);
     }
 }
 
 impl SessionPlatform for AndroidPlatform {
+    fn utc_offset_seconds(&self) -> i32 {
+        self.utc_offset
+    }
+
     fn system_language(&self) -> wolf_core::SystemLanguage {
-        self.language
+        self.language.get()
     }
 
     fn audio(&self, request: AudioRequest<'_>) -> GameAudio {

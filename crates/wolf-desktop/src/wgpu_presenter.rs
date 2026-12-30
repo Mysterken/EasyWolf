@@ -19,10 +19,12 @@ use wolf_host::{
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
+use wolf_host::pipeline_cache::PipelineCacheFile;
+
 use crate::options::{PacingOptions, PresentModeChoice, RendererChoice, TickSource};
 use crate::overlay_pass::OverlayPass;
 use crate::pacing_session::PresentTiming;
-use crate::pipeline_cache::PipelineCacheFile;
+use crate::templates::{CacheOs, user_cache_dir};
 
 /// Why the GPU pipeline could not be set up.
 #[derive(Debug)]
@@ -282,6 +284,28 @@ fn backend_order(windows: bool) -> &'static [wgpu::Backends] {
         ]
     } else {
         &[wgpu::Backends::PRIMARY, wgpu::Backends::GL]
+    }
+}
+
+/// The descriptors the player's bind groups can hold at once, far above what a 2D scene uses.
+/// Direct3D 12 sets the video memory for all of them aside when the device opens, and wgpu's
+/// default of a million takes tens of mebibytes.
+const DEVICE_BINDINGS: u32 = 16_384;
+
+/// The size of the video memory blocks textures and buffers are cut from: a player holds little,
+/// and a larger block is mostly left empty.
+const MEMORY_BLOCK: u64 = 4 << 20;
+
+fn device_limits(adapter: wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_non_sampler_bindings: DEVICE_BINDINGS,
+        ..wgpu::Limits::downlevel_defaults().using_resolution(adapter)
+    }
+}
+
+fn memory_hints() -> wgpu::MemoryHints {
+    wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: MEMORY_BLOCK..MEMORY_BLOCK,
     }
 }
 
@@ -905,6 +929,18 @@ impl DisplayPass {
     }
 }
 
+/// The pipelines kept in the user's cache directory, for the scene renderer and this presenter's
+/// two passes.
+fn open_pipeline_cache(
+    device: &wgpu::Device,
+    adapter: &wgpu::AdapterInfo,
+) -> Option<PipelineCacheFile> {
+    let env = |name: &str| std::env::var(name).ok();
+    let folder = user_cache_dir(CacheOs::current(), &env)?.join("pipelines");
+    let passes = [include_str!("display.wgsl"), include_str!("overlay.wgsl")];
+    PipelineCacheFile::open(device, adapter, &folder, &passes)
+}
+
 /// Presents the engine's frame through `wgpu`: Vulkan, Metal or DirectX 12,
 /// else OpenGL.
 pub struct WgpuPresenter {
@@ -975,8 +1011,8 @@ impl WgpuPresenter {
             required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
             // Downlevel limits run everywhere; the texture size limit is
             // raised to what the adapter has so 4K surfaces configure.
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            required_limits: device_limits(adapter.limits()),
+            memory_hints: memory_hints(),
             ..Default::default()
         }))
         .map_err(|e| init_error("request device", e))?;
@@ -1008,7 +1044,7 @@ impl WgpuPresenter {
         };
         surface.configure(&device, &config);
         let adapter_info = adapter.get_info();
-        let pipeline_cache = PipelineCacheFile::open_default(&device, &adapter_info);
+        let pipeline_cache = open_pipeline_cache(&device, &adapter_info);
         let cache = pipeline_cache.as_ref().map(PipelineCacheFile::cache);
         let display = DisplayPass::new(&device, format, settings.look, cache);
         let overlay = OverlayPass::new(&device, format, cache);
@@ -1281,6 +1317,20 @@ mod tests {
         let mut info = wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan);
         info.name = name.to_owned();
         info
+    }
+
+    #[test]
+    fn the_device_sets_no_video_memory_aside_for_what_a_2d_scene_never_binds() {
+        let limits = device_limits(wgpu::Limits::default());
+        assert_eq!(limits.max_non_sampler_bindings, DEVICE_BINDINGS);
+        assert!(limits.max_non_sampler_bindings <= 16_384);
+        let wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: blocks,
+        } = memory_hints()
+        else {
+            panic!("the memory block size is chosen here");
+        };
+        assert!(blocks.end <= 4 << 20);
     }
 
     #[test]

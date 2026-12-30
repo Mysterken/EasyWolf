@@ -2,8 +2,8 @@
 #
 # Builds the browser client into crates/wolf-web/pkg/ and, given a WOLF Data
 # folder, links it as crates/wolf-web/game/Data with the manifest the page
-# fetches it by (game/manifest.json). Audio the client cannot play (WAV, MP3),
-# SoundFonts and the editor's AutoBackup folders are left out of the manifest.
+# fetches it by (game/manifest.json). SoundFonts (one is linked on its own,
+# below) and the editor's AutoBackup folders are left out of the manifest.
 #
 # MIDI music needs a SoundFont, linked as game/soundfont.sf2: the first of
 # EASYWOLF_SOUNDFONT, a *.sf2 in the game folder (DATA_DIR/..), one in
@@ -18,7 +18,11 @@
 # EASYWOLF_SITE_URL (https://example.com/play) makes the preview image an
 # absolute URL, which most scrapers need.
 #
-# Usage: crates/wolf-web/build.sh [DATA_DIR]
+# Save files are left out of the folder and of its manifest, and named, unless
+# --include-saves (or EASYWOLF_PACK_INCLUDE_SAVES) asks for them; EasyWolf's
+# own files and keys always are (tools/release_files.py, which needs python3).
+#
+# Usage: crates/wolf-web/build.sh [DATA_DIR [--include-saves]]
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the
 # version of the wasm-bindgen crate in Cargo.lock.
 set -eu
@@ -55,6 +59,10 @@ echo "built $here/pkg (version $version)"
 if [ $# -eq 0 ]; then
     exit 0
 fi
+include_saves=
+if [ "${2:-}" = --include-saves ]; then
+    include_saves=$2
+fi
 data=$(cd "$1" && pwd)
 mkdir -p "$here/game"
 if [ -e "$here/game/Data" ] && [ ! -L "$here/game/Data" ]; then
@@ -62,17 +70,34 @@ if [ -e "$here/game/Data" ] && [ ! -L "$here/game/Data" ]; then
     exit 1
 fi
 rm -f "$here/game/Data"
-ln -s "$data" "$here/game/Data"
+# A folder holding saves or private files is served through links to the other
+# files, so that neither the page nor its manifest has them.
+mkdir -p "$target_dir"
+served=$(cd "$target_dir" && pwd)/easywolf-web-data
+python3 "$root/tools/release_files.py" "$data" "$served" $include_saves
+[ -d "$served" ] || served=$data
+ln -s "$served" "$here/game/Data"
 # The Data-relative paths as JSON strings, sorted, with \ and " escaped.
 paths=$(
-    cd "$data" && find -L . -type f \
-        ! -iname '*.wav' ! -iname '*.mp3' ! -iname '*.sf2' \
+    cd "$served" && find -L . -type f \
+        ! -iname '*.sf2' \
         ! -path '*/AutoBackup*' \
         | sed 's|^\./||' | LC_ALL=C sort \
         | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/.*/"&"/'
 )
 printf '[%s]\n' "$(printf '%s' "$paths" | paste -sd, -)" > "$here/game/manifest.json"
 count=$(printf '%s' "$paths" | grep -c . || true)
+# A hash of each listed file's bytes, which the page puts in the file's address:
+# a browser keeps the files between visits and never takes an old copy for a new
+# one.
+python3 - "$served" "$here/game" <<'PY'
+import hashlib, json, pathlib, sys
+
+data, game = map(pathlib.Path, sys.argv[1:])
+paths = json.loads((game / "manifest.json").read_text(encoding="utf-8"))
+versions = {p: hashlib.sha256((data / p).read_bytes()).hexdigest()[:16] for p in paths}
+(game / "versions.json").write_text(json.dumps(versions), encoding="utf-8")
+PY
 echo "linked $data as $here/game/Data; $count files in game/manifest.json"
 
 # The SoundFont for MIDI music, as the desktop client finds it.

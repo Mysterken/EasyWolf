@@ -1,6 +1,8 @@
 //! The icon embedded in a Windows executable's PE resources (`RT_GROUP_ICON` +
 //! `RT_ICON`), read without running or loading the executable.
 
+use std::io::{Read, Seek, SeekFrom};
+
 /// `RT_ICON` and `RT_GROUP_ICON` resource type ids.
 const RT_ICON: u32 = 3;
 const RT_GROUP_ICON: u32 = 14;
@@ -8,6 +10,10 @@ const RT_GROUP_ICON: u32 = 14;
 const SUBDIRECTORY: u32 = 0x8000_0000;
 /// An `.ico` stream with one image: the 6-byte header and one 16-byte entry.
 const ICO_HEADER_LEN: usize = 22;
+/// The start of a file that holds the headers of any image a linker writes.
+const HEAD_LEN: u64 = 4096;
+/// The longest resource section read on its own; a longer one is read with the whole file.
+const MAX_SECTION_LEN: u32 = 64 << 20;
 
 /// `base + delta`, `None` when the offset does not fit a `usize`.
 fn plus(base: usize, delta: usize) -> Option<usize> {
@@ -26,17 +32,16 @@ pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     ))
 }
 
-/// The resource section of a PE image: maps RVAs to file offsets.
-pub(crate) struct Resources<'a> {
-    bytes: &'a [u8],
-    /// `(virtual_address, extent, pointer_to_raw_data)` per section.
-    sections: Vec<(u32, u32, u32)>,
-    /// File offset of the resource directory root.
-    root: usize,
+/// What the headers of a PE image say of where its resources are.
+struct Headers {
+    /// `(virtual_address, extent, pointer_to_raw_data, size_of_raw_data)` per section.
+    sections: Vec<(u32, u32, u32, u32)>,
+    /// The address of the resource directory root.
+    resources: u32,
 }
 
-impl<'a> Resources<'a> {
-    pub(crate) fn parse(bytes: &'a [u8]) -> Option<Self> {
+impl Headers {
+    fn parse(bytes: &[u8]) -> Option<Self> {
         let pe = usize::try_from(u32_at(bytes, 0x3c)?).ok()?;
         if bytes.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
             return None;
@@ -66,24 +71,55 @@ impl<'a> Resources<'a> {
                     u32_at(bytes, plus(at, 12)?)?,
                     virtual_size.max(raw_size),
                     u32_at(bytes, plus(at, 20)?)?,
+                    raw_size,
                 ))
             })
             .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            sections,
+            resources: rva,
+        })
+    }
+
+    /// The section that holds the address `rva`, and where in it that address is.
+    fn section_of(&self, rva: u32) -> Option<((u32, u32, u32, u32), u32)> {
+        self.sections.iter().find_map(|&section| {
+            let delta = rva.checked_sub(section.0)?;
+            (delta < section.1).then_some((section, delta))
+        })
+    }
+}
+
+/// The resource section of a PE image: maps RVAs to offsets in `bytes`.
+pub(crate) struct Resources<'a> {
+    bytes: &'a [u8],
+    /// Where in the file `bytes` begins.
+    base: u32,
+    headers: Headers,
+    /// Offset of the resource directory root.
+    root: usize,
+}
+
+impl<'a> Resources<'a> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> Option<Self> {
+        Self::within(Headers::parse(bytes)?, bytes, 0)
+    }
+
+    /// The resources `headers` place, `bytes` being the file from the offset `base` on.
+    fn within(headers: Headers, bytes: &'a [u8], base: u32) -> Option<Self> {
         let mut resources = Self {
             bytes,
-            sections,
+            base,
+            headers,
             root: 0,
         };
-        resources.root = resources.file_offset(rva)?;
+        resources.root = resources.file_offset(resources.headers.resources)?;
         Some(resources)
     }
 
     fn file_offset(&self, rva: u32) -> Option<usize> {
-        let (raw, delta) = self.sections.iter().find_map(|&(va, extent, raw)| {
-            let delta = rva.checked_sub(va)?;
-            (delta < extent).then_some((raw, delta))
-        })?;
-        usize::try_from(raw.checked_add(delta)?).ok()
+        let (section, delta) = self.headers.section_of(rva)?;
+        usize::try_from(section.2.checked_add(delta)?.checked_sub(self.base)?).ok()
     }
 
     /// The directory at `offset` (from the root) entry for `id`, or the first
@@ -125,7 +161,44 @@ impl<'a> Resources<'a> {
 /// The first icon of a PE image, as a standalone single-image `.ico` stream.
 /// `None` when `bytes` is not a PE image or has no readable icon resource.
 pub fn extract_pe_icon(bytes: &[u8]) -> Option<Vec<u8>> {
-    let resources = Resources::parse(bytes)?;
+    icon_of(&Resources::parse(bytes)?)
+}
+
+/// [`extract_pe_icon`] of the executable `file` holds, reading its headers and its resource
+/// section and nothing else, which is a small part of a game's executable. A file laid out
+/// in another way is read whole.
+pub fn extract_pe_icon_from(file: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    file.by_ref().take(HEAD_LEN).read_to_end(&mut head).ok()?;
+    if !head.starts_with(b"MZ") {
+        return None;
+    }
+    if let Some(icon) = icon_of_section(&head, file) {
+        return Some(icon);
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    extract_pe_icon(&bytes)
+}
+
+/// The icon read from the resource section alone, the headers being in `head`.
+fn icon_of_section(head: &[u8], file: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
+    let headers = Headers::parse(head)?;
+    let ((_, _, raw, len), _) = headers.section_of(headers.resources)?;
+    if len > MAX_SECTION_LEN {
+        return None;
+    }
+    file.seek(SeekFrom::Start(u64::from(raw))).ok()?;
+    let mut section = Vec::new();
+    file.by_ref()
+        .take(u64::from(len))
+        .read_to_end(&mut section)
+        .ok()?;
+    icon_of(&Resources::within(headers, &section, raw)?)
+}
+
+fn icon_of(resources: &Resources<'_>) -> Option<Vec<u8>> {
     // GRPICONDIR (6 bytes) then the first GRPICONDIRENTRY (14 bytes).
     let group = resources.payload(RT_GROUP_ICON, None)?;
     if u16_at(group, 4)? == 0 {
@@ -239,6 +312,42 @@ mod tests {
         assert_eq!(u32::from_le_bytes(ico[14..18].try_into().unwrap()), 5);
         assert_eq!(u32::from_le_bytes(ico[18..22].try_into().unwrap()), 22);
         assert_eq!(&ico[22..], &payload);
+    }
+
+    /// Counts the bytes read through it.
+    struct Counted<'a>(std::io::Cursor<&'a [u8]>, usize);
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.0.read(into)?;
+            self.1 += read;
+            Ok(read)
+        }
+    }
+
+    impl Seek for Counted<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_large_executable_is_read_only_where_its_icon_is() {
+        let mut pe = synthetic_pe(&[9, 8, 7], 32, 32);
+        let whole = extract_pe_icon(&pe);
+        pe.resize(8 << 20, 0);
+        let mut file = Counted(std::io::Cursor::new(&pe), 0);
+        assert_eq!(extract_pe_icon_from(&mut file), whole);
+        assert!(file.1 < 64 << 10, "read {} bytes", file.1);
+    }
+
+    #[test]
+    fn a_file_reads_as_its_bytes_do() {
+        let pe = synthetic_pe(&[1, 2, 3], 16, 16);
+        for len in 0..=pe.len() {
+            let mut file = std::io::Cursor::new(&pe[..len]);
+            assert_eq!(extract_pe_icon_from(&mut file), extract_pe_icon(&pe[..len]));
+        }
     }
 
     #[test]

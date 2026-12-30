@@ -41,12 +41,16 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 use wolf_host::{
     FilterMode, LayerRect, LayerSlide, LayerUpload, OverlayLayer, PortraitPosition, ScaleMode,
     VsyncMode,
 };
+
+use wolf_host::pipeline_cache::PipelineCacheFile;
 use wolf_render::FrameBuffer;
 use wolf_render::gpu::GpuRenderer;
 
@@ -253,6 +257,15 @@ fn bind_group_layout(
     })
 }
 
+/// Where the compiled pipelines are kept; unset (tests), they are compiled every run.
+static PIPELINE_FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keeps the pipelines the GPU driver compiles in `folder`, for the presenters made after this.
+#[cfg_attr(not(all(target_os = "android", feature = "entry")), allow(dead_code))]
+pub(crate) fn set_pipeline_folder(folder: PathBuf) {
+    let _ = PIPELINE_FOLDER.set(folder);
+}
+
 /// A pipeline drawing a quad with `source` (`vs_main`, `fs_main`) into targets of `format`.
 fn quad_pipeline(
     device: &wgpu::Device,
@@ -261,6 +274,7 @@ fn quad_pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -294,7 +308,7 @@ fn quad_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -531,7 +545,11 @@ struct PicturePass {
 }
 
 impl PicturePass {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout =
             picture_bind_group_layout(device, "picture layout", size_of::<FrameUniforms>());
         let pipeline = quad_pipeline(
@@ -541,6 +559,7 @@ impl PicturePass {
             &layout,
             target,
             None,
+            cache,
         );
         Self {
             pipeline,
@@ -652,8 +671,13 @@ impl MaskStore for PadTextures<'_> {
 
     fn create(&mut self, rect: PixelRect, mask: &[u8]) -> PadImage {
         let size = (rect.width, rect.height);
-        let texture = create_texture(self.device, "hud mask", size, wgpu::TextureFormat::Rg8Unorm);
-        write_texture(self.queue, &texture, size, 2, mask);
+        let texture = create_texture(
+            self.device,
+            "hud mask",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        write_texture(self.queue, &texture, size, 4, mask);
         let uniforms = uniform_buffer(self.device, "hud uniforms", size_of::<HudUniforms>());
         #[allow(clippy::cast_precision_loss)]
         let data = HudUniforms {
@@ -686,7 +710,7 @@ impl MaskStore for PadTextures<'_> {
             width: area.width,
             height: area.height,
         };
-        write_region(self.queue, texture, rect, 2, mask);
+        write_region(self.queue, texture, rect, 4, mask);
     }
 
     fn stick(&mut self, stick: &Stick) -> PadImage {
@@ -727,7 +751,11 @@ struct HudOverlay {
 }
 
 impl HudOverlay {
-    fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let layout = bind_group_layout(device, "hud layout", size_of::<HudUniforms>());
         let pipeline = quad_pipeline(
             device,
@@ -736,6 +764,7 @@ impl HudOverlay {
             &layout,
             target,
             Some(premultiplied_blend()),
+            cache,
         );
         let stick_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stick layout"),
@@ -757,6 +786,7 @@ impl HudOverlay {
             &stick_layout,
             target,
             Some(premultiplied_blend()),
+            cache,
         );
         Self {
             pipeline,
@@ -895,8 +925,6 @@ pub struct GpuPresenter {
     game_rgb: bool,
     /// The frame, packed for upload; kept to be reused.
     bytes: Vec<u8>,
-    /// The launcher's pixels, as the scene draws them; empty outside the launcher.
-    launcher_pixels: Vec<u32>,
     /// Frames in a row for which the surface was outdated or lost.
     lost_frames: u32,
     /// Frames in a row that failed otherwise.
@@ -905,10 +933,14 @@ pub struct GpuPresenter {
     scale_mode: ScaleMode,
     /// Where the game's frame sits on a portrait screen (the player's portrait position).
     portrait_position: PortraitPosition,
+    /// The row the game starts at or below on an upright screen, under the quick bar's handle.
+    game_top: u32,
     /// How the game's frame is sampled (the player's filter mode).
     filter_mode: FilterMode,
     /// The present modes the surface offers.
     supported_modes: Vec<wgpu::PresentMode>,
+    /// The pipelines the driver compiled, kept between runs ([`set_pipeline_folder`]).
+    pipeline_cache: Option<PipelineCacheFile>,
     /// The backend, device and surface format, for the log.
     summary: String,
 }
@@ -968,12 +1000,15 @@ impl GpuPresenter {
         let info = adapter.get_info();
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wolf-android"),
-            required_features: wgpu::Features::empty(),
+            // Keeps what the driver compiled for the next run, where it can.
+            required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
             // Downlevel limits run everywhere; the texture size limit is
             // raised to what the adapter has so the foldable's 2344 pixels
             // fit (the downlevel limit is 2048).
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::default(),
+            // A player holds few textures: blocks sized for a large renderer would
+            // be left mostly empty.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| init_error("request device", e))?;
@@ -1015,9 +1050,19 @@ impl GpuPresenter {
             // sRGB as before: the frame's bytes are sRGB already, no wide-gamut or HDR output.
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let pass = PicturePass::new(&device, format);
-        let hud = HudOverlay::new(&device, format);
-        let layer = LayerOverlay::new(&device, format);
+        let pipeline_cache = PIPELINE_FOLDER.get().and_then(|folder| {
+            let passes = [
+                include_str!("frame.wgsl"),
+                include_str!("hud.wgsl"),
+                include_str!("stick.wgsl"),
+                include_str!("layer.wgsl"),
+            ];
+            PipelineCacheFile::open(&device, &info, folder, &passes)
+        });
+        let cache = pipeline_cache.as_ref().map(PipelineCacheFile::cache);
+        let pass = PicturePass::new(&device, format, cache);
+        let hud = HudOverlay::new(&device, format, cache);
+        let layer = LayerOverlay::new(&device, format, cache);
         Ok(Self {
             surface,
             window: window.clone(),
@@ -1028,16 +1073,17 @@ impl GpuPresenter {
             pass,
             hud,
             layer,
+            pipeline_cache,
             game: None,
             launcher: None,
             uploaded: None,
             game_rgb: false,
             bytes: Vec::new(),
-            launcher_pixels: Vec::new(),
             lost_frames: 0,
             failed_frames: 0,
             scale_mode: ScaleMode::default(),
             portrait_position: PortraitPosition::default(),
+            game_top: 0,
             filter_mode: FilterMode::default(),
             supported_modes: capabilities.present_modes,
             summary: format!(
@@ -1054,13 +1100,15 @@ impl GpuPresenter {
 
     /// Shows the game's frame placed by `scale` (and, on a portrait screen, by `portrait`) and
     /// sampled by `filter` from the next frame on (the library screen is always shown one to
-    /// one). Cheap when nothing changed.
+    /// one), starting no higher than row `top` where there is room. Cheap when nothing changed.
     pub fn set_display(
         &mut self,
         scale: ScaleMode,
         portrait: PortraitPosition,
         filter: FilterMode,
+        top: u32,
     ) {
+        self.game_top = top;
         self.scale_mode = scale;
         self.portrait_position = portrait;
         self.filter_mode = filter;
@@ -1131,10 +1179,9 @@ impl GpuPresenter {
         if !self.configured || frame.width == 0 || frame.height == 0 {
             return Outcome::Skipped;
         }
-        // The launcher's screen-sized pixels are not needed while a game runs.
+        // The launcher's screen-sized texture is not needed while a game runs.
         if self.launcher.is_some() {
             self.launcher = None;
-            self.launcher_pixels = Vec::new();
         }
         let size = (frame.width, frame.height);
         // A new filter is a new sampler, which the pictures' bind groups hold: they are made again.
@@ -1166,7 +1213,27 @@ impl GpuPresenter {
     /// The hardware scene rasterizer on this presenter's own device: a host
     /// drawing its frames with it is presented by [`Self::present_scene`], a copy in VRAM.
     pub fn scene_renderer(&self) -> GpuRenderer {
-        GpuRenderer::new(&self.device, &self.queue)
+        GpuRenderer::new_with_cache(&self.device, &self.queue, self.cache())
+    }
+
+    /// [`Self::scene_renderer`], to be run on another thread.
+    pub fn scene_renderer_builder(&self) -> impl FnOnce() -> GpuRenderer + Send + use<> {
+        let (device, queue, cache) = (self.device.clone(), self.queue.clone(), self.cache());
+        move || GpuRenderer::new_with_cache(&device, &queue, cache)
+    }
+
+    fn cache(&self) -> Option<wgpu::PipelineCache> {
+        self.pipeline_cache
+            .as_ref()
+            .map(|file| file.cache().clone())
+    }
+
+    /// Writes the pipelines compiled so far, on a thread of its own, when they differ from
+    /// what the file holds. Nothing without a pipeline cache.
+    pub fn save_pipeline_cache(&mut self) {
+        if let Some(file) = &mut self.pipeline_cache {
+            file.save();
+        }
     }
 
     /// [`Self::present_game`] for a frame the scene renderer drew (`frame`, its output, of the
@@ -1185,7 +1252,6 @@ impl GpuPresenter {
         }
         if self.launcher.is_some() {
             self.launcher = None;
-            self.launcher_pixels = Vec::new();
         }
         if self.pass.set_filter(&self.device, self.filter_mode) {
             self.game = None;
@@ -1237,18 +1303,16 @@ impl GpuPresenter {
         let size = (self.config.width, self.config.height);
         // Whatever game comes next is not the one whose frame the game texture holds.
         self.uploaded = None;
-        self.launcher_pixels
-            .resize(size.0 as usize * size.1 as usize, 0);
-        scene.draw(&mut self.launcher_pixels, size.0, size.1);
         let picture = self
             .pass
             .picture(&self.device, &mut self.launcher, "launcher screen", size);
+        // The launcher's own buffer, red first: no second frame is made of it.
         write_texture(
             &self.queue,
             &picture.texture,
             size,
             4,
-            bytemuck::cast_slice(&self.launcher_pixels),
+            scene.frame_bytes(size.0, size.1),
         );
         self.hud.images.clear();
         self.layer.update(&self.device, &self.queue, layer, size);
@@ -1259,16 +1323,24 @@ impl GpuPresenter {
     fn draw(&mut self, shown: Shown, source: (u32, u32), logical: (u32, u32)) -> Outcome {
         let target = (self.config.width, self.config.height);
         // The library screen is drawn at the screen's size and shown as it is.
-        let (scale, portrait, filter) = match shown {
-            Shown::Game => (self.scale_mode, self.portrait_position, self.filter_mode),
+        let (scale, portrait, filter, top) = match shown {
+            Shown::Game => (
+                self.scale_mode,
+                self.portrait_position,
+                self.filter_mode,
+                self.game_top,
+            ),
             Shown::Launcher => (
                 ScaleMode::AspectFit,
                 PortraitPosition::Center,
                 FilterMode::Nearest,
+                0,
             ),
         };
-        let rgb = shown == Shown::Game && self.game_rgb;
+        // The launcher's frame holds red first, a game's packed one blue first.
+        let rgb = shown == Shown::Launcher || self.game_rgb;
         let uniforms = FrameUniforms::new(source, target, scale, portrait)
+            .with_top(top)
             .with_filter(filter)
             .with_rgb(rgb)
             .with_logical_source(logical);

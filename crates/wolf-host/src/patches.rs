@@ -19,6 +19,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use wolf_text::tr;
 
 use crate::files::{DirFiles, GameFiles, LayeredFiles};
 use crate::import::{
@@ -216,30 +217,16 @@ pub enum PatchError {
 impl fmt::Display for PatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotAPatch { archives: 0 } => f.write_str(
-                "This does not look like a patch: it holds no file for the game's Data folder. \
-                 Pick a folder or a .zip with a Data folder in it.",
-            ),
-            Self::NotAPatch { .. } => f.write_str(
-                "This does not look like a patch: it holds no loose file for the game's Data \
-                 folder, and a .wolf archive cannot be used as a patch.",
-            ),
-            Self::UnsafeName(name) => write!(
-                f,
-                "The patch was refused: \"{name}\" points outside the patch. Nothing was added."
-            ),
-            Self::TooManyFiles => write!(
-                f,
-                "That holds more than {MAX_ENTRIES} files. Pick the patch's own folder."
-            ),
-            Self::NoSpace { needed, free } => write!(
-                f,
-                "Not enough free space: the patch needs {} and {} is free.",
+            Self::NotAPatch { archives: 0 } => f.write_str(tr::messages_patch_no_data()),
+            Self::NotAPatch { .. } => f.write_str(tr::messages_patch_only_archives()),
+            Self::UnsafeName(name) => f.write_str(&tr::messages_patch_outside(name)),
+            Self::TooManyFiles => f.write_str(&tr::messages_patch_too_many(MAX_ENTRIES)),
+            Self::NoSpace { needed, free } => f.write_str(&tr::messages_patch_no_space(
                 size_text(*needed),
-                size_text(*free)
-            ),
-            Self::Cancelled => f.write_str("Cancelled."),
-            Self::Failed(why) => write!(f, "The patch could not be added: {why}"),
+                size_text(*free),
+            )),
+            Self::Cancelled => f.write_str(tr::messages_cancelled()),
+            Self::Failed(why) => f.write_str(&tr::messages_patch_not_added(why)),
         }
     }
 }
@@ -453,40 +440,24 @@ pub struct ImportedPatch {
 impl ImportedPatch {
     /// What the player is told: the patch added, and what of the pick was left out.
     pub fn summary(&self) -> String {
-        let mut text = format!(
-            "Added patch {} ({} file{}).",
-            self.entry.name,
-            self.files,
-            if self.files == 1 { "" } else { "s" }
-        );
+        let mut text = if self.files == 1 {
+            tr::messages_patch_added_one_file(&self.entry.name)
+        } else {
+            tr::messages_patch_added_files(&self.entry.name, self.files)
+        };
         let mut notes = Vec::new();
         if self.ignored_outside > 0 {
-            notes.push(format!(
-                "{} file{} outside the Data folder",
-                self.ignored_outside,
-                if self.ignored_outside == 1 { "" } else { "s" }
-            ));
+            notes.push(tr::messages_outside(self.ignored_outside));
         }
         if self.ignored_archives > 0 {
-            notes.push(format!(
-                "{} .wolf archive{} (a patch is loose files only)",
-                self.ignored_archives,
-                if self.ignored_archives == 1 { "" } else { "s" }
-            ));
+            notes.push(tr::messages_archives(self.ignored_archives));
         }
         if self.ignored_duplicates > 0 {
-            notes.push(format!(
-                "{} file{} named like another one",
-                self.ignored_duplicates,
-                if self.ignored_duplicates == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            ));
+            notes.push(tr::messages_namesakes(self.ignored_duplicates));
         }
         if !notes.is_empty() {
-            text.push_str(&format!(" Ignored {}.", notes.join(", ")));
+            text.push(' ');
+            text.push_str(&tr::messages_ignored(notes.join(", ")));
         }
         text
     }

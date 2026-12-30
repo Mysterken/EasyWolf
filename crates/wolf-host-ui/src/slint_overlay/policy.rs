@@ -5,6 +5,7 @@
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use wolf_host::pack_config::SettingsPolicy;
 use wolf_host::settings::PlayerSettings;
+use wolf_text::tr;
 
 use super::{SlintOverlay, index};
 use crate::accent;
@@ -13,10 +14,11 @@ use crate::settings_overlay::{KEY_CHOICES, Setting, SettingsTab, key_name};
 use crate::slint_ui::{Pal, SettingsModal, Shown, TabEntry};
 
 /// The rows of the modal that have a switch of their own in the component's `Shown` global.
-const SHOWN_ROWS: [Setting; 39] = [
+const SHOWN_ROWS: [Setting; 42] = [
     Setting::DpadStyle,
     Setting::PadLayout,
     Setting::LeftHanded,
+    Setting::ButtonLayout,
     Setting::PadOpacity,
     Setting::PadScale,
     Setting::Haptics,
@@ -38,6 +40,8 @@ const SHOWN_ROWS: [Setting; 39] = [
     Setting::ScaleMode,
     Setting::TextureFilter,
     Setting::UiSize,
+    Setting::ThemeMode,
+    Setting::MenuLanguage,
     Setting::DiagnosticHud,
     Setting::HudCorner,
     Setting::MasterVolume,
@@ -62,6 +66,7 @@ fn show_row(shown: &Shown<'_>, setting: Setting, on: bool) {
         Setting::DpadStyle => shown.set_dpad_style(on),
         Setting::PadLayout => shown.set_pad_layout(on),
         Setting::LeftHanded => shown.set_left_handed(on),
+        Setting::ButtonLayout => shown.set_button_layout(on),
         Setting::PadOpacity => shown.set_pad_opacity(on),
         Setting::PadScale => shown.set_pad_scale(on),
         Setting::Haptics => shown.set_haptics(on),
@@ -83,6 +88,8 @@ fn show_row(shown: &Shown<'_>, setting: Setting, on: bool) {
         Setting::ScaleMode => shown.set_scale_mode(on),
         Setting::TextureFilter => shown.set_texture_filter(on),
         Setting::UiSize => shown.set_ui_size(on),
+        Setting::ThemeMode => shown.set_theme_mode(on),
+        Setting::MenuLanguage => shown.set_menu_language(on),
         Setting::DiagnosticHud => shown.set_hud_mode(on),
         Setting::HudCorner => shown.set_hud_corner(on),
         Setting::MasterVolume => shown.set_master_volume(on),
@@ -120,7 +127,7 @@ pub(super) fn set_key_model(ui: &SettingsModal, codes: &[u32]) {
     let model: Vec<SharedString> = codes
         .iter()
         .map(|&code| match key_name(code) {
-            "" => SharedString::from(format!("Key {code}")),
+            "" => SharedString::from(tr::settings_key_number(code)),
             name => SharedString::from(name),
         })
         .collect();
@@ -182,7 +189,7 @@ impl SlintOverlay {
         shown.set_key_sub_label(Setting::KeySub.label_in(&self.policy).as_ref().into());
         let visible = |key: &str| self.policy.is_setting_visible(key);
         shown.set_portrait_position(visible("portrait_position"));
-        shown.set_theme_mode(visible("theme_mode"));
+        shown.set_send_correction(self.policy.preset() == wolf_host::pack_config::PackPreset::Full);
         shown.set_vsync_mode(visible("vsync_mode"));
         shown.set_frame_interpolation(visible("frame_interpolation"));
         shown.set_subpixel_scrolling(visible("subpixel_scrolling"));

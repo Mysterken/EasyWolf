@@ -276,7 +276,7 @@ fn keys_of(keys: &[Swipe]) -> String {
 
 /// Probes every text of the screen `host` shows.
 fn measure(host: &EngineHost, screen: &str, rows: &mut Vec<Row>, wanted: &dyn Fn(i32) -> bool) {
-    let world = MapCollision::new(&host.map, &host.tileset);
+    let world = MapCollision::new(&host.map, host.tileset());
     for target in text_targets(host).into_iter().filter(|t| wanted(t.id)) {
         let start = Instant::now();
         let result = probe_tap_path(
@@ -324,7 +324,7 @@ struct MapRow {
 
 /// Explores the whole screen from the cursor's first position, as a drag's map is built.
 fn map_row(host: &EngineHost, screen: &str) -> MapRow {
-    let world = MapCollision::new(&host.map, &host.tileset);
+    let world = MapCollision::new(&host.map, host.tileset());
     let start = Instant::now();
     let mut row = MapRow {
         screen: screen.to_owned(),

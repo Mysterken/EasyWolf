@@ -131,23 +131,19 @@ impl DrawerSlide {
         true
     }
 
-    /// Where the slide is at `now`, when that is not where it was.
-    pub(super) fn step(&mut self, now: Duration) -> Option<f32> {
+    /// Moves the slide on to where it is at `now`. Its last step ends exactly on its
+    /// destination, however little of the way was left: a drawer a hair short of in place would
+    /// count as sliding for good.
+    pub(super) fn step(&mut self, now: Duration) {
         if !self.moving {
-            return None;
+            return;
         }
         let elapsed = now.saturating_sub(self.start).as_secs_f32();
         let t = (elapsed / self.length.as_secs_f32()).clamp(0.0, 1.0);
         let eased = 1.0 - (1.0 - t).powi(3);
-        let progress = self.from + (self.to - self.from) * eased;
+        self.progress = self.from + (self.to - self.from) * eased;
         if t >= 1.0 {
             self.moving = false;
-        }
-        if (progress - self.progress).abs() > f32::EPSILON {
-            self.progress = progress;
-            Some(progress)
-        } else {
-            None
         }
     }
 

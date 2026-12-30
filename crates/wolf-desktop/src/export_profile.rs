@@ -10,6 +10,7 @@
 //! manifest `--pack --preset <name>` makes.
 
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use wolf_host::pack_config::{
     AndroidOrientation, PACK_CONFIG_FILE, PackConfig, PackPreset, PadButtonLayout, RgbColor,
@@ -28,6 +29,7 @@ const ON_SCREEN_CONTROLS: &[&str] = &[
     "pad_opacity",
     "pad_scale",
     "left_handed",
+    "button_layout",
     "haptics",
     "tap_to_walk",
     "tap_to_interact",
@@ -181,8 +183,10 @@ pub fn profile_of(config: &PackConfig) -> ExportProfile {
             .accent_color
             .map(|color| color.to_hex())
             .unwrap_or_default(),
-        // Where the manifest goes is the packaging's to say (`--embed-config`), not the file's.
+        // Where the manifest goes is the packaging's to say (`--embed-config`), not the file's,
+        // and so is what becomes of the save files.
         embed_config: false,
+        include_saves: false,
         package_id: config.branding.package_id.clone().unwrap_or_default(),
         orientation: config.android_features.orientation.unwrap_or_default(),
         internet: features.internet,
@@ -302,6 +306,8 @@ pub struct ProfileSheet {
     dir: Option<PathBuf>,
     /// The sheet's "Embed Manifest in Executable" as it opens: `--embed-config`'s.
     embed_config: bool,
+    /// The sheet's "Include Save Files" as it opens: `--include-saves`'s.
+    include_saves: bool,
 }
 
 impl ProfileSheet {
@@ -321,25 +327,27 @@ impl ProfileSheet {
             None => match game_manifest {
                 Some(text) => (
                     Some(text.to_owned()),
-                    format!("From the game's {PACK_CONFIG_FILE}."),
+                    tr::messages_from_pack_config(PACK_CONFIG_FILE),
                     false,
                 ),
-                None => (None, format!("No {PACK_CONFIG_FILE} yet."), false),
+                None => (None, tr::messages_no_pack_config(PACK_CONFIG_FILE), false),
             },
         };
         let mut base = text.map(|text| PackConfig::parse(&text));
         if let Some(preset) = command.preset {
             base.get_or_insert_default().preset = preset;
             if !failed {
-                status = format!("{status} Preset {}.", preset.name());
+                status = format!("{status} {}", tr::messages_preset_named(preset.name()));
             }
         }
         let embed_config = command.embed_config;
+        let include_saves = command.include_saves;
         (
             Self {
                 base,
                 dir,
                 embed_config,
+                include_saves,
             },
             status,
             failed,
@@ -354,6 +362,7 @@ impl ProfileSheet {
     pub fn profile(&self) -> ExportProfile {
         ExportProfile {
             embed_config: self.embed_config,
+            include_saves: self.include_saves,
             ..profile_of(&self.base())
         }
     }
@@ -370,9 +379,7 @@ impl ProfileSheet {
     pub fn save(&mut self, profile: &ExportProfile) -> Result<PathBuf, String> {
         check_profile(profile)?;
         let Some(dir) = &self.dir else {
-            return Err(format!(
-                "An archive keeps no {PACK_CONFIG_FILE}: unpack the game into a folder first."
-            ));
+            return Err(tr::messages_archive_no_pack_config(PACK_CONFIG_FILE));
         };
         let config = config_of(&self.base(), profile);
         let path = dir.join(PACK_CONFIG_FILE);
@@ -383,7 +390,7 @@ impl ProfileSheet {
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(path, text).map_err(|error| format!("Cannot save {}: {error}", path.display()))
+    std::fs::write(path, text).map_err(|error| tr::messages_not_written(path.display(), error))
 }
 
 #[cfg(test)]

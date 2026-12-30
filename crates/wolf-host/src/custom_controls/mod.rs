@@ -29,11 +29,12 @@ mod tests;
 pub use catalog::{CatalogGroup, KeyPicker, TargetCategory};
 pub use format::{ParsedProfile, from_toml, to_toml};
 pub use presets::{
-    BuiltInPreset, UserPreset, default_orientation_layout, delete_user_preset, list_user_presets,
+    TouchPreset, UserPreset, default_orientation_layout, delete_user_preset, list_user_presets,
     load_profile, save_profile, save_user_preset, slugify,
 };
 
 use wolf_core::{QuickKey, dik_name};
+use wolf_text::tr;
 
 use crate::pack_config::{KeyTarget, parse_dik_name};
 
@@ -145,21 +146,21 @@ impl ControlTarget {
     /// The name the remapping list shows: `Confirm`, `Dash (Shift)`, `Pad Button 5`, `Key Q`.
     pub fn display_name(&self) -> String {
         match *self {
-            Self::Confirm => "Confirm".to_owned(),
-            Self::Cancel => "Cancel".to_owned(),
-            Self::Sub => "Sub".to_owned(),
-            Self::Dash => "Dash (Shift)".to_owned(),
-            Self::Up => "Up".to_owned(),
-            Self::Down => "Down".to_owned(),
-            Self::Left => "Left".to_owned(),
-            Self::Right => "Right".to_owned(),
-            Self::Pad(n) => format!("Pad Button {n}"),
+            Self::Confirm => tr::editor_target_confirm().to_owned(),
+            Self::Cancel => tr::editor_target_cancel().to_owned(),
+            Self::Sub => tr::editor_target_sub().to_owned(),
+            Self::Dash => tr::editor_target_dash().to_owned(),
+            Self::Up => tr::editor_target_up().to_owned(),
+            Self::Down => tr::editor_target_down().to_owned(),
+            Self::Left => tr::editor_target_left().to_owned(),
+            Self::Right => tr::editor_target_right().to_owned(),
+            Self::Pad(n) => tr::editor_target_pad(n),
             Self::Dik(dik) => match dik_name(dik) {
-                "" => format!("Key 0x{dik:02X}"),
-                name => format!("Key {name}"),
+                "" => tr::editor_target_key(format!("0x{dik:02X}")),
+                name => tr::editor_target_key(name),
             },
-            Self::FastForward => "Fast-Forward".to_owned(),
-            Self::Settings => "Settings".to_owned(),
+            Self::FastForward => tr::editor_target_fast_forward().to_owned(),
+            Self::Settings => tr::editor_target_settings().to_owned(),
         }
     }
 
@@ -562,6 +563,9 @@ pub struct CustomControlsProfile {
     pub touch: Option<OrientationLayout>,
     /// The controller buttons that are rebound; the others keep their usual job.
     pub gamepad: Vec<GamepadBinding>,
+    /// Which on-screen controls the game has when [`Self::touch`] is `None`. A layout the player
+    /// edited keeps the preset it began from, for how the game is then walked.
+    pub preset: TouchPreset,
 }
 
 impl Default for CustomControlsProfile {
@@ -577,12 +581,13 @@ impl CustomControlsProfile {
             version: PROFILE_VERSION,
             touch: None,
             gamepad: Vec::new(),
+            preset: TouchPreset::Automatic,
         }
     }
 
     /// Whether the profile changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.touch.is_none() && self.gamepad.is_empty()
+        self.touch.is_none() && self.gamepad.is_empty() && self.preset == TouchPreset::Automatic
     }
 
     /// The binding of the button `code`, if it is rebound.

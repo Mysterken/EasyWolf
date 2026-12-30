@@ -786,7 +786,7 @@ fn a_face_clips_at_every_edge() {
     canvas.draw_text("Zm", i32::MAX - 3, 0, 1, Color::WHITE);
 }
 
-const ICONS: [VectorIcon; 7] = [
+const ICONS: [VectorIcon; 11] = [
     VectorIcon::Close,
     VectorIcon::Gear,
     VectorIcon::LauncherHome,
@@ -794,6 +794,10 @@ const ICONS: [VectorIcon; 7] = [
     VectorIcon::ChevronLeft,
     VectorIcon::ChevronRight,
     VectorIcon::Volume,
+    VectorIcon::Bookmark,
+    VectorIcon::Messages,
+    VectorIcon::FastForward,
+    VectorIcon::Skip,
 ];
 
 fn alpha_at(pixels: &[Color], width: u32, x: u32, y: u32) -> u8 {

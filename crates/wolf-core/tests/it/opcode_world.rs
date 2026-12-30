@@ -1460,11 +1460,11 @@ fn half_tile_passability_looks_through_blank_and_match_below_layers() {
 }
 
 #[test]
-fn half_tile_event_collision_checks_the_half_tile_the_event_stands_on() {
+fn half_tile_event_collision_checks_the_half_tiles_at_the_events_feet() {
     use wolf_core::contact::HalfPoint;
     use wolf_core::map_info::{CharacterInfo, EventInfo};
     let event = |erased| CharacterInfo {
-        position: HalfPoint { x: 1, y: 1 },
+        position: HalfPoint { x: 1, y: 0 },
         solid: true,
         event: Some(EventInfo {
             id: 5,
@@ -1485,7 +1485,7 @@ fn half_tile_event_collision_checks_the_half_tile_the_event_stands_on() {
         )
     };
     let blocked = map(false);
-    // The event is on the lower right quarter of tile (0, 0).
+    // The event's feet row is the half row below it: the lower right quarter of tile (0, 0).
     assert_eq!(read_passability(&blocked, 3, true, 1, 1), 1, "solid event");
     assert_eq!(
         read_passability(&blocked, 3, true, 1, 0),

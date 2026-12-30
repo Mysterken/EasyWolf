@@ -123,7 +123,9 @@ impl EngineHost {
                     .choice_hit_layout()
                     .and_then(|layout| layout.option_at_assisted(at, settings));
                 match row {
-                    Some(option) if self.events.set_choice_cursor(option) => {}
+                    Some(option) if self.events.set_choice_cursor(option) => {
+                        self.record_action(StartAction::Choice(option));
+                    }
                     _ => return false,
                 }
             }
@@ -365,7 +367,7 @@ impl EngineHost {
     /// goes through the same input as the pad buttons, so the game's own key rules apply.
     ///
     /// An `EasyWolf` host option, not Game.exe's behaviour.
-    pub fn assist_swipes(&mut self, swipes: &[Swipe]) -> bool {
+    pub(crate) fn assist_swipes(&mut self, swipes: &[Swipe]) -> bool {
         if swipes.is_empty() || !self.script_ui_active() {
             return false;
         }

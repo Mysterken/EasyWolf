@@ -10,7 +10,9 @@ use wolf_parsers::pe_version::{EXE_VERSION_RECORD, read_exe_version};
 use crate::error::{PackError, Result};
 use crate::icon::{self, IcoEntry};
 use crate::pe_rsrc;
-use crate::sanitize::{self, is_doc, is_release_file, normalize_title, safe_folder_name};
+use crate::sanitize::{
+    self, is_doc, is_private_file, is_release_file, is_save_file, normalize_title, safe_folder_name,
+};
 
 /// `Game.ini` of a game that has none: the keys of the engine's own default.
 pub const DEFAULT_GAME_INI: &str = "[DEFAULT]\r\nStart=0\r\nSoftModeFlag=0\r\nWindowModeFlag=1\r\n\
@@ -79,6 +81,8 @@ pub struct Game {
     /// The manifest a release gets instead of [`Self::pack_config`], when the caller has one of
     /// its own (`--config`, `--preset`, an edited one). `None` after [`Self::discover`].
     pub pack_config_override: Option<Vec<u8>>,
+    /// Whether a release gets the game's save files too. `false` after [`Self::discover`].
+    pub include_saves: bool,
 }
 
 /// The entry of `folder` called `name` in any letter case.
@@ -174,6 +178,7 @@ impl Game {
             title,
             pack_config,
             pack_config_override: None,
+            include_saves: false,
         })
     }
 
@@ -212,7 +217,7 @@ impl Game {
     }
 
     /// Every file of the `Data` folder that belongs in a release, as `Data/<relative path>`,
-    /// sorted by path.
+    /// sorted by path. Save files are among them only with [`Self::include_saves`].
     ///
     /// # Errors
     /// I/O errors, and [`PackError::Unsupported`] for a file name that is not valid Unicode.
@@ -222,8 +227,35 @@ impl Game {
         };
         let mut files = Vec::new();
         walk(data, "Data", 0, &mut files)?;
+        files.retain(|file| self.include_saves || !is_save_file(&file.path));
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
+    }
+
+    /// The save files outside the `Data` folder (`Save/`, a folder the game names, or beside
+    /// `Game.exe`), sorted by path: what the desktop releases get besides the rest with
+    /// [`Self::include_saves`], and nothing without it.
+    #[must_use]
+    pub fn outside_saves(&self) -> Vec<ReleaseFile> {
+        let mut files = Vec::new();
+        if self.include_saves {
+            find_saves(&self.root, "", self.data_dir.as_deref(), 0, &mut files);
+            files.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        files
+    }
+
+    /// The relative paths of the save files a release does not get, sorted; none with
+    /// [`Self::include_saves`].
+    #[must_use]
+    pub fn saves_left_out(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        if !self.include_saves {
+            find_saves(&self.root, "", None, 0, &mut files);
+        }
+        let mut paths: Vec<String> = files.into_iter().map(|file| file.path).collect();
+        paths.sort();
+        paths
     }
 
     /// The `.wolf` archives, each as a file at the top of the release.
@@ -249,7 +281,7 @@ impl Game {
             .iter()
             .filter_map(|source| {
                 let name = source.file_name()?.to_str()?.to_string();
-                is_release_file(&name).then(|| ReleaseFile {
+                (is_release_file(&name) && !is_private_file(&name, source)).then(|| ReleaseFile {
                     source: source.clone(),
                     path: name,
                 })
@@ -415,7 +447,8 @@ fn walk(folder: &Path, prefix: &str, depth: usize, out: &mut Vec<ReleaseFile>) -
             if !sanitize::is_junk_name(name) {
                 walk(&path, &relative, depth + 1, out)?;
             }
-        } else if meta.is_file() && is_release_file(&relative) {
+        } else if meta.is_file() && is_release_file(&relative) && !is_private_file(&relative, &path)
+        {
             out.push(ReleaseFile {
                 source: path,
                 path: relative,
@@ -423,6 +456,49 @@ fn walk(folder: &Path, prefix: &str, depth: usize, out: &mut Vec<ReleaseFile>) -
         }
     }
     Ok(())
+}
+
+/// Adds the save files below `folder` (whose path in the release is `prefix`, empty for the
+/// game's folder) to `out`, leaving `skip` alone. A folder or name that cannot be read holds no
+/// save a release could have had.
+fn find_saves(
+    folder: &Path,
+    prefix: &str,
+    skip: Option<&Path>,
+    depth: usize,
+    out: &mut Vec<ReleaseFile>,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let relative = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if !sanitize::is_junk_name(name) && skip != Some(path.as_path()) {
+                find_saves(&path, &relative, skip, depth + 1, out);
+            }
+        } else if meta.is_file() && is_save_file(name) && !is_private_file(&relative, &path) {
+            out.push(ReleaseFile {
+                source: path,
+                path: relative,
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -691,5 +767,174 @@ mod tests {
                 b"1.0\n".to_vec()
             ))
         );
+    }
+
+    /// A game whose maker has played it: saves and `EasyWolf`'s own files where each can end up,
+    /// beside files of the game that only look alike.
+    fn played_game(dir: &Path) -> (PathBuf, Vec<&'static str>, Vec<&'static str>) {
+        let root = dir.join("Played");
+        let left_out_saves = vec![
+            "Data/Save/SaveData01.sav",
+            "Data/Save/System.SAV",
+            "Data/MySaves/deep/auto.sav",
+            "Data/starter.sav",
+            "Save/SaveData02.sav",
+            "UserData/System.sav",
+            "System.sav",
+        ];
+        let never = vec![
+            "Data/signing-key/easywolf/creator-signing.pem",
+            "Data/mine.pem",
+            "Data/keys.toml",
+            "Data/settings.ini",
+            "Data/quicksave.ewstate",
+            "Data/easywolf-bug-x.ewbug.zip",
+            "Data/easywolf-saves.txt",
+            "Data/easywolf-hud.txt",
+            "Data/easywolf-hud-report.txt",
+            "Data/Save/.SaveData03.sav.ew-tmp",
+            "Data/SavesBackup/slot/SaveData01.sav",
+            "Data/.replaced-slot/SaveData01.sav",
+            "Data/Save.backup/SaveData01.sav",
+            "Save.easywolf-history/Save/SaveData01.sav/000000000000001.bak",
+            "Data/Save.easywolf-history/Save/System.sav/000000000000001.bak",
+            "Save.easywolf-moments/000000000000001-m.ewmoment",
+            "Data/000000000000002-a.ewmoment",
+            "easywolf-saves.txt",
+            "easywolf-hud.txt",
+            "signing-key/easywolf/creator-signing.pem",
+        ];
+        let kept = [
+            "Data/BasicData/Game.dat",
+            "Data/Save/face.png",
+            "Data/MySaves/list.csv.png",
+            "Data/cert.pem",
+            "Data/Other/settings.ini",
+        ];
+        for path in left_out_saves.iter().chain(&never).chain(&kept) {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let content: &[u8] = match path.file_name().unwrap().to_str().unwrap() {
+                "mine.pem" => b"-----BEGIN PRIVATE\x20KEY-----\nAA\n",
+                "cert.pem" => b"-----BEGIN CERTIFICATE-----\nAA\n",
+                "settings.ini" if path.ends_with("Data/settings.ini") => {
+                    b"# EasyWolf Player Settings\npad_layout=0\n"
+                }
+                _ => b"x",
+            };
+            fs::write(path, content).unwrap();
+        }
+        (root, left_out_saves, never)
+    }
+
+    fn paths(files: &[ReleaseFile]) -> Vec<&str> {
+        files.iter().map(|file| file.path.as_str()).collect()
+    }
+
+    #[test]
+    fn saves_and_easywolfs_own_files_are_never_part_of_a_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, saves, never) = played_game(dir.path());
+        let game = Game::discover(&root).unwrap();
+        let data = game.data_files().unwrap();
+        assert_eq!(
+            paths(&data),
+            [
+                "Data/BasicData/Game.dat",
+                "Data/MySaves/list.csv.png",
+                "Data/Other/settings.ini",
+                "Data/Save/face.png",
+                "Data/cert.pem",
+            ]
+        );
+        assert!(game.doc_files().is_empty(), "{:?}", game.doc_files());
+        assert!(game.outside_saves().is_empty());
+        let left = game.saves_left_out();
+        let mut wanted: Vec<String> = saves.iter().map(ToString::to_string).collect();
+        wanted.sort();
+        assert_eq!(left, wanted);
+        assert!(never.iter().all(|path| !left.iter().any(|l| l == path)));
+    }
+
+    #[test]
+    fn asked_for_saves_are_included_but_easywolfs_own_files_still_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, saves, never) = played_game(dir.path());
+        let mut game = Game::discover(&root).unwrap();
+        game.include_saves = true;
+        let data = game.data_files().unwrap();
+        let outside = game.outside_saves();
+        let mut shipped: Vec<&str> = paths(&data);
+        shipped.extend(paths(&outside));
+        for save in &saves {
+            assert!(shipped.contains(save), "{save} is missing");
+        }
+        for path in &never {
+            assert!(!shipped.contains(path), "{path} must never ship");
+        }
+        assert!(game.saves_left_out().is_empty());
+    }
+
+    /// The relative paths of every file below `folder`.
+    fn files_below(folder: &Path, prefix: &str, out: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if entry.path().is_dir() {
+                files_below(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+
+    /// What each platform's release of `game` holds, as the file names it has them under.
+    fn releases(game: &Game, out: &Path) -> Vec<(&'static str, Vec<String>)> {
+        use crate::{apk::ApkSpec, desktop, pe_rsrc::minimal_pe, web, zip::ZipArchive};
+        let folder = |path: PathBuf| {
+            let mut names = Vec::new();
+            files_below(&path, "", &mut names);
+            names
+        };
+        let windows = desktop::assemble_windows(game, &minimal_pe(true), &out.join("w")).unwrap();
+        let linux = desktop::assemble_linux(game, b"\x7fELF", &out.join("l")).unwrap();
+        let macos = desktop::assemble_macos(game, b"\xcf\xfa\xed\xfe", &out.join("m")).unwrap();
+        let apk = ApkSpec::for_game(game).unwrap();
+        let android = apk.assets.iter().map(|asset| asset.name.clone()).collect();
+        let zip = web::write_game_zip(game, Vec::new()).unwrap();
+        let web = ZipArchive::parse(&zip)
+            .unwrap()
+            .entries()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        vec![
+            ("windows", folder(windows)),
+            ("linux", folder(linux)),
+            ("macos", folder(macos)),
+            ("android", android),
+            ("web", web),
+        ]
+    }
+
+    #[test]
+    fn no_platforms_release_holds_saves_or_easywolfs_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, saves, never) = played_game(dir.path());
+        let game = Game::discover(&root).unwrap();
+        for (platform, names) in releases(&game, &dir.path().join("out")) {
+            let has = |path: &str| names.iter().any(|name| name.ends_with(path));
+            assert!(has("Data/Save/face.png"), "{platform}: {names:?}");
+            for path in saves.iter().chain(&never) {
+                // A platform's own prefix goes in front, so a root file is matched as a whole.
+                let found = if path.starts_with("Data/") {
+                    has(path)
+                } else {
+                    names
+                        .iter()
+                        .any(|name| name == path || name.ends_with(&format!("Resources/{path}")))
+                };
+                assert!(!found, "{platform} ships {path}");
+            }
+        }
     }
 }

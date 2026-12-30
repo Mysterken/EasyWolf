@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::camera_axes::{CameraAxes, NO_AXES, SCREEN_X_AXES, SCREEN_Y_AXES};
-use crate::map_info::character_field;
+use crate::map_info::{FieldEffects, character_field};
 
 /// What command 124 reads from besides variables.
 pub(super) struct InfoSources<'a> {
@@ -49,6 +49,11 @@ pub(super) mod info_flags {
     pub const DEST_INDIRECT: i32 = 0x10;
     /// Coordinates are in half tiles.
     pub const HALF_UNIT: i32 = 0x20;
+    /// Character source (3.739): "get the value without effect correction" checked.
+    pub const WITHOUT_EFFECTS: i32 = 0x08;
+    /// Character source (3.739): the option unchecked, which wins over
+    /// [`WITHOUT_EFFECTS`].
+    pub const WITH_EFFECTS: i32 = 0x80;
     /// What the map coordinate source reads, bits 16..24: the source is `(header >> 16) & 0xFF`,
     /// valid 0..=30 and 150..=162
     pub const SUB_MODE_MASK: i32 = 0x00FF_0000;
@@ -257,7 +262,9 @@ pub(super) fn info_value(
                 return Some(id);
             }
             match map.character(id, sources.this_event) {
-                CharacterLookup::Found(found) => map.character_field(found, field),
+                CharacterLookup::Found(found) => {
+                    map.character_field_with(found, field, field_effects(header, map))
+                }
                 CharacterLookup::Missing => {
                     sources.note(BehaviorAnomaly::UnresolvedTarget);
                     Some(-1)
@@ -300,6 +307,20 @@ pub(super) fn info_value(
             )
         }
         _ => None,
+    }
+}
+
+/// What a character read's header says about effects. A runtime before 3.739 reads neither
+/// bit.
+fn field_effects(header: i32, map: &MapInfo) -> FieldEffects {
+    if !map.compat.info_effect_option {
+        FieldEffects::ScreenOnly
+    } else if header & info_flags::WITH_EFFECTS != 0 {
+        FieldEffects::Included
+    } else if header & info_flags::WITHOUT_EFFECTS != 0 {
+        FieldEffects::Excluded
+    } else {
+        FieldEffects::ScreenOnly
     }
 }
 

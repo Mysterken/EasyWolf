@@ -7,6 +7,7 @@ use wolf_render::Camera2D;
 use super::present_gate::PresentState;
 use super::*;
 use crate::options::TickSource;
+use wolf_host::gamepad::{R3_BIT, SELECT_BIT};
 
 /// The refresh rate frames between ticks are paced by when the monitor reports none, in
 /// millihertz.
@@ -41,6 +42,25 @@ const fn between_ticks(moving: bool, minimized: bool, waits: bool) -> BetweenTic
     }
 }
 
+/// What a present of the host's frame and the session's overlay would put on a `window`.
+pub(super) fn present_state(
+    host: &EngineHost,
+    session: &SettingsSession,
+    window: (u32, u32),
+    look: ScaleLook,
+    vsync: VsyncMode,
+) -> PresentState {
+    let layer = session.layer();
+    PresentState {
+        scene: host.frame_generation(),
+        gpu: host.gpu_frame().is_some(),
+        window,
+        look,
+        vsync,
+        overlay: (layer.revision(), layer.size()),
+    }
+}
+
 impl DesktopApp {
     /// The window asked for a frame.
     pub(super) fn on_redraw(&mut self) {
@@ -59,8 +79,9 @@ impl DesktopApp {
         self.ensure_first_tick();
         self.expire_title_flash();
         self.sync_extend_aspect();
+        self.settle_rest();
         let rendered = self.draw_frame();
-        self.present_frame(rendered, locked.is_some());
+        self.present_frame(rendered, self.vsync.is_some());
         self.feel_ui_cues();
         let ticks = self.host.take_haptics();
         self.pads.haptics(ticks, self.session.settings().haptics);
@@ -86,9 +107,21 @@ impl DesktopApp {
     /// Escape key would.
     fn poll_pads(&mut self) {
         let swap = self.session.settings().pad_confirm_cancel_swap;
-        let poll = self.pads.poll(swap);
-        let was_open = self.session.is_open();
-        if poll.toggle_settings && self.host.text_entry.is_none() {
+        let was_open = self.session.freezes_game();
+        let mut kept = 0;
+        if self.session.panel_allowed(PlayPanelKind::Messages) {
+            kept |= SELECT_BIT;
+        }
+        if self.session.panel_allowed(PlayPanelKind::SaveAnywhere) {
+            kept |= R3_BIT;
+        }
+        self.pads.keep(kept);
+        let poll = self.pads.poll(swap, was_open);
+        if poll.messages && self.open_panel_from_game(PlayPanelKind::Messages) {
+            // Select opened or closed the history.
+        } else if poll.save_anywhere && self.open_panel_from_game(PlayPanelKind::SaveAnywhere) {
+            // The right stick's button did the same for "Save anywhere".
+        } else if poll.toggle_settings && self.host.text_entry.is_none() {
             self.session.toggle();
             self.settings_touched(was_open);
         } else if let Some(nav) = poll.nav
@@ -101,7 +134,7 @@ impl DesktopApp {
 
     /// Whether no tick moves the game on: the settings, the developer pause, a pause out of
     /// focus or the developer HUD holds it.
-    fn holds_game_still(&self) -> bool {
+    pub(super) fn holds_game_still(&self) -> bool {
         self.session.freezes_game()
             || self.debug_paused
             || self.runtime.paused()
@@ -228,7 +261,7 @@ impl DesktopApp {
     /// Draws the game's frame; `None` when it was not drawn. The settings stand the game
     /// still: the frame shown is the one it froze on, drawn once, not again at every frame
     /// of a drag on the modal.
-    fn draw_frame(&mut self) -> Option<Duration> {
+    pub(super) fn draw_frame(&mut self) -> Option<Duration> {
         // The developer pause stands the game still too: a frame step changes the frame
         // generation, which draws the stepped frame once.
         let frozen = self.session.freezes_game() || self.debug_paused || self.runtime.paused();
@@ -251,6 +284,11 @@ impl DesktopApp {
     /// took to draw this redraw, when it was drawn, and `locked` whether the ticks follow
     /// the display.
     fn present_frame(&mut self, rendered: Option<Duration>, locked: bool) {
+        // The list of moments can be opened by ways that change no setting: it is told the
+        // time before it is first drawn, or it dates them as of 1970, in UTC.
+        if self.session.panel().is_some() {
+            self.stamp_moment_time();
+        }
         let Some(presenter) = &mut self.presenter else {
             return;
         };
@@ -270,15 +308,14 @@ impl DesktopApp {
         self.session
             .compose_with_host(size.width, size.height, &stats, Some(&self.host));
         self.host.record_ui_overlay(composed.elapsed());
-        let layer = self.session.layer();
-        let state = PresentState {
-            scene: self.host.frame_generation(),
-            gpu: self.host.gpu_frame().is_some(),
-            window: (size.width, size.height),
+        let state = present_state(
+            &self.host,
+            &self.session,
+            (size.width, size.height),
             look,
             vsync,
-            overlay: (layer.revision(), layer.size()),
-        };
+        );
+        let layer = self.session.layer();
         // While start-up work is left, every frame is presented.
         if self.after_first_frame.is_done() && self.present_gate.skips(&state, locked) {
             self.pacing.frame_skipped(Instant::now());

@@ -78,6 +78,7 @@ pub use self::native_state::*;
 mod ewsave;
 use self::ewsave::*;
 mod memory;
+mod scratch;
 pub use self::memory::*;
 
 /// System variable 24, "\[RO] Save Data Read Check (1:Success)".
@@ -98,6 +99,9 @@ pub(crate) const PLAY_FRAMES_PER_SECOND: i32 = 60;
 /// The file 221 / 222 / 220 use when no file name is given: slot `n` is
 /// `Save/SaveData<nn>.sav`.
 pub const DEFAULT_SAVE_PATH: &str = "Save/SaveData";
+
+/// The file of what a game keeps across its saves.
+const SYSTEM_SAVE_FILE: &str = "Save/System.sav";
 
 /// The save files the host keeps, as bytes.
 pub trait SaveFiles {
@@ -378,6 +382,32 @@ impl Saves {
             data.pictures = Some(kept);
         }
         Some(data)
+    }
+
+    /// The files [`Self::load`] of `slot` and `path` reads, as they are now: the save, the
+    /// pictures kept beside it, and `Save/System.sav`, which the game reads too.
+    pub fn load_files(&self, slot: i32, path: &str) -> Vec<(String, Vec<u8>)> {
+        let (Some(files), Some(file)) = (self.files.as_ref(), save_file_name(slot, path)) else {
+            return Vec::new();
+        };
+        let mut names = vec![file.clone(), save_pictures::file_of(&file)];
+        if !file.eq_ignore_ascii_case(SYSTEM_SAVE_FILE) {
+            names.push(SYSTEM_SAVE_FILE.to_owned());
+        }
+        names
+            .into_iter()
+            .filter_map(|name| files.read(&name).map(|bytes| (name, bytes)))
+            .collect()
+    }
+
+    /// `Save/System.sav` as it is now, which the game reads beside every save.
+    pub fn system_files(&self) -> Vec<(String, Vec<u8>)> {
+        self.files
+            .as_ref()
+            .and_then(|files| files.read(SYSTEM_SAVE_FILE))
+            .map(|bytes| (SYSTEM_SAVE_FILE.to_owned(), bytes))
+            .into_iter()
+            .collect()
     }
 
     /// Number variable `var` of the save of `slot` and `path`. A negative

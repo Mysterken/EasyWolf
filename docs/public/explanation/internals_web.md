@@ -33,6 +33,10 @@ Paths in `crates/wolf-web/src/presenter.rs` and `crates/wolf-web/src/canvas.rs`:
 - **`CanvasPresenter` (Fallback):**
   - If WebGL2 is disabled or unavailable in the client environment, the engine gracefully falls back to copying the frame directly to an HTML5 2D canvas via `putImageData` at native game resolution, letting CSS handle scaling.
 - **Benefits:** Instant startup with zero shader warmup stalls, zero GPU pipeline driver crashes, and byte-for-byte pixel parity across all browsers and operating systems.
+The settings and diagnostics layer has a canvas of its own, which is written only when the layer's
+revision changes, as on the desktop and Android; after a hidden tab or a restored graphics context
+it is written whole.
+A frame identical to the one on screen is not uploaded again (`?present_all=1` uploads every one).
 
 ## Audio Subsystem & SoundFont Synthesis
 
@@ -203,6 +207,13 @@ The Web Player is configured as a standalone Progressive Web App (PWA):
 
 - **Atomic Web Storage Save Persistence:** In-game saves (`Save*.sav`) are persisted atomically to browser `localStorage` (`crates/wolf-web/src/folder.rs`, `LocalStorage` implementing `SaveStore`). Keys are isolated per game slug under `easywolf:<slug>:save:` namespaces, persisting across browser restarts and offline play.
 - **ServiceWorker Caching (`sw.js`) & Build Versioning:** The service worker uses a network-first, revalidated strategy for core application shell assets (`wolf_web.js`, `wolf_web_bg.wasm`, `index.html`, `manifest.webmanifest`, icons), falling back to the `easywolf-shell:v2` cache when offline. Builds emit `pkg/version.json` with a content digest so the page cache-busts module imports and detects newer deployments automatically. Asset downloads and SoundFont requests pass through untouched.
+- **Byte ranges:** The requests for parts of a streamed archive skip the browser's HTTP cache
+  (`cache: "no-store"`), which keeps one entry per file and can give up a range of a large one. What
+  is fetched is kept in CacheStorage (Phase 5).
+- **Folder builds:** `build.sh` writes `game/versions.json`, a hash per file. The page puts it in
+  the file's address (`?v=`) and asks the server whether its copy is current, so an updated game
+  never mixes old and new files. A deployment without it downloads every file on each visit, and so does a file too large for the
+  browser's cache.
 - **Installable Desktop/Mobile App:** Players can install the Web Player from their browser's address bar to run it in a dedicated window without browser chrome.
 
 ---

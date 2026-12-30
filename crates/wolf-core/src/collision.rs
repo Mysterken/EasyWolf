@@ -910,6 +910,33 @@ pub struct UnitOccupants<'a, C> {
     pub mover_has_graphic: bool,
 }
 
+/// The half tiles a character at `at` is in the way from, on a map of `size` tiles that loops
+/// on the axes `loops` says: `at` itself first. With `every_side` (editors before 3.739) a
+/// position one half tile before or at the last half tile of an axis that does not loop is
+/// also the one across the map.
+pub(crate) fn edge_places(
+    at: HalfPoint,
+    size: (i32, i32),
+    loops: (bool, bool),
+    every_side: bool,
+) -> impl Iterator<Item = HalfPoint> {
+    let across = move |value: i32, tiles: i32, loops: bool| {
+        let last = tiles.checked_mul(2)?.checked_sub(1)?;
+        if !every_side || loops || last < 0 {
+            None
+        } else if value == -1 {
+            Some(last)
+        } else {
+            (value == last).then_some(-1)
+        }
+    };
+    let xs = [Some(at.x), across(at.x, size.0, loops.0)];
+    let ys = [Some(at.y), across(at.y, size.1, loops.1)];
+    ys.into_iter()
+        .flatten()
+        .flat_map(move |y| xs.into_iter().flatten().map(move |x| HalfPoint { x, y }))
+}
+
 impl Occupant {
     /// Whether the character lies over `to`, where `mover` would stand.
     fn covers(&self, to: HalfPoint, mover: Mover) -> bool {

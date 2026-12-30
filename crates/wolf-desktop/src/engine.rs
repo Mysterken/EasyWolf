@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use wolf_core::StepUnit;
 use wolf_host::library::game_folder;
+use wolf_host::save_history::SaveHistory;
 use wolf_host::{DiskGameFolder, EngineHost, LoadedGame, SpeechEngine};
 
 use crate::speech::DesktopSpeech;
@@ -28,6 +29,8 @@ pub fn error_log_path(setting: Option<&str>, dev: bool) -> Option<PathBuf> {
     on.then(|| PathBuf::from(ERROR_LOG_FILE))
 }
 
+pub(crate) use crate::local_time::{local_utc_offset, local_utc_offset_now};
+
 /// `loaded`'s runner, keeping saves and text files in the game folder of
 /// `data_dir` ([`game_folder`]) when there is one, and logging its faults
 /// where [`error_log_path`] says.
@@ -41,10 +44,10 @@ pub fn desktop_host(loaded: LoadedGame, data_dir: Option<&Path>) -> EngineHost {
         cfg!(debug_assertions),
     );
     if let Some(game_dir) = data_dir.and_then(game_folder) {
-        host.set_game_folder(Rc::new(DiskGameFolder::with_data(
-            game_dir,
-            host.files.clone(),
-        )));
+        let history = SaveHistory::of_game_folder(game_dir).at_utc_offset(local_utc_offset_now());
+        host.set_game_folder(Rc::new(
+            DiskGameFolder::with_data(game_dir, host.files.clone()).keeping_history(history),
+        ));
     }
     host
 }

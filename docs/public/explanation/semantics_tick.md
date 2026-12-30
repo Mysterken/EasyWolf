@@ -58,6 +58,8 @@ When display refresh timing is accessible, the host evaluates `VsyncPlan`:
 
    - **Zero Phase Drift:** Because frames are counted rather than timed, presentation and simulation never drift against each other the way two independent free-running clocks do.
 
+   - **Still Pictures:** Counting frames means presenting every refresh, so when nothing has moved for 8 ticks `wolf-desktop` hands the ticks to the timer and presents only a frame that differs from the one shown. The first tick that moves takes them back. Both hand-overs happen right after a tick. On a display with one refresh per tick (60 Hz), any change of the picture keeps the ticks on the display.
+
    - **Backstop Guard & Watchdog:** If a frame arrives `>= 1.5` tick intervals after the previous tick (indicating compositor frame drops), the owed ticks are executed up to `MAX_CATCH_UP_TICKS`. Under `--tick-source auto` (the desktop default), `wolf_desktop::tick_source::VsyncWatchdog` monitors real present cadence and demotes to the precision timer (`wolf_desktop::options::TimerMode::Precise` with 1 ms spin-wait, or `Mailbox` when offered) if VSync does not block.
 
 2. **Non-Integer or Slower Displays (`VsyncPlan::Fallback`):**

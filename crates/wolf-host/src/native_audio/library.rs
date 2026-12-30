@@ -12,14 +12,65 @@ use rodio::{Decoder, Source};
 use rustysynth::{MidiFile, MidiFileLoopType};
 use wolf_core::BgmTrack;
 
+use super::effects::{EffectSource, Long, Opener, decode_all, is_long, open};
 use super::midi::{MidiSource, SOUNDFONT_ENV, SoundFontLoader};
 use super::sources::{
-    BGM_CACHE_LIMIT, BgmSource, DecodedSound, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop, is_midi,
-    pan_gains,
+    BGM_CACHE_LIMIT, BgmSource, DecodedSound, PcmSource, SOUND_CACHE_LIMIT, SoundBytes, TaggedLoop,
+    is_midi, pan_gains,
 };
 
 /// Key of the warning given when MIDI music has no SoundFont.
 pub const NO_SOUNDFONT: &str = "<no SoundFont>";
+
+/// What is kept of a sound effect.
+enum Kept {
+    Decoded(DecodedSound),
+    /// A long one, decoded each time as it plays.
+    Long(Long),
+}
+
+impl Kept {
+    /// What it takes in memory.
+    fn size(&self) -> usize {
+        match self {
+            Self::Decoded(sound) => size_of_val(&*sound.samples),
+            Self::Long(long) => long.size(),
+        }
+    }
+
+    /// Whether nothing is playing it.
+    fn is_idle(&self) -> bool {
+        match self {
+            Self::Decoded(sound) => Arc::strong_count(&sound.samples) == 1,
+            Self::Long(long) => Arc::strong_count(&long.bytes) == 1,
+        }
+    }
+}
+
+/// A kept effect and when it was last asked for.
+struct Entry {
+    kept: Kept,
+    used: u64,
+}
+
+/// Drops idle effects, the one asked for longest ago first, until the rest take no more than
+/// `room` bytes or all of them are playing.
+fn make_room(cache: &mut HashMap<String, Entry>, room: usize) {
+    let mut held: usize = cache.values().map(|entry| entry.kept.size()).sum();
+    while held > room {
+        let Some(path) = cache
+            .iter()
+            .filter(|(_, entry)| entry.kept.is_idle())
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(path, _)| path.clone())
+        else {
+            return;
+        };
+        if let Some(entry) = cache.remove(&path) {
+            held -= entry.kept.size();
+        }
+    }
+}
 
 /// Where a front end keeps the files of the game it plays.
 pub trait SoundFiles {
@@ -50,8 +101,16 @@ pub struct SoundLibrary<F> {
     /// The files the sounds are read from.
     pub files: F,
     soundfont: Option<SoundFontLoader>,
-    /// Sound effects by file, decoded on first play.
-    cache: RefCell<HashMap<String, DecodedSound>>,
+    /// Sound effects by file, kept from their first play.
+    cache: RefCell<HashMap<String, Entry>>,
+    /// Counts the effects asked for, to tell which of the kept ones was asked for last.
+    asked: Cell<u64>,
+    /// The bytes the kept effects may take; `None` keeps [`SOUND_CACHE_LIMIT`] of them.
+    budget: Cell<Option<usize>>,
+    /// An effect that decodes to more bytes than this is not decoded ahead of playing.
+    stream_over: Cell<Option<usize>>,
+    /// Opens the long effects away from the thread that plays them.
+    opener: Opener,
     /// Encoded music files, which play looped from the bytes.
     music_bytes: RefCell<HashMap<String, SoundBytes>>,
     /// Warnings already given (unplayable files by name), so each is given once.
@@ -67,6 +126,10 @@ impl<F: SoundFiles> SoundLibrary<F> {
             files,
             soundfont: None,
             cache: RefCell::new(HashMap::new()),
+            stream_over: Cell::new(None),
+            opener: Opener::default(),
+            asked: Cell::new(0),
+            budget: Cell::new(None),
             music_bytes: RefCell::new(HashMap::new()),
             reported: RefCell::new(HashSet::new()),
             midi_rate: Cell::new(super::MIDI_SAMPLE_RATE),
@@ -92,7 +155,21 @@ impl<F: SoundFiles> SoundLibrary<F> {
         self.soundfont.as_ref()
     }
 
-    /// How many sound effects are decoded and kept.
+    /// Decodes an effect that would take more than `bytes` once decoded as it plays, from its
+    /// file's bytes, instead of whole before it starts; `None` (the default) decodes every one.
+    pub fn set_stream_over(&mut self, bytes: Option<usize>) {
+        self.stream_over.set(bytes);
+    }
+
+    /// Keeps effects while they take no more than `bytes`, dropping the one asked for longest
+    /// ago first, instead of dropping all of them past [`SOUND_CACHE_LIMIT`] (the default,
+    /// `None`). One that is playing stays, over the budget if need be, as does the one asked
+    /// for last.
+    pub fn set_budget(&mut self, bytes: Option<usize>) {
+        self.budget.set(bytes);
+    }
+
+    /// How many sound effects are kept, decoded or as their file.
     pub fn cached_sounds(&self) -> usize {
         self.cache.borrow().len()
     }
@@ -102,33 +179,97 @@ impl<F: SoundFiles> SoundLibrary<F> {
         self.music_bytes.borrow().len()
     }
 
-    /// The sound effect at `relative` decoded to PCM, or `None` (reported once) when it is missing
-    /// or not a format `rodio` decodes (MIDI included). Decoded on first use only.
-    pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
+    /// The sound effect at `relative` ready to play, or `None` (reported once) when it is
+    /// missing or not a format `rodio` decodes (MIDI included). A short one is decoded on first
+    /// use only; a long one ([`Self::set_stream_over`]) decodes as it plays.
+    pub fn effect(&self, relative: &str, fallback: &str) -> Option<EffectSource> {
         let candidates = self.files.candidates(relative, fallback);
-        if let Some(sound) = candidates
-            .iter()
-            .find_map(|path| self.cache.borrow().get(path).cloned())
-        {
-            return Some(sound);
+        match self.kept(&candidates) {
+            Some(Ok(sound)) => return Some(EffectSource::Decoded(PcmSource::new(&sound))),
+            Some(Err(long)) => return Some(self.stream(&long)),
+            None => {}
         }
         let (path, bytes) = self.read(relative, candidates)?;
-        let decoder = Decoder::new(Cursor::new(bytes))
-            .map_err(|error| self.report(relative, &error.to_string()))
-            .ok()?;
-        let (channels, sample_rate) = (decoder.channels().get(), decoder.sample_rate().get());
-        let samples: Vec<f32> = decoder.collect();
-        let sound = DecodedSound {
-            channels,
-            sample_rate,
-            samples: samples.into(),
+        let bytes: SoundBytes = bytes.into();
+        let long_over = |limit: Option<usize>, (channels, rate): (u16, u32)| {
+            limit
+                .filter(|limit| is_long(&bytes, channels, rate, *limit))
+                .map(|_| Long::new(Arc::clone(&bytes), channels, rate))
         };
+        // A long file that says its format in its headers is not opened here at all.
+        let mut long = crate::audio_length::format(&bytes)
+            .and_then(|format| long_over(self.stream_over.get(), format));
+        if long.is_none() {
+            let decoder = self.decoder(relative, Arc::clone(&bytes))?;
+            let format = (decoder.channels().get(), decoder.sample_rate().get());
+            long = long_over(self.stream_over.get(), format);
+            if long.is_none() {
+                let sound = decode_all(decoder);
+                self.keep(path, Kept::Decoded(sound.clone()));
+                return Some(EffectSource::Decoded(PcmSource::new(&sound)));
+            }
+        }
+        let long = long?;
+        self.keep(path, Kept::Long(long.clone()));
+        Some(self.stream(&long))
+    }
+
+    /// Waits until every long effect played so far has been opened, so that its samples come
+    /// without a pause: for a caller that reads them faster than they would play.
+    pub fn wait_for_effects(&self) {
+        self.opener.wait();
+    }
+
+    /// The sound effect at `relative` decoded to PCM whole, as [`Self::effect`] keeps a short
+    /// one; a long one is decoded for the caller and not kept so.
+    pub fn decode(&self, relative: &str, fallback: &str) -> Option<DecodedSound> {
+        let candidates = self.files.candidates(relative, fallback);
+        let (path, bytes) = match self.kept(&candidates) {
+            Some(Ok(sound)) => return Some(sound),
+            Some(Err(long)) => return self.decoder(relative, long.bytes).map(decode_all),
+            None => self.read(relative, candidates)?,
+        };
+        let sound = decode_all(self.decoder(relative, bytes.into())?);
+        self.keep(path, Kept::Decoded(sound.clone()));
+        Some(sound)
+    }
+
+    fn decoder(&self, relative: &str, bytes: SoundBytes) -> Option<Decoder<Cursor<SoundBytes>>> {
+        open(bytes)
+            .map_err(|error| self.report(relative, &error.to_string()))
+            .ok()
+    }
+
+    fn stream(&self, long: &Long) -> EffectSource {
+        EffectSource::Streamed(Box::new(self.opener.play(long)))
+    }
+
+    /// What is kept under one of `candidates`: its samples, or what a long one is played from.
+    fn kept(&self, candidates: &[String]) -> Option<Result<DecodedSound, Long>> {
         let mut cache = self.cache.borrow_mut();
-        if cache.len() >= SOUND_CACHE_LIMIT {
+        let path = candidates.iter().find(|path| cache.contains_key(*path))?;
+        let entry = cache.get_mut(path)?;
+        entry.used = self.next_use();
+        Some(match &entry.kept {
+            Kept::Decoded(sound) => Ok(sound.clone()),
+            Kept::Long(long) => Err(long.clone()),
+        })
+    }
+
+    fn next_use(&self) -> u64 {
+        self.asked.set(self.asked.get() + 1);
+        self.asked.get()
+    }
+
+    fn keep(&self, path: String, kept: Kept) {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(budget) = self.budget.get() {
+            make_room(&mut cache, budget.saturating_sub(kept.size()));
+        } else if cache.len() >= SOUND_CACHE_LIMIT {
             cache.clear();
         }
-        cache.insert(path, sound.clone());
-        Some(sound)
+        let used = self.next_use();
+        cache.insert(path, Entry { kept, used });
     }
 
     /// `bgm` as a looping source with its volume and pitch, or `None` (reported once) when it

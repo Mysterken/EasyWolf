@@ -173,6 +173,33 @@ fn trimming_and_the_budget_give_back_what_the_last_frame_did_not_draw() {
     assert_eq!(gpu.budget(), Some(1));
 }
 
+#[test]
+fn a_picture_whose_texture_was_let_go_draws_the_same_when_it_comes_back() {
+    let Some(mut gpu) = renderer() else { return };
+    // Full screens, each large enough to get a texture of its own.
+    let screens: Vec<Texture> = (0..16).map(|seed| patterned(640, 480, seed)).collect();
+    fn frame_of(texture: &Texture) -> DrawList<'_> {
+        let mut list = DrawList::new(CLEAR);
+        let texref = list.texture_by_content(texture);
+        list.blit(texref, Rect::new(0, 0, 640, 480), (-100, -80), Paint::PLAIN);
+        list
+    }
+    let size = (320, 240);
+    let first = rendered(&mut gpu, &frame_of(&screens[0]), size);
+    for screen in &screens {
+        gpu.render(&frame_of(screen), size);
+    }
+    let held = gpu.resident().0;
+    for _ in 0..400 {
+        gpu.render(&frame_of(&screens[15]), size);
+    }
+    assert!(
+        gpu.resident().1 < held,
+        "idle screens give their memory back"
+    );
+    assert_close(&rendered(&mut gpu, &frame_of(&screens[0]), size), &first, 0);
+}
+
 fn show(pictures: &mut Pictures, id: i32, source: PictureSource, change: PictureChange) {
     pictures.apply(PictureCommand {
         ids: (id, id),

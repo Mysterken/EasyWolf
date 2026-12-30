@@ -1,5 +1,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use wolf_host::custom_controls::TouchPreset;
+use wolf_host::settings::{ButtonLayout, PlayerSettings};
 
 /// A 2400 x 1080 landscape phone.
 const W: u32 = 2400;
@@ -188,13 +190,43 @@ fn controls_stop_growing_past_the_thumb_limit() {
 #[test]
 fn buttons_form_a_diamond() {
     let l = HudLayout::new(W, H);
-    // Confirm below, Sub above, Cancel left, Dash right of the middle.
+    // Confirm below, Cancel right, Dash left (beside Confirm), Sub above, one distance apart.
     assert_eq!(l.confirm.x, l.sub.x);
     assert_eq!(l.cancel.y, l.dash.y);
     assert!(l.sub.y < l.cancel.y && l.cancel.y < l.confirm.y);
-    assert!(l.cancel.x < l.sub.x && l.sub.x < l.dash.x);
-    let spacing = l.confirm.y - l.cancel.y;
-    assert!((l.dash.x - l.sub.x - spacing).abs() < 1e-9);
+    assert!(l.dash.x < l.sub.x && l.sub.x < l.cancel.x);
+    let arm = l.confirm.y - l.cancel.y;
+    for reach in [
+        l.cancel.x - l.confirm.x,
+        l.confirm.x - l.dash.x,
+        l.cancel.y - l.sub.y,
+    ] {
+        assert!((reach - arm).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn confirm_on_the_right_swaps_confirm_and_cancel_and_nothing_else() {
+    let settings = PlayerSettings {
+        button_layout: ButtonLayout::ConfirmRight,
+        ..PlayerSettings::default()
+    };
+    for left_handed in [false, true] {
+        let standard = PadOptions::from_settings(&PlayerSettings {
+            left_handed,
+            ..PlayerSettings::default()
+        });
+        let right = PadOptions::from_settings(&PlayerSettings {
+            left_handed,
+            ..settings.clone()
+        });
+        let (s, r) = (
+            HudLayout::with_options(W, H, &standard),
+            HudLayout::with_options(W, H, &right),
+        );
+        assert_eq!((r.confirm, r.cancel), (s.cancel, s.confirm));
+        assert_eq!((r.sub, r.dash, r.dpad), (s.sub, s.dash, s.dpad));
+    }
 }
 
 #[test]
@@ -668,8 +700,8 @@ fn left_handed_swaps_the_clusters_and_keeps_each_whole() {
     assert!((left.confirm.x - (f64::from(W) - right.confirm.x)).abs() < 1e-9);
     assert_eq!(left.dpad.y, right.dpad.y);
     assert_eq!(left.dpad.radius, right.dpad.radius);
-    // The diamond keeps its shape: Cancel left of Confirm's column, Dash right of it.
-    assert!(left.cancel.x < left.confirm.x && left.confirm.x < left.dash.x);
+    // The diamond keeps its shape: Dash left of Confirm's column, Cancel right of it.
+    assert!(left.dash.x < left.confirm.x && left.confirm.x < left.cancel.x);
     assert_eq!(left.sub.x, left.confirm.x);
     // The same margins from the edges, on the other side.
     assert!(
@@ -840,6 +872,7 @@ fn the_options_follow_the_player_settings() {
         pad_opacity: 0.8,
         pad_scale: 1.2,
         left_handed: true,
+        button_layout: ButtonLayout::ConfirmRight,
         ..PlayerSettings::default()
     };
     assert_eq!(
@@ -850,6 +883,7 @@ fn the_options_follow_the_player_settings() {
             opacity: 0.8,
             scale: 1.2,
             left_handed: true,
+            confirm_right: true,
             // Settings say nothing of the pack's layout.
             touch_layout: TouchLayoutConfig::default(),
         }
@@ -1161,4 +1195,65 @@ fn the_knob_follows_the_finger_up_to_the_pads_edge() {
     assert!((dx / dy - 0.75).abs() < 1e-9);
     t.release(1);
     assert_eq!(t.knob_offset(), None);
+}
+
+/// A finger down and up again on the Dash button.
+fn tap_dash(t: &mut TouchTracker) {
+    let dash = t.layout().dash;
+    t.press(1, dash.x, dash.y);
+    t.release(1);
+}
+
+#[test]
+fn the_simple_preset_keeps_the_pad_confirm_and_cancel() {
+    let mut t = tracker();
+    t.set_preset(TouchPreset::Simple);
+    assert!(t.shows_dpad());
+    let layout = t.layout();
+    assert!(layout.button(TouchControl::Confirm).is_some());
+    assert!(layout.button(TouchControl::Cancel).is_some());
+    assert!(layout.button(TouchControl::Sub).is_none());
+    assert!(layout.button(TouchControl::Dash).is_none());
+    assert!(!t.walks_by_tapping());
+    t.set_preset(TouchPreset::Automatic);
+    assert!(t.layout().button(TouchControl::Dash).is_some());
+}
+
+#[test]
+fn tap_to_walk_has_no_pad_and_a_finger_on_its_place_is_on_the_game() {
+    for style in [DpadStyle::Automatic, DpadStyle::DynamicJoystick] {
+        let mut t = tracker();
+        t.set_options(PadOptions {
+            style,
+            ..PadOptions::default()
+        });
+        t.set_preset(TouchPreset::TapToWalk);
+        assert!(!t.shows_dpad());
+        assert!(t.walks_by_tapping());
+        let dpad = HudLayout::new(W, H).dpad;
+        t.press(1, dpad.x, dpad.y);
+        assert_eq!(t.control_of(1), Some(TouchControl::GameArea), "{style:?}");
+    }
+}
+
+#[test]
+fn a_dash_that_stays_on_is_held_by_one_tap_and_let_go_by_the_next() {
+    let mut t = tracker();
+    tap_dash(&mut t);
+    assert!(
+        !t.is_held(TouchControl::Dash),
+        "momentary without the preset"
+    );
+    t.set_preset(TouchPreset::DashStaysOn);
+    tap_dash(&mut t);
+    assert!(t.is_held(TouchControl::Dash));
+    assert!(t.snapshot().sub, "Dash is what the game reads");
+    tap_dash(&mut t);
+    assert!(!t.is_held(TouchControl::Dash));
+    tap_dash(&mut t);
+    t.release_all();
+    assert!(!t.is_held(TouchControl::Dash), "nothing stays latched");
+    tap_dash(&mut t);
+    t.set_mode(PadMode::Three);
+    assert!(!t.is_held(TouchControl::Dash), "the game has no Dash");
 }

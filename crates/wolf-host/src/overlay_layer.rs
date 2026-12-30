@@ -145,6 +145,18 @@ impl OverlayLayer {
         Self::default()
     }
 
+    /// Gives back the pixels, a window's worth of them: the layer is empty until the next
+    /// update, which makes them again and reports all of it as dirty.
+    pub fn release(&mut self) {
+        if !self.pixels.is_empty() {
+            *self = Self {
+                revision: self.revision,
+                ..Self::default()
+            };
+            self.stamp();
+        }
+    }
+
     /// Redraws the overlay on a `width` x `height` layer. `regions` are the window rectangles
     /// `draw` writes into, and `draw` must stay inside them: only they and the regions of the
     /// previous update are cleared first. A change of size starts over with the whole layer.

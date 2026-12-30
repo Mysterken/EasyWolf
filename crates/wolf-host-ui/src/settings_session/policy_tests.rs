@@ -41,7 +41,7 @@ fn center(bounds: HudBounds) -> (i32, i32) {
     )
 }
 
-/// Opens the pill's strip and returns its buttons.
+/// Opens the island's strip and returns its buttons.
 fn expand(session: &mut SettingsSession) -> Vec<QuickButton> {
     let (x, y) = center(session.quick_bar_layout(WINDOW.0, WINDOW.1).handle);
     assert!(session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
@@ -94,11 +94,7 @@ fn a_kiosk_session_opens_nothing_and_has_no_pill() {
     assert!(!session.nav(SettingsNav::Confirm));
 
     assert!(!session.quick_bar_shown());
-    let (x, y) = center(
-        QuickBar::new()
-            .layout(WINDOW.0, WINDOW.1, 1.0, false)
-            .handle,
-    );
+    let (x, y) = center(QuickBar::new().layout(WINDOW.0, WINDOW.1, 1.0, 1.0).handle);
     assert!(!session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
     assert_eq!(
         session.quick_bar_input(),
@@ -309,6 +305,7 @@ fn the_manifests_quick_bar_keys_and_fast_forward_reach_the_pill() {
         session.quick_bar().buttons(),
         [
             QuickButton::Settings,
+            QuickButton::Messages,
             QuickButton::FastForward,
             QuickButton::Key(QuickKey::Ctrl),
             QuickButton::Key(QuickKey::Sub),
@@ -321,6 +318,7 @@ fn the_manifests_quick_bar_keys_and_fast_forward_reach_the_pill() {
     ));
     let listed = [
         QuickButton::Settings,
+        QuickButton::Messages,
         QuickButton::Key(key(0x32)),
         QuickButton::Key(QuickKey::PadButton(6)),
     ];
@@ -332,6 +330,7 @@ fn the_manifests_quick_bar_keys_and_fast_forward_reach_the_pill() {
     let handle = session.quick_bar_layout(WINDOW.0, WINDOW.1).handle;
     let (x, y) = center(handle);
     assert!(session.quick_bar_press(1, x, y, WINDOW.0, WINDOW.1));
+    assert!(session.quick_bar_release(1));
     assert!(session.quick_bar().is_expanded());
     let layout = session.quick_bar_layout(WINDOW.0, WINDOW.1);
     let &(_, m_button) = layout

@@ -4,6 +4,7 @@
 use super::*;
 use crate::accent;
 use wolf_host::pack_config::RgbColor;
+use wolf_text::tr;
 
 /// The colours the pack's accent changes in the overlay: the active tab, the fills of a switch
 /// and a slider, and the chevrons and "Open" labels. Without an accent, the built-in ones.
@@ -205,10 +206,10 @@ fn draw_footer(canvas: &mut OverlayCanvas<'_>, layout: &Layout, reset_label: &st
         (layout.reset, reset_label, VectorIcon::Reset),
         (
             layout.launcher,
-            RETURN_TO_LAUNCHER_LABEL,
+            tr::settings_return_to_launcher(),
             VectorIcon::LauncherHome,
         ),
-        (layout.close, CLOSE_LABEL, VectorIcon::Close),
+        (layout.close, tr::settings_close(), VectorIcon::Close),
     ] {
         if bounds.width == 0 {
             continue;
@@ -369,7 +370,7 @@ fn draw_toggle(
     );
 }
 
-/// A choice: a pill with an arrow at each end and `text` centered between them.
+/// A choice: an island with an arrow at each end and `text` centered between them.
 fn draw_choice(
     canvas: &mut OverlayCanvas<'_>,
     layout: &Layout,
@@ -423,7 +424,7 @@ fn draw_open_button(
 ) {
     let scale = layout.scale;
     let m = |n: u32| scale.saturating_mul(n);
-    let label_w = canvas.text_width(OPEN_LABEL, scale);
+    let label_w = canvas.text_width(tr::settings_open(), scale);
     let pill_w = label_w.saturating_add(m(12)).min(control.width);
     let pill_x = control
         .x
@@ -442,7 +443,7 @@ fn draw_open_button(
     );
     let left = pill_x.saturating_add_unsigned(pill_w.saturating_sub(label_w) / 2);
     canvas.draw_text(
-        OPEN_LABEL,
+        tr::settings_open(),
         left,
         centered_y(control, scale),
         scale,

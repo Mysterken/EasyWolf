@@ -442,6 +442,127 @@ impl<'a> PictureLayer<'a> {
     }
 }
 
+/// How far a picture's draw can reach, on a surface without edges.
+enum Reach {
+    /// No further than the pixels it draws tell: a shape is one connected figure, so a part an
+    /// edge cuts off leaves pixels on that edge.
+    Pixels,
+    /// Inside this box, which may be far wider than what shows: a blank between two letters, or
+    /// in a skin, can leave the pixels inside an edge the box crosses.
+    Within {
+        left: i64,
+        top: i64,
+        right: i64,
+        bottom: i64,
+    },
+}
+
+impl PictureLayer<'_> {
+    /// How far the draw of `placed`, picture `id`, can reach.
+    fn reach(&self, id: i32, placed: &Placed<'_>) -> Reach {
+        match &placed.picture.source {
+            // A file picture is a quad of its own, never baked.
+            PictureSource::File(_) => Reach::Pixels,
+            PictureSource::Window {
+                file,
+                width,
+                height,
+            } => {
+                if shape(file).is_some() {
+                    return Reach::Pixels;
+                }
+                let ((x, y), (w, h)) = window_box(placed, (*width, *height), self.picture_box);
+                let (left, top) = (i64::from(x), i64::from(y));
+                Reach::Within {
+                    left,
+                    top,
+                    right: left + i64::from(w),
+                    bottom: top + i64::from(h),
+                }
+            }
+            PictureSource::Text(text) => self.text_reach(id, text, placed),
+        }
+    }
+
+    /// [`Self::reach`] of a text: where its characters are, as it is zoomed and anchored.
+    fn text_reach(&self, id: i32, text: &ExpandedText, placed: &Placed<'_>) -> Reach {
+        let (picture, look, scale) = (placed.picture, placed.look, placed.scale);
+        let mode = text_mode(scale, self.fonts);
+        // The entry the draw just made, so nothing is laid out twice.
+        let cache = self.text_cache.map(|cache| (cache, id));
+        let drawn_with = (self.fonts, self.images);
+        let laid_out = with_text_entry(cache, text, mode, drawn_with, |entry| {
+            let size = (entry.layout.width, entry.layout.height);
+            Some((size, text::ink_bounds(entry.view(None), self.fonts)?))
+        });
+        let Some(((width, height), (left, top, right, bottom))) = laid_out else {
+            return Reach::Pixels;
+        };
+        // A logical text is laid out in game pixels and then grown.
+        let grown = match mode {
+            TextMode::Logical(scale) => i64::from(scale),
+            TextMode::Surface(_) => 1,
+        };
+        let grow = |length: i64, percent: i32| {
+            length
+                .saturating_mul(i64::from(percent.max(0)))
+                .saturating_mul(grown)
+                / 100
+        };
+        if look.angle % FULL_TURN != 0 {
+            // However it turns, it stays as near its pivot as its farthest corner is from the
+            // middle of the layout box.
+            let zoomed = (look.zoom_width, look.zoom_height);
+            let pivot = |at| rotation_pivot(picture.anchor, at, (width, height), zoomed);
+            let (x, y) = match mode {
+                TextMode::Logical(_) => placed.grow(pivot(placed.frame_at)),
+                TextMode::Surface(_) => pivot(placed.at),
+            };
+            let (x, y) = (i64::from(x), i64::from(y));
+            let far = |from: i64, to: i64, size: u32, percent: i32| {
+                let middle = i64::from(size / 2);
+                let along = (from - middle).abs().max((to - middle).abs());
+                grow(along + 1, percent).unsigned_abs()
+            };
+            let across = far(left, right, width, look.zoom_width);
+            let down = far(top, bottom, height, look.zoom_height);
+            let radius = across
+                .saturating_mul(across)
+                .saturating_add(down.saturating_mul(down))
+                .isqrt();
+            let radius = i64::try_from(radius).map_or(i64::MAX, |radius| radius + 2);
+            return Reach::Within {
+                left: x.saturating_sub(radius),
+                top: y.saturating_sub(radius),
+                right: x.saturating_add(radius),
+                bottom: y.saturating_add(radius),
+            };
+        }
+        let pixels = |length: i64| u32::try_from(length.max(0)).unwrap_or(u32::MAX);
+        let box_size = (
+            pixels(grow(width.into(), look.zoom_width)),
+            pixels(grow(height.into(), look.zoom_height)),
+        );
+        let (x, y) = anchored_top_left(picture.anchor, placed.at, box_size, scale);
+        let (x, y) = (i64::from(x), i64::from(y));
+        Reach::Within {
+            left: x.saturating_add(grow(left, look.zoom_width)),
+            top: y.saturating_add(grow(top, look.zoom_height)),
+            right: x.saturating_add(grow(right, look.zoom_width)),
+            bottom: y.saturating_add(grow(bottom, look.zoom_height)),
+        }
+    }
+}
+
+/// How a text is laid out for a surface `scale` times the frame.
+fn text_mode(scale: u32, fonts: &FontEngine) -> TextMode {
+    if scale > 1 && fonts.font_mode() == FontMode::Retro {
+        TextMode::Logical(scale)
+    } else {
+        TextMode::Surface(scale)
+    }
+}
+
 /// Draws one picture.
 pub fn draw_picture(
     dest: &mut FrameBuffer,
@@ -954,46 +1075,42 @@ fn draw_text_picture(
     (fonts, images): (&FontEngine, &InlineImages),
     caches: Caches<'_>,
 ) {
-    let scale = placed.scale;
-    let mode = if scale > 1 && fonts.font_mode() == FontMode::Retro {
-        TextMode::Logical(scale)
-    } else {
-        TextMode::Surface(scale)
-    };
-    // The kept entry, or one built for this draw alone when there is no cache (or it is
-    // in use): the pixels are the same either way.
-    let mut kept;
-    let mut built;
-    let entry: &mut TextEntry = match caches
-        .text
-        .and_then(|(cache, id)| Some((cache.try_borrow_mut().ok()?, id)))
-    {
-        Some((cache, id)) => {
-            kept = cache;
-            kept.entry(id, text, mode, fonts, images)
+    let mode = text_mode(placed.scale, fonts);
+    with_text_entry(caches.text, text, mode, (fonts, images), |entry| {
+        let (picture, look) = (placed.picture, placed.look);
+        if let TextMode::Logical(scale) = mode {
+            draw_logical_text(
+                dest,
+                (fonts, images, entry),
+                (picture, look),
+                placed.frame_at,
+                (placed.paint, scale),
+            );
+        } else {
+            draw_surface_text(
+                dest,
+                (fonts, images, entry),
+                (picture, look),
+                placed.at,
+                (placed.paint, caches.part, placed.scale),
+            );
         }
-        None => {
-            built = TextEntry::build(text, mode, fonts, images);
-            &mut built
-        }
-    };
-    let (picture, look) = (placed.picture, placed.look);
-    if let TextMode::Logical(scale) = mode {
-        draw_logical_text(
-            dest,
-            (fonts, images, entry),
-            (picture, look),
-            placed.frame_at,
-            (placed.paint, scale),
-        );
-    } else {
-        draw_surface_text(
-            dest,
-            (fonts, images, entry),
-            (picture, look),
-            placed.at,
-            (placed.paint, caches.part, scale),
-        );
+    });
+}
+
+/// Calls `with` on the laid-out `text`: the entry kept for the picture in `cache`, or one built
+/// for this call alone when there is no cache (or it is in use). The pixels are the same either
+/// way.
+fn with_text_entry<R>(
+    cache: Option<(&RefCell<TextPictureCache>, i32)>,
+    text: &ExpandedText,
+    mode: TextMode,
+    (fonts, images): (&FontEngine, &InlineImages),
+    with: impl FnOnce(&mut TextEntry) -> R,
+) -> R {
+    match cache.and_then(|(cache, id)| Some((cache.try_borrow_mut().ok()?, id))) {
+        Some((mut cache, id)) => with(cache.entry(id, text, mode, fonts, images)),
+        None => with(&mut TextEntry::build(text, mode, fonts, images)),
     }
 }
 

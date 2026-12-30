@@ -73,7 +73,7 @@ fn run(host: &mut EngineHost, ticks: usize) {
 
 /// Presses the left button at the centre of tile `(x, y)` for one tick, then lets go.
 fn tap_tile(host: &mut EngineHost, (x, y): (i32, i32)) {
-    let tile = host.tile_size as i32;
+    let tile = host.tile_size() as i32;
     let camera = host.events.world.variables.camera;
     host.input = InputSnapshot {
         mouse: MouseState {

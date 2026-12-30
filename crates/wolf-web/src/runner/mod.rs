@@ -47,17 +47,25 @@ pub(super) struct Runner {
     pub(super) overlay: OverlayCanvas,
     /// The pointers that went down on the gear or the modal: the settings own them until they lift.
     pub(super) modal_pointers: HashSet<u64>,
-    /// The pointers that went down on the Quick Actions pill: it owns them until they lift, so the
+    /// The pointers that went down on the quick bar island: it owns them until they lift, so the
     /// game sees neither their moves nor their lifts.
     pub(super) quick_pointers: HashSet<u64>,
     /// What the gamepads held at the last frame the settings modal was open: the baseline a new
     /// press is told from. `None` while the modal is closed.
     pub(super) modal_pad: Option<InputSnapshot>,
+    /// What of the gamepads the game may read.
+    pub(super) pad_gate: wolf_host::gamepad::PadGate,
+    /// The keys the settings or a panel took and that are not up yet: their repeats are not
+    /// the game's.
+    pub(super) taken_keys: HashSet<String>,
     /// The pointers that went down on the open diagnostic panel, with the buffer y the last
     /// scrolled line and the last pan were measured from: the panel owns them until they lift.
     pub(super) panel_pointers: HashMap<u64, (i32, i32)>,
     /// The overlay changed and has to be drawn again, ticks or not.
     pub(super) overlay_dirty: bool,
+    /// The size the overlay was last drawn at: a standing game is drawn again when the page's
+    /// size leaves it.
+    pub(super) overlay_size: (u32, u32),
     /// The no-clip chord (`Alt+Ctrl`): while held, no-clip besides the developer setting.
     pub(super) no_clip_chord: NoClipChord,
     /// A developer fast-forward key (`F5`, backquote) is held.
@@ -161,9 +169,15 @@ impl Runner {
         }
         if ticks == 0 || stands_still {
             self.audio.pump();
+            // No tick draws after a resize behind a modal: both canvases are drawn here.
+            let resized = stands_still && self.overlay.buffer_size() != self.overlay_size;
+            self.overlay_dirty |= resized;
             // A display faster than the game shows the motion between its ticks.
             if !stands_still && self.host.has_visual_motion() {
                 self.draw_game_frame(now);
+            } else if resized || self.presenter.awaits_repaint() {
+                // The game stands still behind the modal, but a restored context is blank.
+                self.present_frame();
             }
             // A switch still sliding on the open modal asks for frames as well.
             if std::mem::take(&mut self.overlay_dirty) || self.session.is_animating() {
@@ -171,7 +185,8 @@ impl Runner {
             }
             return;
         }
-        self.keys.set_gamepad(poll_gamepads(&self.navigator));
+        self.keys
+            .set_gamepad(self.pad_gate.game(poll_gamepads(&self.navigator)));
         // A finger resting on the canvas turns into a right click.
         self.keys.advance_pointer(self.clock.elapsed(ticks));
         self.keys.set_touch_conversion(self.host.touch_conversion());
@@ -235,14 +250,25 @@ impl Runner {
         {
             web_sys::console::error_1(&error);
         }
+        // A graphics context that came back had lost the other canvases' pixels with it.
+        if self.presenter.take_restored() {
+            self.overlay.invalidate();
+            self.overlay_dirty = true;
+        }
     }
 
     /// Draws the overlay again: the settings modal when it is open, else the diagnostic HUD of
     /// the settings and the gear.
     pub(super) fn refresh_overlay(&mut self) {
         let (width, height) = self.overlay.buffer_size();
+        self.overlay_size = (width, height);
         let detailed = self.session.settings().hud_mode == HudMode::Detailed;
         let stats = self.host.overlay_stats(detailed);
+        // The list of moments can be opened by ways that change no setting: it is told the
+        // time before it is first drawn, or it dates them as of 1970, in UTC.
+        if self.session.panel().is_some() {
+            self.stamp_moment_time();
+        }
         let layer = self
             .session
             .compose_with_host(width, height, &stats, Some(&self.host));
@@ -285,9 +311,10 @@ impl Runner {
         self.dress_pad();
     }
 
-    /// Shows the Quick Actions pill over the game, and hides it while the game asks for text (the
+    /// Shows the quick bar island over the game, and hides it while the game asks for text (the
     /// input box has the screen then). Hiding it lets go of its keys.
     pub(super) fn sync_quick_bar(&mut self) {
+        self.session.set_safe_top(safe_top());
         self.session
             .set_quick_bar_visible(self.host.text_entry.is_none());
     }
@@ -328,6 +355,11 @@ impl Runner {
             } else {
                 let _ = root.remove_attribute("data-left-handed");
             }
+            if look.confirm_right {
+                let _ = root.set_attribute("data-confirm-right", "");
+            } else {
+                let _ = root.remove_attribute("data-confirm-right");
+            }
         }
         // A gamepad that goes away takes the fingers it held with it.
         let hid = self.pad_look.as_ref().is_some_and(|before| {
@@ -358,7 +390,8 @@ impl Runner {
     /// modal opens (and the page's gamepad gives way to it), the settings reach the host, and the
     /// overlay is drawn again.
     pub(super) fn settings_touched(&mut self, was_open: bool) {
-        let open = self.session.is_open();
+        let open = self.session.freezes_game();
+        self.stamp_moment_time();
         if open != was_open {
             self.keys.release_all();
             self.session.quick_bar_release_all();
@@ -381,6 +414,18 @@ impl Runner {
         self.apply_settings();
         self.save_settings(open && !self.modal_pointers.is_empty());
         self.overlay_dirty = true;
+    }
+
+    /// Tells the session the time: what a new moment is stamped with.
+    fn stamp_moment_time(&mut self) {
+        let now = js_sys::Date::new_0();
+        // The browser counts the offset in minutes west of UTC.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (now_ms, offset) = (
+            now.get_time().max(0.0) as u64,
+            (now.get_timezone_offset() * -60.0) as i32,
+        );
+        self.session.set_moment_time(now_ms, offset);
     }
 
     /// Leaves the page as the game found it: no key held, no input box.
@@ -411,6 +456,7 @@ impl Runner {
             self.fast_forward_held = false;
             self.session.sync_host(&mut self.host, false);
             self.modal_pointers.clear();
+            self.taken_keys.clear();
             self.panel_pointers.clear();
             self.quick_pointers.clear();
             self.save_settings(false);
@@ -435,6 +481,9 @@ impl Runner {
         } else {
             // A browser lets the lock go when the page is hidden.
             self.wake_lock.request();
+            // It may have dropped what the overlay showed, too.
+            self.overlay.invalidate();
+            self.overlay_dirty = true;
         }
     }
 
@@ -447,4 +496,21 @@ impl Runner {
             self.audio.set_muted(muted);
         }
     }
+}
+/// How far the screen's unsafe area reaches down from the top, in layer pixels: the height of the
+/// page's `#safe-top` strip, which the style sheet makes as tall as `safe-area-inset-top`.
+fn safe_top() -> u32 {
+    let Some(window) = web_sys::window() else {
+        return 0;
+    };
+    let height = window
+        .document()
+        .and_then(|document| document.get_element_by_id("safe-top"))
+        .map_or(0, |strip| strip.client_height());
+    // A screen inset is a small pixel count.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pixels = (f64::from(height) * window.device_pixel_ratio())
+        .round()
+        .max(0.0) as u32;
+    pixels
 }

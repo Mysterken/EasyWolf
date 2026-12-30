@@ -1,0 +1,851 @@
+
+// The sheet of one game: how to play it, what can be done with it, its saves and its patches.
+//
+// It picks its layout by the room there is, whatever the system: saves and patches side by side in
+// a wide and high window, tabs in one column in a narrow one, and the game beside the tabs in a low
+// one (a phone held sideways).
+import { Thumb } from "../game_card.slint";
+import { GameItem, Pal, PatchItem, SaveRow } from "../../palette.slint";
+import { LabelView, ZipBadge } from "../../widgets.slint";
+import { UserText } from "../../user_text.slint";
+import { SheetControl, SheetKeys } from "keys.slint";
+import { ActionButton, GlyphButton, Glyphs, Hairline, Pane, PlayButton, SheetButton, SheetSize, Tab } from "parts.slint";
+import { PatchList, PatchMenu } from "patches.slint";
+import { SaveActions, SavesList } from "saves.slint";
+import { Tr } from "tr.slint";
+
+component Header inherits HorizontalLayout {
+    in property <GameItem> game;
+    in property <length> icon: 48px;
+    in property <bool> one-line;
+    in property <bool> zip-badge;
+    // The width the title has: told from outside, as whether it wraps cannot hang on its own.
+    in property <length> room;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        Thumb {
+            width: root.icon;
+            height: root.icon;
+            game: root.game;
+            measure := Text {
+                visible: false;
+                text: root.game.title.text;
+                font-size: 17px;
+                font-weight: 600;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 3px;
+        LabelView {
+            label: root.game.title;
+            font-size: 17px;
+            weight: 600;
+            two-lines: root.game.title.has-art || measure.preferred-width > root.room;
+        }
+        if root.one-line: UserText {
+            text: root.game.engine-label + "  \u{2022}  " + root.game.last-played;
+            color: Pal.faint;
+            font-size: 12px;
+            overflow: elide;
+        }
+        if !root.one-line: UserText {
+            text: root.game.engine-label;
+            color: Pal.secondary;
+            font-size: 13px;
+            overflow: elide;
+        }
+        if !root.one-line: UserText {
+            text: root.game.last-played;
+            color: Pal.faint;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+    if root.zip-badge: VerticalLayout {
+        alignment: center;
+        ZipBadge { }
+    }
+}
+
+component Banner inherits Rectangle {
+    height: Math.max(note.preferred-height, SheetSize.button) + 12px;
+    background: Pal.surface-raised;
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 16px;
+        spacing: 12px;
+        note := VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: Tr.game-this-game-is-still-a;
+                color: Pal.secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SheetButton {
+                control: SheetControl.extract;
+                text: Tr.game-extract;
+                font-size: 12px;
+            }
+        }
+    }
+}
+
+// One line of the details: what it is, and what the game has.
+component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    padding-top: 14px;
+    padding-bottom: 14px;
+    spacing: 16px;
+    Text {
+        text: root.name;
+        color: Pal.secondary;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    UserText {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: Pal.text;
+        font-size: 13px;
+        horizontal-alignment: right;
+        wrap: word-wrap;
+    }
+}
+
+export component GameSheet inherits Rectangle {
+    in property <bool> open;
+    in property <bool> wide;
+    in-out property <GameItem> action-item;
+    in-out property <bool> action-open;
+    in-out property <bool> add-patch-open;
+    in-out property <GameItem> confirm-item;
+    in-out property <bool> confirm-remove-open;
+    in-out property <int> confirm-remove-patch;
+    in-out property <bool> import-saves-open;
+    in-out property <int> saves-game;
+    in-out property <int> patches-game;
+    // Work runs: what would start more of it is dimmed, and says so when pressed.
+    in property <bool> is-importing;
+    in property <bool> extract-available;
+    in property <bool> home-shortcuts-available;
+    in property <bool> package-available;
+    in property <bool> saves-available;
+    in property <bool> patches-available;
+    in property <[SaveRow]> saves;
+    in property <bool> saves-can-export;
+    in property <bool> saves-can-undo;
+    in property <[PatchItem]> patch-items;
+    in property <bool> patches-any-enabled;
+
+    // 0 Saves, 1 Patches, 2 Details.
+    in-out property <int> tab;
+    // The save that shows its copies: -1 none, -2 the newest one that has any.
+    in-out property <int> expanded: -2;
+    // The copy the player is asked about (its place in the flat list), -1 for none.
+    in-out property <int> asked: -1;
+
+    callback export-saves(int);
+    callback extract-game(int);
+    callback add-home-shortcut(int);
+    callback install-game(int);
+    callback launch-game(int);
+    callback move-patch-down(int, int);
+    callback move-patch-up(int, int);
+    callback edit-details();
+    callback open-game-settings(int);
+    callback open-package(int);
+    callback reset-patches(int);
+    callback toggle-favorite(int);
+    callback toggle-patch(int, int);
+    callback undo-saves(int);
+    callback restore-save-copy(int);
+
+    property <bool> installable: root.action-item.is-installable;
+    property <bool> zipped: root.action-item.source-label == "Archive" && !root.installable;
+    out property <bool> extract-shown: root.extract-available && root.zipped;
+    out property <bool> home-shown: root.home-shortcuts-available && !root.installable;
+    out property <bool> package-shown: root.package-available && !root.installable;
+    out property <bool> saves-shown: root.saves-available && !root.installable;
+    out property <bool> patches-shown: root.patches-available && !root.installable;
+    out property <string> play-text: root.installable ? Tr.game-install : Tr.game-play;
+
+    // 0 two columns, 1 the game beside the tabs, 2 one column with tabs.
+    out property <int> layout: root.width >= 720px && root.height >= 520px ? 0 : root.width >= 600px && root.height < 520px ? 1 : 2;
+    out property <int> shown-tab: root.tab == 0 && !root.saves-shown ? (root.patches-shown ? 1 : 2) : root.tab == 1 && !root.patches-shown ? (root.saves-shown ? 0 : 2) : root.tab;
+
+    property <[SaveRow]> no-saves;
+    property <[PatchItem]> no-patches;
+    property <[SaveRow]> rows: root.saves-game == root.action-item.id ? root.saves : root.no-saves;
+    property <[PatchItem]> patches: root.patches-game == root.action-item.id ? root.patch-items : root.no-patches;
+    property <bool> can-undo: root.saves-can-undo && root.saves-game == root.action-item.id;
+    property <bool> can-export: root.saves-can-export && root.saves-game == root.action-item.id;
+    property <bool> can-reset: root.patches-any-enabled && root.patches.length > 0;
+
+    // The newest save opens by itself; the host names it, as only it can look through the list.
+    in property <int> newest-row: -1;
+    out property <int> open-row: root.expanded == -2 ? root.newest-row : root.expanded;
+
+    function close() {
+        root.action-open = false;
+        root.saves-game = -1;
+        root.patches-game = -1;
+        root.import-saves-open = false;
+        root.add-patch-open = false;
+        root.confirm-remove-patch = -1;
+        root.asked = -1;
+        SheetKeys.menu-patch = -1;
+    }
+
+    // What a press on a control does, by touch, pointer, keyboard or controller.
+    public function activate(control: SheetControl, at: int) {
+        if (control == SheetControl.play) {
+            if (root.installable) {
+                root.install-game(root.action-item.id);
+            } else {
+                root.launch-game(root.action-item.id);
+            }
+            root.close();
+        } else if (control == SheetControl.close) {
+            root.close();
+        } else if (control == SheetControl.favorite) {
+            root.toggle-favorite(root.action-item.id);
+        } else if (control == SheetControl.settings) {
+            root.close();
+            root.open-game-settings(root.action-item.id);
+        } else if (control == SheetControl.edit) {
+            root.edit-details();
+        } else if (control == SheetControl.package) {
+            root.close();
+            root.open-package(root.action-item.id);
+        } else if (control == SheetControl.home) {
+            root.add-home-shortcut(root.action-item.id);
+        } else if (control == SheetControl.extract) {
+            root.close();
+            root.extract-game(root.action-item.id);
+        } else if (control == SheetControl.tab) {
+            root.tab = at;
+        } else if (control == SheetControl.import-saves) {
+            root.import-saves-open = true;
+        } else if (control == SheetControl.export-saves) {
+            root.export-saves(root.saves-game);
+        } else if (control == SheetControl.undo-import) {
+            root.undo-saves(root.saves-game);
+        } else if (control == SheetControl.save) {
+            root.expanded = root.open-row == at ? -1 : at;
+            root.asked = -1;
+        } else if (control == SheetControl.restore) {
+            root.asked = at;
+        } else if (control == SheetControl.restore-cancel) {
+            root.asked = -1;
+        } else if (control == SheetControl.restore-confirm) {
+            root.restore-save-copy(root.asked);
+            root.asked = -1;
+        } else if (control == SheetControl.patch-switch) {
+            root.toggle-patch(root.patches-game, root.patches[at].id);
+        } else if (control == SheetControl.patch-menu) {
+            SheetKeys.menu-patch = SheetKeys.menu-patch == at ? -1 : at;
+        } else if (control == SheetControl.move-up) {
+            root.move-patch-up(root.patches-game, root.patches[at].id);
+            SheetKeys.menu-patch = -1;
+        } else if (control == SheetControl.move-down) {
+            root.move-patch-down(root.patches-game, root.patches[at].id);
+            SheetKeys.menu-patch = -1;
+        } else if (control == SheetControl.remove-patch) {
+            root.confirm-remove-patch = root.patches[at].id;
+            SheetKeys.menu-patch = -1;
+        } else if (control == SheetControl.add-patch) {
+            root.add-patch-open = true;
+        } else if (control == SheetControl.reset-patches) {
+            root.reset-patches(root.patches-game);
+        } else if (control == SheetControl.remove) {
+            root.confirm-item = root.action-item;
+            root.close();
+            root.confirm-remove-open = true;
+        }
+    }
+
+    visible: root.open;
+    background: Pal.scrim;
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+
+    property <bool> sheet-like: root.layout == 2 && root.width < 600px;
+    property <length> panel-w: root.layout == 0 ? Math.min(root.width - 32px, 860px) : root.layout == 1 ? Math.min(root.width - 24px, 900px) : root.sheet-like ? root.width : 520px;
+    property <length> panel-h: root.installable ? Math.min(root.height - 24px, 260px) : root.layout == 0 ? Math.min(root.height - 32px, 620px) : root.layout == 1 ? root.height - 16px : root.sheet-like ? root.height - 24px : Math.min(root.height - 32px, 760px);
+
+    panel := Rectangle {
+        width: root.panel-w;
+        height: root.panel-h;
+        x: (root.width - self.width) / 2;
+        y: root.sheet-like ? root.height - self.height : (root.height - self.height) / 2;
+        background: Pal.surface;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Pal.outline;
+        clip: true;
+        // A press on the sheet is not a press beside it.
+        TouchArea { }
+
+        // ----- an archive to install: the game, the button, the way to delete it -----
+        if root.installable: VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                Header {
+                    game: root.action-item;
+                    one-line: false;
+                    room: root.panel-w - 160px;
+                }
+                VerticalLayout {
+                    alignment: start;
+                    GlyphButton {
+                        control: SheetControl.close;
+                        glyph: Glyphs.cross;
+                    }
+                }
+            }
+            Text {
+                text: Tr.game-unpacks-the-archive-into-the;
+                color: Pal.faint;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            PlayButton {
+                control: SheetControl.play;
+                height: 48px;
+                text: root.play-text;
+                opacity: root.is-importing ? 0.55 : 1;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                SheetButton {
+                    control: SheetControl.remove;
+                    text: Tr.game-delete-archive;
+                    fg: Pal.danger;
+                    flat: true;
+                }
+                UserText {
+                    horizontal-stretch: 1;
+                    text: root.action-item.location;
+                    color: Pal.faint;
+                    font-size: 12px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // ----- a wide and high window: saves and patches side by side -----
+        if !root.installable && root.layout == 0: VerticalLayout {
+            HorizontalLayout {
+                height: 80px;
+                padding-left: 24px;
+                padding-right: 16px;
+                spacing: 8px;
+                Header {
+                    horizontal-stretch: 1;
+                    game: root.action-item;
+                    room: root.panel-w - 330px;
+                    one-line: true;
+                    zip-badge: root.zipped && !root.extract-shown;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PlayButton {
+                        control: SheetControl.play;
+                        width: 150px;
+                        height: 48px;
+                        text: root.play-text;
+                        opacity: root.is-importing ? 0.55 : 1;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    GlyphButton {
+                        control: SheetControl.close;
+                        glyph: Glyphs.cross;
+                    }
+                }
+            }
+            Hairline { }
+            HorizontalLayout {
+                height: 52px;
+                // The buttons' own padding brings their words to the sheet's left edge.
+                padding-left: 12px;
+                alignment: start;
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        control: SheetControl.favorite;
+                        text: Tr.game-favorite;
+                        glyph: Glyphs.star;
+                        marked: root.action-item.is-favorite;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        control: SheetControl.settings;
+                        text: Tr.game-settings;
+                        glyph: Glyphs.gear;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        control: SheetControl.edit;
+                        text: Tr.game-edit;
+                        glyph: Glyphs.pencil;
+                    }
+                }
+                if root.package-shown: VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        control: SheetControl.package;
+                        text: Tr.game-package;
+                        glyph: Glyphs.box;
+                    }
+                }
+                if root.home-shown: VerticalLayout {
+                    alignment: center;
+                    ActionButton {
+                        control: SheetControl.home;
+                        text: Tr.game-home-screen;
+                        glyph: Glyphs.home-screen;
+                    }
+                }
+            }
+            Hairline { }
+            if root.extract-shown: Banner {
+                opacity: root.is-importing ? 0.55 : 1;
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                if root.saves-shown: VerticalLayout {
+                    // Two thirds, whatever the two columns hold.
+                    width: root.patches-shown ? (parent.width - 1px) * 2 / 3 : parent.width;
+                    opacity: root.is-importing ? 0.55 : 1;
+                    HorizontalLayout {
+                        height: 48px;
+                        padding-left: 24px;
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: Tr.game-saves;
+                            color: Pal.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.rows.length > 0: Text {
+                            text: root.rows.length;
+                            color: Pal.faint;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.rows.length > 0: Hairline { }
+                    Pane {
+                        vertical-stretch: 1;
+                        content-height: Math.max(self.height, list.preferred-height);
+                        list := SavesList {
+                            width: parent.width;
+                            saves: root.rows;
+                            open-row: root.open-row;
+                            asked: root.asked;
+                        }
+                    }
+                    Hairline { }
+                    HorizontalLayout {
+                        height: 58px;
+                        padding-left: 24px;
+                        // "Undo last import" ends where the dates above end.
+                        padding-right: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            SaveActions {
+                                can-export: root.can-export;
+                                can-undo: root.can-undo;
+                            }
+                        }
+                    }
+                }
+                if root.saves-shown && root.patches-shown: Rectangle {
+                    width: 1px;
+                    background: Pal.outline;
+                }
+                if root.patches-shown: VerticalLayout {
+                    horizontal-stretch: 1;
+                    opacity: root.is-importing ? 0.55 : 1;
+                    HorizontalLayout {
+                        height: 48px;
+                        padding-left: 24px;
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: Tr.game-patches;
+                            color: Pal.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.patches.length > 0: Text {
+                            text: root.patches.length;
+                            color: Pal.faint;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.patches.length > 0: Hairline { }
+                    Pane {
+                        vertical-stretch: 1;
+                        content-height: Math.max(self.height, patch-list.preferred-height + 24px);
+                        patch-list := PatchList {
+                            x: 24px;
+                            y: root.patches.length > 0 ? 12px : 0px;
+                            width: parent.width - 40px;
+                            patches: root.patches;
+                        }
+                    }
+                    Hairline { }
+                    HorizontalLayout {
+                        height: 58px;
+                        padding-left: 24px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: root.patches.length == 0 ? 1 : 0;
+                            SheetButton {
+                                control: SheetControl.add-patch;
+                                text: Tr.game-add-patch;
+                                glyph: Glyphs.plus;
+                            }
+                        }
+                        if root.patches.length > 0: Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        if root.can-reset: VerticalLayout {
+                            alignment: center;
+                            SheetButton {
+                                control: SheetControl.reset-patches;
+                                text: Tr.game-reset;
+                                flat: true;
+                                fg: Pal.secondary;
+                            }
+                        }
+                    }
+                }
+            }
+            Hairline { }
+            HorizontalLayout {
+                height: 50px;
+                padding-left: 10px;
+                padding-right: 24px;
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    SheetButton {
+                        control: SheetControl.remove;
+                        text: Tr.game-remove-from-library;
+                        font-size: 12px;
+                        flat: true;
+                        fg: Pal.danger;
+                        opacity: root.is-importing ? 0.55 : 1;
+                    }
+                }
+                UserText {
+                    horizontal-stretch: 1;
+                    text: root.action-item.location;
+                    color: Pal.faint;
+                    font-size: 12px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // ----- one column (a phone), or the game beside the tabs (a phone sideways) -----
+        if !root.installable && root.layout != 0: page := Pane {
+            width: parent.width;
+            height: parent.height;
+            property <bool> side: root.layout == 1;
+            // What stays above the tab's content: in a window too low for it the whole sheet scrolls.
+            property <length> fixed-h: page.side ? 50px : game-col.preferred-height + 49px;
+            content-height: Math.max(self.height, self.fixed-h + (page.side ? 0px : 180px), page.side ? game-col.preferred-height : 0px);
+            property <length> left-w: page.side ? Math.min(320px, self.width * 0.4) : self.width;
+            // One of the three columns of the actions of a sheet held sideways, between the
+            // margins of 16px and with 4px between them.
+            property <length> column: (page.left-w - 40px) / 3;
+            game-col := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: page.left-w;
+                alignment: start;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: page.side ? 16px : 8px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                if !page.side: HorizontalLayout {
+                    height: 4px;
+                    alignment: center;
+                    Rectangle {
+                        width: 36px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Pal.outline-hover;
+                    }
+                }
+                HorizontalLayout {
+                    Header {
+                        horizontal-stretch: 1;
+                        game: root.action-item;
+                        icon: page.side ? 56px : 64px;
+                        room: page.left-w - (page.side ? 104px : 162px);
+                        one-line: false;
+                        zip-badge: root.zipped && !root.extract-shown;
+                    }
+                    if !page.side: VerticalLayout {
+                        alignment: start;
+                        GlyphButton {
+                            control: SheetControl.close;
+                            glyph: Glyphs.cross;
+                        }
+                    }
+                }
+                PlayButton {
+                    control: SheetControl.play;
+                    height: 48px;
+                    text: root.play-text;
+                    opacity: root.is-importing ? 0.55 : 1;
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    ActionButton {
+                        control: SheetControl.favorite;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-favorite;
+                        glyph: Glyphs.star;
+                        marked: root.action-item.is-favorite;
+                    }
+                    ActionButton {
+                        control: SheetControl.settings;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-settings;
+                        glyph: Glyphs.gear;
+                    }
+                    ActionButton {
+                        control: SheetControl.edit;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-edit;
+                        glyph: Glyphs.pencil;
+                    }
+                    if root.package-shown && !page.side: ActionButton {
+                        control: SheetControl.package;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-package;
+                        glyph: Glyphs.box;
+                    }
+                    if root.home-shown && !page.side: ActionButton {
+                        control: SheetControl.home;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-home-screen;
+                        glyph: Glyphs.home-screen;
+                    }
+                }
+                if page.side && (root.package-shown || root.home-shown): HorizontalLayout {
+                    spacing: 4px;
+                    if root.package-shown: ActionButton {
+                        control: SheetControl.package;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-package;
+                        glyph: Glyphs.box;
+                    }
+                    if root.home-shown: ActionButton {
+                        control: SheetControl.home;
+                        stacked: true;
+                        horizontal-stretch: 1;
+                        min-width: page.side ? page.column : 0px;
+                        max-width: page.side ? page.column : 10000px;
+                        text: Tr.game-home-screen;
+                        glyph: Glyphs.home-screen;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                if root.extract-shown: Banner {
+                    border-radius: 8px;
+                    opacity: root.is-importing ? 0.55 : 1;
+                }
+            }
+            if page.side: Rectangle {
+                x: page.left-w;
+                width: 1px;
+                height: parent.height;
+                background: Pal.outline;
+            }
+            tabs-col := VerticalLayout {
+                x: page.side ? page.left-w + 1px : 0px;
+                y: page.side ? 0px : game-col.preferred-height;
+                width: page.side ? parent.width - page.left-w - 1px : parent.width;
+                height: page.content-height - self.y;
+                HorizontalLayout {
+                    height: 48px;
+                    padding-left: 4px;
+                    padding-right: 8px;
+                    if root.saves-shown: Tab {
+                        control: SheetControl.tab;
+                        at: 0;
+                        text: Tr.game-saves;
+                        count: root.rows.length > 0 ? root.rows.length : "";
+                        current: root.shown-tab == 0;
+                    }
+                    if root.patches-shown: Tab {
+                        control: SheetControl.tab;
+                        at: 1;
+                        text: Tr.game-patches;
+                        count: root.patches.length > 0 ? root.patches.length : "";
+                        current: root.shown-tab == 1;
+                    }
+                    Tab {
+                        control: SheetControl.tab;
+                        at: 2;
+                        text: Tr.game-details;
+                        current: root.shown-tab == 2;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    if root.layout == 1: VerticalLayout {
+                        alignment: center;
+                        GlyphButton {
+                            control: SheetControl.close;
+                            glyph: Glyphs.cross;
+                        }
+                    }
+                }
+                Hairline { }
+                Pane {
+                    vertical-stretch: 1;
+                    content-height: Math.max(self.height, body.preferred-height);
+                    body := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: 16px;
+                        spacing: 12px;
+                        opacity: root.is-importing && root.shown-tab != 2 ? 0.55 : 1;
+                        if root.shown-tab == 0: SaveActions {
+                            icons: true;
+                            can-export: root.can-export;
+                            can-undo: root.can-undo;
+                        }
+                        if root.shown-tab == 0: SavesList {
+                            cards: true;
+                            saves: root.rows;
+                            open-row: root.open-row;
+                            asked: root.asked;
+                        }
+                        if root.shown-tab == 1: PatchList {
+                            cards: true;
+                            patches: root.patches;
+                        }
+                        if root.shown-tab == 1: SheetButton {
+                            control: SheetControl.add-patch;
+                            text: Tr.game-add-patch;
+                            glyph: Glyphs.plus;
+                        }
+                        if root.shown-tab == 1 && root.can-reset: SheetButton {
+                            control: SheetControl.reset-patches;
+                            text: Tr.game-reset-to-original;
+                            flat: true;
+                            fg: Pal.secondary;
+                        }
+                        if root.shown-tab == 2: Rectangle {
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Pal.outline;
+                            background: Pal.surface-raised;
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Fact {
+                                    name: Tr.game-version;
+                                    value: root.action-item.version-label == "" ? Tr.game-not-set : root.action-item.version-label;
+                                }
+                                Hairline { }
+                                Fact {
+                                    name: Tr.game-engine;
+                                    value: root.action-item.engine-label;
+                                }
+                                Hairline { }
+                                Fact {
+                                    name: Tr.game-controls;
+                                    value: root.action-item.controls-label == "" ? Tr.game-not-known-yet : root.action-item.controls-label;
+                                }
+                                Hairline { }
+                                Fact {
+                                    name: Tr.game-location;
+                                    value: root.action-item.location;
+                                }
+                            }
+                        }
+                        if root.shown-tab == 2: SheetButton {
+                            control: SheetControl.remove;
+                            text: Tr.game-remove-from-library;
+                            flat: true;
+                            fg: Pal.danger;
+                            opacity: root.is-importing ? 0.55 : 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.open && SheetKeys.menu-patch >= 0 && SheetKeys.menu-patch < root.patches.length: PatchMenu {
+        width: parent.width;
+        height: parent.height;
+        at: SheetKeys.menu-patch;
+        count: root.patches.length;
+    }
+}

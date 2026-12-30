@@ -8,31 +8,35 @@ impl EngineHost {
     /// back where a new game starts, facing down. The system variables are
     /// those `Game.dat` gave.
     pub fn return_to_title(&mut self) {
+        self.record_action(StartAction::Title);
+        self.go_to_title();
+    }
+
+    /// [`Self::return_to_title`] as the game's own command 174 does it, which a replay does by
+    /// itself.
+    pub(super) fn go_to_title(&mut self) {
+        self.record_title_start();
+        self.collect_history();
+        self.history.push(crate::history::HistoryEntry::Title);
         self.title_returns = self.title_returns.wrapping_add(1);
         self.reset_developer_recording();
-        self.cancel_tap_to_walk();
-        self.last_tap_walk = None;
-        self.tap_ring = None;
-        self.event_was_running = false;
-        self.mouse_hold = 0;
         // What a finger or a screen probe still had to do belongs to the game that ends.
-        self.choice_touch_row = None;
-        self.touch_map = TouchMap::None;
-        self.probe_replay = None;
-        self.swipe_queue.clear();
-        self.swipe_gap = false;
-        self.assist_pulse = (false, false);
-        self.drag = DragMode::Idle;
-        self.drag_at = None;
-        self.failed_probe_root = None;
+        self.drop_pending_input();
         // So does a transfer waiting for its map, which would move the hero later.
         self.pending_transfer = None;
         self.pending_follow_up = None;
+        // The player's own switches are not the game's to reset.
+        let no_clip = self.events.world.no_clip;
+        let window_active = self.window_active();
         self.events.reset_game();
+        self.events.world.no_clip = no_clip;
         let info = self.start.system_info;
         let variables = &mut self.events.world.variables;
         info.apply(variables);
         info.apply_window_defaults(variables);
+        variables
+            .system
+            .insert(SYSTEM_WINDOW_ACTIVE, i32::from(window_active));
         // Whether a new game starts the play time over is not confirmed; see `PlayTime`.
         self.play_time.new_game(variables);
         self.frozen_frame = None;
@@ -69,10 +73,29 @@ impl EngineHost {
         }
     }
 
+    /// Forgets what a finger, a tap or a screen probe still had to do.
+    pub(super) fn drop_pending_input(&mut self) {
+        self.cancel_tap_to_walk();
+        self.last_tap_walk = None;
+        self.tap_ring = None;
+        self.event_was_running = false;
+        self.mouse_hold = 0;
+        self.choice_touch_row = None;
+        self.touch_map = TouchMap::None;
+        self.probe_replay = None;
+        self.swipe_queue.clear();
+        self.swipe_gap = false;
+        self.assist_pulse = (false, false);
+        self.drag = DragMode::Idle;
+        self.drag_at = None;
+        self.failed_probe_root = None;
+    }
+
     /// The player's F12: back to the title as command 174 does it, and
     /// system variable 120 reads 1 so the title's events can tell.
     pub fn soft_reset(&mut self) {
-        self.return_to_title();
+        self.record_action(StartAction::SoftReset);
+        self.go_to_title();
         self.record_reset(RESET_BY_F12);
     }
 
@@ -98,7 +121,7 @@ impl EngineHost {
 
     /// How many lines the open tab of the developer panel scrolls through, for
     /// [`DiagnosticHud::handle_drag`] and [`DiagnosticHud::handle_scroll`]; 0 while closed.
-    pub fn hud_scroll_extent(&self) -> u32 {
+    pub(crate) fn hud_scroll_extent(&self) -> u32 {
         if !self.hud.is_open() {
             return 0;
         }
@@ -262,7 +285,7 @@ impl EngineHost {
     }
 
     /// The trace ring's lines, oldest first; empty while it is off.
-    pub fn recent_trace(&self) -> Vec<String> {
+    pub(crate) fn recent_trace(&self) -> Vec<String> {
         self.trace_ring
             .as_ref()
             .map_or_else(Vec::new, |(ring, _)| ring.borrow().lines())

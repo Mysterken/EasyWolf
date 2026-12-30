@@ -13,22 +13,32 @@ games' files from it in memory, as it does for a dropped game. Nothing is
 opened or written out of it here.
 
 Usage:
-    python3 tools/zip_game.py DATA_DIR OUT.zip
+    python3 tools/zip_game.py DATA_DIR OUT.zip [--include-saves]
+
+Save files are left out and named unless --include-saves (or
+EASYWOLF_PACK_INCLUDE_SAVES) asks for them; EasyWolf's own files and keys
+always are.
 """
 
 import os
 import sys
 import zipfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import release_files  # noqa: E402
 
 
-def data_files(data_dir):
+def data_files(data_dir, include_saves=False):
     """Every file under `data_dir`, sorted, as (path on disk, name in the archive)."""
     found = []
     for folder, _, names in os.walk(data_dir, followlinks=True):
         for name in names:
             path = os.path.join(folder, name)
             relative = os.path.relpath(path, data_dir).replace(os.sep, "/")
-            found.append((path, "Data/" + relative))
+            if not release_files.left_out("Data/" + relative, Path(path), include_saves):
+                found.append((path, "Data/" + relative))
     return sorted(found, key=lambda item: item[1])
 
 
@@ -49,16 +59,19 @@ def is_current(data_dir, files, out):
         with zipfile.ZipFile(out) as archive:
             if archive.comment != source_of(data_dir):
                 return False
+            if archive.namelist() != [name for _, name in files]:
+                return False
     except zipfile.BadZipFile:
         return False
     built = os.path.getmtime(out)
     return all(os.path.getmtime(path) <= built for path, _ in files)
 
 
-def pack(data_dir, out):
+def pack(data_dir, out, include_saves=False):
     """Writes `out` from `data_dir`; returns how many files it holds, or None
     when the archive was up to date."""
-    files = data_files(data_dir)
+    release_files.report(data_dir, include_saves)
+    files = data_files(data_dir, include_saves)
     if not files:
         raise SystemExit(f"{data_dir}: no files to pack")
     if is_current(data_dir, files, out):
@@ -75,10 +88,13 @@ def pack(data_dir, out):
 
 
 def main(argv):
-    if len(argv) != 3:
+    paths = [argument for argument in argv[1:] if argument != "--include-saves"]
+    if len(paths) != 2:
         raise SystemExit(__doc__.strip())
-    count = pack(argv[1], argv[2])
-    print(f"{argv[2]} is up to date" if count is None else f"packed {count} files into {argv[2]}")
+    include_saves = "--include-saves" in argv[1:] or release_files.asked()
+    data_dir, out = paths
+    count = pack(data_dir, out, include_saves)
+    print(f"{out} is up to date" if count is None else f"packed {count} files into {out}")
 
 
 if __name__ == "__main__":

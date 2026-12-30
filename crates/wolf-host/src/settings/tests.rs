@@ -50,6 +50,7 @@ fn default_text() -> String {
          pad_opacity=0.50\n\
          pad_scale=1.00\n\
          left_handed=0\n\
+         button_layout=standard\n\
          haptics=1\n\
          pad_confirm_cancel_swap=0\n\
          key_confirm=144\n\
@@ -75,6 +76,7 @@ fn default_text() -> String {
          camera_smoothing=off\n\
          ui_scale=1.00\n\
          theme_mode=system\n\
+         menu_language=auto\n\
          portrait_position=top\n\
          vsync_mode=auto\n\
          master_volume=100\n\
@@ -98,6 +100,7 @@ fn everything_changed() -> PlayerSettings {
         pad_opacity: 0.80,
         pad_scale: 1.25,
         left_handed: true,
+        button_layout: ButtonLayout::ConfirmRight,
         haptics: false,
         pad_confirm_cancel_swap: true,
         key_confirm: 130,
@@ -123,6 +126,7 @@ fn everything_changed() -> PlayerSettings {
         camera_smoothing: CameraSmoothing::Smooth,
         ui_scale: UiSize::Large.scale(),
         theme_mode: ThemeMode::Light,
+        menu_language: MenuLanguage::Japanese,
         portrait_position: PortraitPosition::Center,
         vsync_mode: VsyncMode::FifoRelaxed,
         master_volume: 80,
@@ -140,6 +144,8 @@ fn everything_changed() -> PlayerSettings {
         shared_folder_asked: true,
         auto_check_updates: false,
         last_update_check_epoch: 1_700_000_000,
+        known_update_tag: "v0.2.0".into(),
+        dismissed_update_tag: "v0.1.9".into(),
         favorites: vec!["Orchard".into(), "Dark Forest".into()],
         shared_games_dir: Some("/storage/emulated/0/Games".into()),
         unknown: vec![("futuristic_option".into(), "super_turbo".into())],
@@ -1243,7 +1249,7 @@ fn the_automatic_style_follows_the_directions_of_the_hero() {
     assert_eq!(PlayerSettings::default().dpad_style, auto);
     assert_eq!(auto.for_hero_directions(8), DpadStyle::Octagon8Way);
     for other in [0, 4, 6] {
-        assert_eq!(auto.for_hero_directions(other), DpadStyle::Cross4Way);
+        assert_eq!(auto.for_hero_directions(other), DpadStyle::Automatic);
     }
     assert_eq!(
         DpadStyle::Joystick.for_hero_directions(8),
@@ -1268,4 +1274,32 @@ fn a_saved_cross_is_kept_under_the_automatic_default() {
         PlayerSettings::parse("dpad_style=auto\n").dpad_style,
         DpadStyle::Automatic
     );
+}
+
+#[test]
+fn the_update_versions_are_the_apps_and_survive_a_save_and_a_load() {
+    let settings = PlayerSettings {
+        known_update_tag: "v0.2.0".to_owned(),
+        dismissed_update_tag: "v0.1.5".to_owned(),
+        ..PlayerSettings::default()
+    };
+    assert_eq!(PlayerSettings::parse(&settings.to_text()), settings);
+    assert!(!PlayerSettings::default().to_text().contains("update_tag"));
+    let odd = PlayerSettings::parse("known_update=<b>\ndismissed_update=a b\n");
+    assert_eq!(
+        (
+            odd.known_update_tag.as_str(),
+            odd.dismissed_update_tag.as_str()
+        ),
+        ("", "")
+    );
+
+    let layered =
+        PlayerSettings::parse_override(&settings, "known_update=v9.0.0\ndismissed_update=v9.0.0\n");
+    assert_eq!(layered.known_update_tag, "v0.2.0");
+    assert_eq!(layered.dismissed_update_tag, "v0.1.5");
+
+    let mut stale = PlayerSettings::default();
+    stale.keep_update_state_from(&settings);
+    assert_eq!(stale, settings);
 }

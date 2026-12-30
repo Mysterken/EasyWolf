@@ -1,5 +1,5 @@
 //! How the three interfaces of the crate take a pack's accent colour (`[branding] accent_color`):
-//! the Slint modal through its `Pal` global, the built-in overlay and the Quick Actions pill
+//! the Slint modal through its `Pal` global, the built-in overlay and the quick bar island
 //! through the colours they draw.
 //!
 //! An accent is the creator's to choose, but a thin line, an icon or a label drawn in it must stay

@@ -15,7 +15,7 @@ use wolf_core::VideoAudioClip;
 use wolf_render::yuv;
 
 use super::videos::{FramePool, VideoFrame, audio_clip, video_texture};
-use crate::video::{PlaybackClock, Video, seq_to_frame};
+use wolf_video::{PlaybackClock, Video, seq_to_frame};
 
 /// How many decoded frames the worker keeps ahead of the engine clock.
 pub(super) const LOOKAHEAD_FRAMES: usize = 4;

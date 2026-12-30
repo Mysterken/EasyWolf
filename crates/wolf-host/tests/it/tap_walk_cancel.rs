@@ -39,7 +39,7 @@ fn half_tiles(host: &EngineHost) -> (i32, i32) {
 
 /// Presses the left button at the centre of tile `(x, y)` for one tick, then lets go.
 fn press_on_tile(host: &mut EngineHost, (x, y): (i32, i32)) {
-    let tile = host.tile_size as i32;
+    let tile = host.tile_size() as i32;
     let camera = host.events.world.variables.camera;
     host.input = InputSnapshot {
         mouse: MouseState {
@@ -183,7 +183,7 @@ fn returning_to_the_title_cancels_a_walk() {
     host.return_to_title();
     assert!(!host.is_tap_walking());
     assert!(!host.events.hero.has_forced_route());
-    assert_eq!(host.tap_ring, None);
+    assert_eq!(host.tap_ring(), None);
 }
 
 #[test]

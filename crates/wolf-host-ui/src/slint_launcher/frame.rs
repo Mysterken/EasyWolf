@@ -2,6 +2,12 @@
 //! the render, with the spot lookup the pointer uses.
 
 use super::*;
+use crate::slint_ui::{SheetControl, SheetKeys};
+
+/// A pixel of the launcher's frame as `0x00RRGGBB`.
+fn opaque(pixel: PremultipliedRgbaColor) -> u32 {
+    u32::from(pixel.red) << 16 | u32::from(pixel.green) << 8 | u32::from(pixel.blue)
+}
 
 impl SlintLauncher {
     /// Sets the size of the window the launcher is drawn for, in pixels. A size it already has is
@@ -14,7 +20,9 @@ impl SlintLauncher {
         let count = (width as usize).saturating_mul(height as usize);
         self.buffer.clear();
         self.buffer.resize(count, PremultipliedRgbaColor::default());
-        let scale = scale_for(width, height, self.ui_scale);
+        let scale = self
+            .pixel_scale
+            .unwrap_or_else(|| scale_for(width, height, self.ui_scale));
         self.scale = scale;
         self.ui.global::<Env>().set_px_scale(scale);
         // The scale first: the size is turned into logical pixels with the scale the window has.
@@ -31,6 +39,39 @@ impl SlintLauncher {
     /// The window size the launcher was last given.
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Lays the launcher out for a desktop with a mouse: cards of a steady size with as many
+    /// columns as fit, what is under the pointer lit, and `search_key` as the key of the search.
+    pub fn set_desktop(&mut self, search_key: &str) {
+        self.desktop = true;
+        self.ui.global::<Env>().set_desktop(true);
+        self.ui.set_search_key(SharedString::from(search_key));
+        self.fresh = true;
+    }
+
+    /// Draws at `scale` physical pixels per logical one (the desktop's own scale of the
+    /// window), whatever the window's size.
+    pub fn set_pixel_scale(&mut self, scale: f32) {
+        if self.pixel_scale != Some(scale) {
+            self.pixel_scale = Some(scale);
+            // The next frame lays everything out again.
+            self.buffer.clear();
+        }
+    }
+
+    /// A press and release of the right button at window pixel `(x, y)`.
+    pub fn dispatch_secondary(&mut self, x: f32, y: f32) {
+        update_timers_and_animations();
+        let position = LogicalPosition::new(x / self.scale, y / self.scale);
+        let button = PointerEventButton::Right;
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.window
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.window
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.apply_search();
     }
 
     /// Lets Slint's animations and timers (a long press, a flick) catch up with the clock.
@@ -86,6 +127,8 @@ impl SlintLauncher {
         let button = PointerEventButton::Left;
         let event = match phase {
             PointerPhase::Press => {
+                // A finger or a mouse takes the keys' place off the line.
+                self.leave_update();
                 self.window
                     .dispatch_event(WindowEvent::PointerMoved { position });
                 WindowEvent::PointerPressed { position, button }
@@ -96,13 +139,6 @@ impl SlintLauncher {
         };
         self.window.dispatch_event(event);
         self.apply_search();
-    }
-
-    /// Whether the patch list of the sheet is at least as high as its viewport (its empty note is
-    /// then laid out from the top and not centered on it).
-    #[cfg(test)]
-    pub(crate) fn patch_list_fills(&self) -> bool {
-        self.ui.get_patch_list_fills()
     }
 
     /// A turn of the mouse wheel or a trackpad scroll over window pixel `(x, y)`, by `delta_x` and
@@ -124,6 +160,10 @@ impl SlintLauncher {
             delta_x: delta_x / self.scale,
             delta_y: delta_y / self.scale,
         });
+        // A long turn lands on tiles that were not built: once more, so that the one now under
+        // the resting pointer lights up.
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
         true
     }
 
@@ -132,6 +172,10 @@ impl SlintLauncher {
     pub fn refresh(&mut self) -> bool {
         if self.buffer.is_empty() {
             return false;
+        }
+        if crate::slint_platform::follow_language(&self.ui.global::<wolf_ui::Tr<'_>>()) {
+            self.rebuild_texts();
+            self.fresh = true;
         }
         self.apply_search();
         let stride = self.size.0 as usize;
@@ -159,10 +203,19 @@ impl SlintLauncher {
         let drew = self.refresh();
         self.fresh = false;
         for (target, pixel) in output.iter_mut().zip(&self.buffer) {
-            *target =
-                u32::from(pixel.red) << 16 | u32::from(pixel.green) << 8 | u32::from(pixel.blue);
+            *target = opaque(*pixel);
         }
         drew
+    }
+
+    /// [`Self::render`] without a second frame's worth of pixels: the launcher's own buffer
+    /// as it is, row-major, `width * height` pixels of red, green, blue and alpha bytes (the
+    /// launcher is opaque), for a front end that uploads it to a texture.
+    pub fn frame_bytes(&mut self, width: u32, height: u32) -> &[u8] {
+        self.resize(width, height);
+        self.refresh();
+        self.fresh = false;
+        bytemuck::cast_slice(&self.buffer)
     }
 }
 
@@ -171,6 +224,9 @@ impl SlintLauncher {
     // lint-complexity: allow(reason = "flat table: one arm per launcher spot")
     pub fn spot(&self, which: LauncherSpot) -> (i32, i32) {
         let ui = &self.ui;
+        if let Some(control) = sheet_control(which) {
+            return self.scaled(self.sheet_spot(control));
+        }
         let spot: Spot = match which {
             LauncherSpot::Settings => ui.get_settings_spot(),
             LauncherSpot::Add => ui.get_add_spot(),
@@ -182,13 +238,10 @@ impl SlintLauncher {
             LauncherSpot::Sort => ui.get_sort_spot(),
             LauncherSpot::AllChip => ui.get_all_chip_spot(),
             LauncherSpot::FavoritesChip => ui.get_favorites_chip_spot(),
-            LauncherSpot::FavoriteRow => ui.get_favorite_row_spot(),
-            LauncherSpot::EditRow => ui.get_edit_row_spot(),
             LauncherSpot::TitleField => ui.get_title_field_spot(),
             LauncherSpot::VersionField => ui.get_version_field_spot(),
             LauncherSpot::ChangeIcon => ui.get_change_icon_spot(),
             LauncherSpot::ResetIcon => ui.get_reset_icon_spot(),
-            LauncherSpot::PackageRow => ui.get_package_row_spot(),
             LauncherSpot::ExportTitle => ui.get_export_title_spot(),
             LauncherSpot::ExportOut => ui.get_export_out_spot(),
             LauncherSpot::ExportKey => ui.get_export_key_spot(),
@@ -208,19 +261,11 @@ impl SlintLauncher {
             LauncherSpot::CancelDetails => ui.get_cancel_details_spot(),
             LauncherSpot::Card(at) => ui.invoke_card_spot(index(at)),
             LauncherSpot::CardMenu(at) => ui.invoke_menu_spot(index(at)),
-            LauncherSpot::Play => ui.get_play_spot(),
-            LauncherSpot::GameSettings => ui.get_game_settings_row_spot(),
-            LauncherSpot::SavesRow => ui.get_saves_row_spot(),
-            LauncherSpot::PatchesRow => ui.get_patches_row_spot(),
-            LauncherSpot::RemoveRow => ui.get_remove_row_spot(),
             LauncherSpot::AddFolder => ui.get_add_folder_spot(),
             LauncherSpot::AddFile => ui.get_add_file_spot(),
             LauncherSpot::ConfirmRemove => ui.get_confirm_remove_spot(),
             LauncherSpot::CancelRemove => ui.get_cancel_remove_spot(),
             LauncherSpot::CancelImport => ui.get_cancel_import_spot(),
-            LauncherSpot::ExportSaves => ui.get_export_spot(),
-            LauncherSpot::ImportSaves => ui.get_import_spot(),
-            LauncherSpot::UndoSaves => ui.get_undo_spot(),
             LauncherSpot::ImportFolder => ui.get_import_folder_spot(),
             LauncherSpot::ImportFile => ui.get_import_file_spot(),
             LauncherSpot::ReplaceSaves => ui.get_replace_saves_spot(),
@@ -229,21 +274,55 @@ impl SlintLauncher {
             LauncherSpot::DeleteArchive => ui.get_delete_archive_spot(),
             LauncherSpot::AllowShared => ui.get_allow_shared_spot(),
             LauncherSpot::SkipShared => ui.get_skip_shared_spot(),
-            LauncherSpot::AddPatch => ui.get_add_patch_spot(),
             LauncherSpot::AddPatchFolder => ui.get_add_patch_folder_spot(),
             LauncherSpot::AddPatchFile => ui.get_add_patch_file_spot(),
-            LauncherSpot::ResetPatches => ui.get_reset_patches_spot(),
-            LauncherSpot::PatchSwitch(at) => ui.invoke_patch_switch_spot(index(at)),
-            LauncherSpot::PatchUp(at) => ui.invoke_patch_up_spot(index(at)),
-            LauncherSpot::PatchDown(at) => ui.invoke_patch_down_spot(index(at)),
-            LauncherSpot::PatchRemove(at) => ui.invoke_patch_remove_spot(index(at)),
             LauncherSpot::ConfirmRemovePatch => ui.get_confirm_remove_patch_spot(),
             LauncherSpot::Option(at) => ui.invoke_option_spot(index(at)),
             LauncherSpot::Message => ui.get_message_spot(),
+            LauncherSpot::UpdateView => ui.get_update_view_spot(),
+            LauncherSpot::UpdateDismiss => ui.get_update_dismiss_spot(),
+            LauncherSpot::MenuPlay => ui.get_menu_play_spot(),
+            LauncherSpot::MenuFavorite => ui.get_menu_favorite_spot(),
+            LauncherSpot::MenuEdit => ui.get_menu_edit_spot(),
+            LauncherSpot::MenuSettings => ui.get_menu_settings_spot(),
+            LauncherSpot::MenuExport => ui.get_menu_export_spot(),
+            LauncherSpot::MenuRemove => ui.get_menu_remove_spot(),
+            LauncherSpot::MenuGameFolder => ui.get_menu_game_folder_spot(),
+            LauncherSpot::MenuSavesFolder => ui.get_menu_saves_folder_spot(),
+            LauncherSpot::MenuSavesManager => ui.get_menu_saves_manager_spot(),
+            LauncherSpot::MenuPatchManager => ui.get_menu_patch_manager_spot(),
+            LauncherSpot::SectionAll => ui.get_section_all_spot(),
+            LauncherSpot::SectionRecent => ui.get_section_recent_spot(),
+            LauncherSpot::SectionFavorites => ui.get_section_favorites_spot(),
+            LauncherSpot::SelectionPlay => ui.get_selection_play_spot(),
+            LauncherSpot::SizeStart => ui.get_size_start_spot(),
+            LauncherSpot::SizeEnd => ui.get_size_end_spot(),
+            _ => unreachable!("a sheet's spot is answered above"),
         };
+        self.scaled(spot)
+    }
+
+    /// `spot`, from logical pixels to the window's.
+    fn scaled(&self, spot: Spot) -> (i32, i32) {
         #[allow(clippy::cast_possible_truncation)]
         let at = |logical: f32| (logical * self.scale).round() as i32;
         (at(spot.x), at(spot.y))
+    }
+
+    /// Where the game sheet's `control` is: the control tells when it is asked. Outside the window
+    /// for one that is not there.
+    fn sheet_spot(&self, control: (SheetControl, i32)) -> Spot {
+        let keys = self.ui.global::<SheetKeys<'_>>();
+        keys.set_probe(SheetControl::None);
+        slint::platform::update_timers_and_animations();
+        keys.set_found(Spot {
+            x: -100.0,
+            y: -100.0,
+        });
+        keys.set_probe_at(control.1);
+        keys.set_probe(control.0);
+        slint::platform::update_timers_and_animations();
+        keys.get_found()
     }
 
     /// The cards the search selects, as the places of their games.
@@ -259,4 +338,35 @@ impl SlintLauncher {
     pub fn scale(&self) -> f32 {
         self.scale
     }
+}
+
+/// The control of the game sheet `which` stands for, when it is one of the sheet's.
+fn sheet_control(which: LauncherSpot) -> Option<(SheetControl, i32)> {
+    use SheetControl as C;
+    Some(match which {
+        LauncherSpot::FavoriteRow => (C::Favorite, 0),
+        LauncherSpot::HomeShortcutRow => (C::Home, 0),
+        LauncherSpot::EditRow => (C::Edit, 0),
+        LauncherSpot::PackageRow => (C::Package, 0),
+        LauncherSpot::Play => (C::Play, 0),
+        LauncherSpot::GameSettings => (C::Settings, 0),
+        LauncherSpot::RemoveRow => (C::Remove, 0),
+        LauncherSpot::ExportSaves => (C::ExportSaves, 0),
+        LauncherSpot::ImportSaves => (C::ImportSaves, 0),
+        LauncherSpot::UndoSaves => (C::UndoImport, 0),
+        LauncherSpot::ConfirmRestoreCopy => (C::RestoreConfirm, 0),
+        LauncherSpot::AddPatch => (C::AddPatch, 0),
+        LauncherSpot::ResetPatches => (C::ResetPatches, 0),
+        LauncherSpot::Close => (C::Close, 0),
+        LauncherSpot::Extract => (C::Extract, 0),
+        LauncherSpot::RestoreCopy(at) => (C::Restore, index(at)),
+        LauncherSpot::SaveRow(at) => (C::Save, index(at)),
+        LauncherSpot::PatchSwitch(at) => (C::PatchSwitch, index(at)),
+        LauncherSpot::PatchMenu(at) => (C::PatchMenu, index(at)),
+        LauncherSpot::MoveUp(at) => (C::MoveUp, index(at)),
+        LauncherSpot::MoveDown(at) => (C::MoveDown, index(at)),
+        LauncherSpot::RemovePatch(at) => (C::RemovePatch, index(at)),
+        LauncherSpot::Tab(at) => (C::Tab, index(at)),
+        _ => return None,
+    })
 }

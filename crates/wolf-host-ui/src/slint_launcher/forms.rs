@@ -143,10 +143,4 @@ impl SlintLauncher {
     pub(super) fn empty_note(&self) -> String {
         self.ui.get_empty_note().to_string()
     }
-
-    /// The text of the game sheet's favorite row ("Favorite" or "Unfavorite").
-    #[cfg(test)]
-    pub(super) fn favorite_row_text(&self) -> String {
-        self.ui.get_favorite_row_text().to_string()
-    }
 }

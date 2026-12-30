@@ -140,6 +140,7 @@ fn copy_game_files(game: &Game, destination: &Path, loose_manifest: bool) -> Res
         .chain(&game.archive_files())
         .chain(&game.soundfont_files())
         .chain(&game.doc_files())
+        .chain(&game.outside_saves())
     {
         copy_file(file, destination)?;
     }

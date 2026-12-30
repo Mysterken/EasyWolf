@@ -6,22 +6,32 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use wolf_text::tr;
 
 use wolf_core::AudioEngine;
 
 use crate::game_controls::ControlsCache;
 use crate::game_metadata::{GameMetadata, MetadataStore};
 use crate::importer::RemoveJob;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::own_saves::{OwnSaves, find_own_saves};
+use crate::save_history::SaveHistory;
 use crate::saves::SaveStore;
 use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipGame, open_zip_game};
 use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
 
+mod identities;
+mod links;
 mod location;
 mod paths;
+mod remembered;
 mod start;
 mod state;
 
+pub use identities::copy_tree;
+use identities::{Entry, Identities};
+pub use links::{LinkedGame, LinkedGames, describe_source, not_found_label};
 #[cfg(any(test, feature = "test-support"))]
 pub use location::test_support;
 pub use location::{AppFolders, GAMES_DIR, LibraryLocation, SharedFolderState};
@@ -29,6 +39,7 @@ pub use paths::{
     LibraryPaths, NOMEDIA_NAME, NoMedia, ensure_nomedia_file, font_files_in, game_folder,
     hide_from_media_scanner, load_game_fonts,
 };
+pub use remembered::{CardCounts, CheckJob, CheckState, Checked, Shelved};
 pub use start::{PreparedStart, StartJob};
 pub use state::LibraryState;
 
@@ -133,6 +144,12 @@ pub trait SessionPlatform {
     fn system_language(&self) -> wolf_core::SystemLanguage {
         wolf_core::SystemLanguage::default()
     }
+
+    /// How far the local time is from UTC now, in seconds east: where the days of the kept
+    /// copies of the saves begin.
+    fn utc_offset_seconds(&self) -> i32 {
+        0
+    }
 }
 
 /// A platform with no sound and no limit on the textures.
@@ -156,12 +173,40 @@ pub struct Session {
     pub audio: Box<dyn AudioHandle>,
     /// The SoundFont the game's MIDI music plays through, if any was found, as the log names it.
     pub soundfont: Option<String>,
+    /// Where the game's saves go; `None` keeps none.
+    pub saves: Option<PathBuf>,
 }
 
 /// What the launcher lists and starts.
 pub trait GameLibrary {
     /// The games now in the library, by title.
     fn scan(&mut self) -> Vec<GameDescriptor>;
+
+    /// The list as it was last kept ([`GameLibrary::remember`]), without the games that are
+    /// gone, found without opening any game: what the screen shows while
+    /// [`GameLibrary::begin_check`] reads them again. `None` when there is none to go by, and
+    /// the library is listed with [`GameLibrary::scan`].
+    fn remembered(&mut self) -> Option<Shelved> {
+        None
+    }
+
+    /// Keeps `list`, the list now shown, for [`GameLibrary::remembered`].
+    fn remember(&mut self, _list: &Shelved) {}
+
+    /// Brings a shown `list` up to date as far as that takes no reading of the games: those
+    /// gone are taken out, and which are new and when each was last played is read again.
+    fn update_known(&mut self, _list: &mut Shelved) {}
+
+    /// Starts listing the games on a worker thread; `None` when the library cannot, and the app
+    /// falls back to [`GameLibrary::scan`].
+    fn begin_check(&mut self) -> Option<CheckJob> {
+        None
+    }
+
+    /// The list a finished check found, on the thread that owns the library.
+    fn finish_check(&mut self, _checked: Checked) -> Shelved {
+        Shelved::default()
+    }
 
     /// The engine for `game`, saves isolated from the other games'.
     ///
@@ -199,7 +244,7 @@ pub trait GameLibrary {
         _game: &GameDescriptor,
         _prepared: PreparedStart,
     ) -> Result<(Session, Option<Arc<dyn GameFiles>>), String> {
-        Err("This game cannot be started in the background.".to_owned())
+        Err(tr::messages_this_game_cannot_be_started().to_owned())
     }
 
     /// The registry the library reads its games with, as a seed for the thread that adds one
@@ -227,7 +272,7 @@ pub trait GameLibrary {
     /// `path` is not a `.zip`, `.7z` or `.rar` file in a games folder, or cannot be deleted; the
     /// message is for the player.
     fn delete_archive_file(&mut self, _path: &Path) -> Result<(), String> {
-        Err("This archive cannot be deleted.".to_owned())
+        Err(tr::messages_this_archive_cannot_be_deleted().to_owned())
     }
 
     /// Deletes the files of `game` from the library. Its saves are kept: adding the game again
@@ -238,7 +283,7 @@ pub trait GameLibrary {
     /// The game is not one the library holds, or its files cannot be deleted; the message is for
     /// the player.
     fn remove(&mut self, _game: &GameDescriptor) -> Result<(), String> {
-        Err("This game cannot be removed.".to_owned())
+        Err(tr::messages_this_game_cannot_be_removed().to_owned())
     }
 
     /// Starts deleting `game` on a worker thread, with what [`GameLibrary::remove`] deletes, so
@@ -306,7 +351,7 @@ pub trait GameLibrary {
     ///
     /// The library keeps no details, or they cannot be written; the message is for the player.
     fn save_details(&mut self, _game: &GameDescriptor, _form: &DetailsForm) -> Result<(), String> {
-        Err("The details of this game cannot be changed here.".to_owned())
+        Err(tr::messages_details_fixed().to_owned())
     }
 
     /// Where the patches of the games are kept; `None` when the library takes none, and the app
@@ -319,6 +364,30 @@ pub trait GameLibrary {
     /// when it remembers nothing (no card is new, and "Recent" has nothing to order by).
     fn state(&self) -> Option<LibraryState> {
         None
+    }
+
+    /// The games that shared one name and were since given their own, as `(shared, own)`: what
+    /// the app keeps by name (the favorite mark) is carried over, then told to
+    /// [`GameLibrary::split_games_carried`].
+    fn split_games(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// The marks of `carried` are stored: they are not listed again.
+    fn split_games_carried(&mut self, _carried: &[(String, String)]) {}
+
+    /// The saves `game` came with that the player is to be asked about: only when nothing is
+    /// kept for it yet and the player has not declined before.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_saves(&self, _game: &GameDescriptor) -> Option<OwnSaves> {
+        None
+    }
+
+    /// Remembers that the player declined the saves `game` came with.
+    fn decline_own_saves(&self, game: &GameDescriptor) {
+        if let Some(state) = self.state() {
+            state.decline_own_saves(&game.slug);
+        }
     }
 
     /// Where the saves of the games are kept, for exporting and importing them; `None` when the
@@ -357,6 +426,74 @@ fn edited_metadata(
             IconEdit::Replace(bytes) => Some(bytes.clone()),
             IconEdit::Reset => None,
         },
+    }
+}
+
+/// What [`identities`] knows a game by: the name of its folder or file, so that moving the games
+/// folder keeps it, or the whole path of a game used where it is.
+fn identity_name(path: &Path, linked: bool) -> String {
+    if linked {
+        path.display().to_string()
+    } else {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    }
+}
+
+/// Where the games of a [`DiskLibrary`] are.
+struct Sources {
+    dirs: Vec<PathBuf>,
+    legacy: Option<PathBuf>,
+    links: Vec<LinkedGame>,
+}
+
+impl Sources {
+    /// The games there, as their folders and archives describe them.
+    fn read(&self, names: crate::ArchiveNames<'_>) -> Vec<GameDescriptor> {
+        let mut games = scan_dirs_reading(&self.dirs, self.legacy.as_slice(), names);
+        if !self.links.is_empty() {
+            games.extend(self.links.iter().map(|linked| linked.describe(names)));
+            games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
+        }
+        games
+    }
+}
+
+/// Gives each game that can be played its identity ([`identities`]); `keep` writes down what
+/// was decided, which only the thread that owns the library does.
+fn tell_games_apart(
+    identities: &Identities,
+    games: &mut [GameDescriptor],
+    links: &[LinkedGame],
+    keep: bool,
+) {
+    let mut played: Vec<&mut GameDescriptor> = games
+        .iter_mut()
+        .filter(|game| !game.is_installable)
+        .collect();
+    played.sort_by(|a, b| a.source_path.cmp(&b.source_path));
+    let entries: Vec<Entry> = played
+        .iter()
+        .map(|game| {
+            let linked = links.iter().find(|link| link.path == game.source_path);
+            Entry {
+                name: identity_name(&game.source_path, linked.is_some()),
+                base: linked.map_or_else(|| game.slug.clone(), |link| link.slug.clone()),
+                title: game.title.clone(),
+                dir: match linked {
+                    Some(_) => None,
+                    None => game.source_path.parent().map(Path::to_path_buf),
+                },
+            }
+        })
+        .collect();
+    let names = if keep {
+        identities.assign(&entries)
+    } else {
+        identities.preview(&entries)
+    };
+    for (game, identity) in played.into_iter().zip(names) {
+        game.slug = identity;
     }
 }
 
@@ -418,6 +555,23 @@ pub fn scan_dirs_reading(
     games.extend(unextracted_archives(dirs, &games));
     games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
     games
+}
+
+/// Whether `dirs` hold at least one game [`scan_dirs`] would list; stops at the first.
+pub fn holds_a_game(dirs: &[PathBuf]) -> bool {
+    dirs.iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                GameDescriptor::from_dir(&path).is_some()
+            } else if is_zip_name(&path) {
+                GameDescriptor::from_zip(&path).is_some()
+            } else {
+                GameDescriptor::from_unextracted_archive(&path).is_some()
+            }
+        })
 }
 
 /// Takes out of `games` each `.zip` game whose folder is next to it: after "Keep Archive" the
@@ -560,10 +714,10 @@ pub fn start_session(
     let fps = loaded.fps;
     let mut host = EngineHost::new(loaded);
     equip_host(&mut host, platform, audio.engine, save_folder);
-    host.add_game_fonts(fonts);
-    host.use_system_fonts();
+    host.add_fonts_of_game_and_system(fonts);
     seed_random(&mut host);
     Ok(Session {
+        saves: save_folder.map(Path::to_path_buf),
         host,
         fps,
         audio: audio.handle,
@@ -587,7 +741,11 @@ fn equip_host(
         host.set_audio(engine);
     }
     if let Some(dir) = save_folder {
-        host.set_game_folder(Rc::new(DiskGameFolder::with_data(dir, host.files.clone())));
+        let history =
+            SaveHistory::of_saves_folder(dir).at_utc_offset(platform.utc_offset_seconds());
+        host.set_game_folder(Rc::new(
+            DiskGameFolder::with_data(dir, host.files.clone()).keeping_history(history),
+        ));
     }
 }
 
@@ -607,12 +765,7 @@ fn seed_random(host: &mut EngineHost) {
 /// in `key_file` (a file in the app's own folder).
 pub fn refusal_message(refusal: crate::Refusal, key_file: Option<&Path>) -> String {
     match key_file {
-        Some(file) if refusal.wants_key() => {
-            format!(
-                "{refusal} Put its game passphrase in hexadecimal in {}.",
-                file.display()
-            )
-        }
+        Some(file) if refusal.wants_key() => tr::messages_passphrase_file(refusal, file.display()),
         _ => refusal.to_string(),
     }
 }
@@ -645,6 +798,137 @@ impl DiskLibrary {
     /// Where the saves of `game` live: `<saves_dir>/<slug>`.
     pub fn save_folder(&self, game: &GameDescriptor) -> Option<PathBuf> {
         Some(self.paths.as_ref()?.saves_dir.join(&game.slug))
+    }
+
+    /// Whether the game at `path` is one used where it is.
+    pub fn is_linked(&self, path: &Path) -> bool {
+        self.location
+            .linked_games()
+            .is_some_and(|links| links.list().iter().any(|game| game.path == path))
+    }
+
+    /// Adds the game at `path` (a folder, a `.zip`, `.7z`, `.rar` or `Data.wolf`) to the library
+    /// where it is, without a copy, and gives the folder or file it is listed as.
+    ///
+    /// # Errors
+    ///
+    /// A message for the player: there is no game there, it is in the library already, or the
+    /// library keeps no such list.
+    pub fn link_game(&mut self, path: &Path) -> Result<PathBuf, String> {
+        let links = self
+            .location
+            .linked_games()
+            .ok_or_else(|| tr::messages_this_library_takes_no_games().to_owned())?;
+        // A lone `Data.wolf` is the game of the folder it is in.
+        let is_data_wolf = path.is_file()
+            && path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Data.wolf"));
+        let path = match path.parent() {
+            Some(parent) if is_data_wolf => parent,
+            _ => path,
+        };
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let names = crate::ArchiveNames::of(&self.registry);
+        let game = describe_source(&path, names).ok_or_else(|| tr::messages_not_a_game(name))?;
+        let listed = self.scan();
+        let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+        let same = canonical(&path);
+        if let Some(there) = listed
+            .iter()
+            .find(|there| there.source_path == path || canonical(&there.source_path) == same)
+        {
+            return Err(tr::messages_in_library(&there.title));
+        }
+        let mut taken: HashSet<String> = listed.iter().map(|game| game.slug.clone()).collect();
+        if let Some(identities) = self.identities() {
+            taken.extend(identities.taken_by_others(&identity_name(&path, true)));
+        }
+        let slug = std::iter::once(game.slug.clone())
+            .chain((2..).map(|n| format!("{}-{n}", game.slug)))
+            .find(|slug| !taken.contains(slug))
+            .unwrap_or_else(|| game.slug.clone());
+        links.add(LinkedGame {
+            slug,
+            title: game.title,
+            path: path.clone(),
+        })?;
+        Ok(path)
+    }
+
+    /// What the games are read from, apart from the registry.
+    fn sources(&self) -> Sources {
+        Sources {
+            dirs: self.location.game_dirs(),
+            legacy: self.legacy.clone(),
+            links: self
+                .location
+                .linked_games()
+                .map(|links| links.list())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// What [`GameLibrary::scan`] lists.
+    fn listed(&self) -> Vec<GameDescriptor> {
+        let sources = self.sources();
+        let mut games = sources.read(crate::ArchiveNames::of(&self.registry));
+        // Before the player's own titles are applied: the game's own tells it apart.
+        if let Some(identities) = self.identities() {
+            tell_games_apart(&identities, &mut games, &sources.links, true);
+        }
+        if let Some(store) = self.metadata_store() {
+            store.apply_all(&mut games);
+        }
+        if let Some(state) = self.state() {
+            state.apply(&mut games);
+        }
+        games
+    }
+
+    fn identities(&self) -> Option<Identities> {
+        let paths = self.paths.as_ref()?;
+        let mut data_dirs = vec![
+            paths.saves_dir.clone(),
+            paths.saves_backup_dir.clone(),
+            paths.metadata_dir.clone(),
+            paths.settings_dir.clone(),
+            paths.controls_dir.clone(),
+            paths.patches_dir.clone(),
+        ];
+        if let Some(store) = &self.patches
+            && store.root() != paths.patches_dir
+        {
+            data_dirs.push(store.root().to_path_buf());
+        }
+        Some(Identities {
+            state_dir: paths.state_dir.clone(),
+            data_dirs,
+        })
+    }
+
+    /// Whether others than `game` keep files under its identity: a `.zip` and its folder, or
+    /// games that shared one name.
+    fn shares_identity(&self, game: &GameDescriptor) -> bool {
+        if self
+            .identities()
+            .is_some_and(|identities| identities.is_shared(&game.slug))
+        {
+            return true;
+        }
+        self.listed()
+            .iter()
+            .any(|other| other.slug == game.slug && other.source_path != game.source_path)
+    }
+
+    fn forget_identity(&self, game: &GameDescriptor, linked: bool) {
+        if let Some(identities) = self.identities() {
+            identities.removed(&identity_name(&game.source_path, linked));
+        }
     }
 
     /// True if `game` sits directly in one of the folders the app keeps its games in, which is
@@ -691,28 +975,37 @@ impl GameLibrary for DiskLibrary {
     }
 
     fn scan(&mut self) -> Vec<GameDescriptor> {
-        let mut games = scan_dirs_reading(
-            &self.location.game_dirs(),
-            self.legacy.as_slice(),
-            crate::ArchiveNames::of(&self.registry),
-        );
-        if let Some(store) = self.metadata_store() {
-            store.apply_all(&mut games);
-        }
-        if let Some(state) = self.state() {
-            state.apply(&mut games);
-        }
-        games
+        self.listed()
+    }
+
+    fn remembered(&mut self) -> Option<Shelved> {
+        self.remembered_list()
+    }
+
+    fn remember(&mut self, list: &Shelved) {
+        self.remember_list(list);
+    }
+
+    fn update_known(&mut self, list: &mut Shelved) {
+        self.update_list(list);
+    }
+
+    fn begin_check(&mut self) -> Option<CheckJob> {
+        self.start_check()
+    }
+
+    fn finish_check(&mut self, checked: Checked) -> Shelved {
+        self.finish_list(checked)
     }
 
     fn save_details(&mut self, game: &GameDescriptor, form: &DetailsForm) -> Result<(), String> {
         let store = self
             .metadata_store()
-            .ok_or_else(|| "The details of this game cannot be changed here.".to_owned())?;
+            .ok_or_else(|| tr::messages_details_fixed().to_owned())?;
         let edited = edited_metadata(&store.load(&game.slug), game, form);
         store
             .save(&game.slug, edited)
-            .map_err(|error| format!("The details could not be saved: {error}"))
+            .map_err(tr::messages_details_not_saved)
     }
 
     fn import_dir(&self) -> Option<PathBuf> {
@@ -744,57 +1037,91 @@ impl GameLibrary for DiskLibrary {
         self.location.shared_folder()
     }
 
-    fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
-        if !self.holds(game) {
-            return Some(Err(
-                "Only a game added to the app can be removed.".to_owned()
-            ));
+    #[cfg(not(target_arch = "wasm32"))]
+    fn own_saves(&self, game: &GameDescriptor) -> Option<OwnSaves> {
+        let kept = self.saves()?.has_save_files(&game.slug);
+        if kept || self.state()?.declined_own_saves().contains(&game.slug) {
+            return None;
         }
+        find_own_saves(game, crate::ArchiveNames::of(&self.registry))
+    }
+
+    fn split_games(&self) -> Vec<(String, String)> {
+        self.identities()
+            .map(|identities| identities.splits())
+            .unwrap_or_default()
+    }
+
+    fn split_games_carried(&mut self, carried: &[(String, String)]) {
+        if let Some(identities) = self.identities() {
+            identities.splits_carried(carried);
+        }
+    }
+
+    fn removal(&self, game: &GameDescriptor) -> Option<Result<RemoveJob, String>> {
+        // A game used where it is is only forgotten: there is nothing to delete.
+        if self.is_linked(&game.source_path) {
+            return None;
+        }
+        if !self.holds(game) {
+            return Some(Err(tr::messages_only_a_game_added_to().to_owned()));
+        }
+        let patches = self
+            .patches
+            .as_ref()
+            .filter(|_| !self.shares_identity(game))
+            .map(|store| store.root().to_path_buf());
+        self.forget_identity(game, false);
         Some(Ok(RemoveJob::start(
             game.title.clone(),
             game.source_path.clone(),
-            self.patches
-                .as_ref()
-                .map(|store| store.root().to_path_buf()),
+            patches,
             game.slug.clone(),
         )))
     }
 
     fn remove(&mut self, game: &GameDescriptor) -> Result<(), String> {
-        if !self.holds(game) {
-            return Err("Only a game added to the app can be removed.".to_owned());
+        // Looked at first: a game used where it is is only taken off the list, wherever it lies.
+        // Its files, its saves and its patches stay.
+        if let Some(links) = self.location.linked_games()
+            && links.forget(&game.source_path)?
+        {
+            self.forget_identity(game, true);
+            return Ok(());
         }
+        if !self.holds(game) {
+            return Err(tr::messages_only_a_game_added_to().to_owned());
+        }
+        let shared = self.shares_identity(game);
         let removed = if game.source_path.is_dir() {
             std::fs::remove_dir_all(&game.source_path)
         } else {
             std::fs::remove_file(&game.source_path)
         };
-        removed.map_err(|error| format!("{} could not be removed: {error}", game.title))?;
+        removed.map_err(|error| tr::messages_not_removed(&game.title, error))?;
+        self.forget_identity(game, false);
         // The game's patches go with it; its saves stay.
-        if let Some(store) = &self.patches {
-            store.remove_game(&game.slug).map_err(|error| {
-                format!(
-                    "{} was removed, but its patches could not be: {error}",
-                    game.title
-                )
-            })?;
+        if let Some(store) = self.patches.as_ref().filter(|_| !shared) {
+            store
+                .remove_game(&game.slug)
+                .map_err(|error| tr::messages_patches_not_removed(&game.title, error))?;
         }
         Ok(())
     }
 
     fn delete_archive_file(&mut self, path: &Path) -> Result<(), String> {
+        if self.is_linked(path) {
+            return Err(tr::messages_only_an_archive_copied_into().to_owned());
+        }
         let is_archive = path.extension().is_some_and(|extension| {
             ["zip", "7z", "rar"]
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
         });
         if !is_archive || !path.is_file() || !self.holds_path(path) {
-            return Err(
-                "Only a .zip, .7z or .rar archive in the games folder can be deleted.".to_owned(),
-            );
+            return Err(tr::messages_only_a_zip_7z_or().to_owned());
         }
-        std::fs::remove_file(path)
-            .map_err(|error| format!("The archive could not be deleted: {error}"))?;
+        std::fs::remove_file(path).map_err(tr::messages_archive_not_deleted)?;
         log::info!("Deleted original archive after import: {}", path.display());
         Ok(())
     }
@@ -877,7 +1204,7 @@ impl GameLibrary for DiskLibrary {
         let names = crate::ArchiveNames::of(&self.registry);
         let found = locate_game_dir_reading(&game.source_path, names).ok_or_else(|| {
             crate::sideload::disk_refusal_reading(&game.source_path, names).map_or_else(
-                || format!("{} holds no game", game.source_path.display()),
+                || tr::messages_holds_no_game(game.source_path.display()),
                 |refusal| refusal.to_string(),
             )
         })?;

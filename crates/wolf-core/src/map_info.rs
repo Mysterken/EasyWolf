@@ -65,10 +65,16 @@ pub mod character_field {
     pub const CHIP_COLS: i32 = 18;
     /// Vertical divisions of the character sheet.
     pub const CHIP_ROWS: i32 = 19;
-    /// Total animation patterns.
+    /// "Total Patterns": the number of the sheet cell drawn.
     pub const TOTAL_PATTERNS: i32 = 20;
+    /// Opacity, which the editor gives no name.
+    pub const OPACITY: i32 = 26;
+    /// Whether the direction is fixed (3.736).
+    pub const DIRECTION_FIXED: i32 = 31;
+    /// Whether the character is drawn above characters (3.736).
+    pub const ABOVE_CHARACTERS: i32 = 32;
     /// The last field Game.exe has; fields above it read 0.
-    pub const LAST: i32 = 30;
+    pub const LAST: i32 = 32;
 }
 
 /// The character IDs of command 124's character form.
@@ -81,6 +87,93 @@ pub mod character_id {
     pub const FOLLOWERS: core::ops::RangeInclusive<i32> = -7..=-3;
     /// The first follower's ID; follower `k` is `FIRST_FOLLOWER - k`.
     pub const FIRST_FOLLOWER: i32 = -3;
+}
+
+/// Whether command 124 counts the effects on a character (flash, shake, opacity) in the
+/// value it reads ([`MapInfo::character_field_with`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldEffects {
+    /// A command without the option: the shake moves the screen position, nothing else
+    /// counts.
+    #[default]
+    ScreenOnly,
+    /// "Get the value without effect correction" unchecked: every effect counts.
+    Included,
+    /// The option checked: no effect counts.
+    Excluded,
+}
+
+/// What a character is drawn from, as command 124 reads its chip fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawnSheet {
+    /// No graphic.
+    None,
+    /// A base tile of the map.
+    Chip,
+    /// A character sheet.
+    Sheet {
+        /// Patterns in one direction's row.
+        patterns: u8,
+        /// The sheet holds the diagonals too, to the right of the four directions.
+        eight_directions: bool,
+    },
+}
+
+impl Default for DrawnSheet {
+    /// The standard sheet of four directions and three patterns.
+    fn default() -> Self {
+        Self::Sheet {
+            patterns: 3,
+            eight_directions: false,
+        }
+    }
+}
+
+/// Rows of a character sheet.
+const SHEET_ROWS: i32 = 4;
+
+impl DrawnSheet {
+    /// The columns and rows the graphic divides into, 0 and 0 with none.
+    fn divisions(self) -> (i32, i32) {
+        match self {
+            Self::None => (0, 0),
+            Self::Chip => (1, 1),
+            Self::Sheet {
+                patterns,
+                eight_directions,
+            } => {
+                let sides = if eight_directions { 2 } else { 1 };
+                (i32::from(patterns).saturating_mul(sides), SHEET_ROWS)
+            }
+        }
+    }
+
+    /// The number, from 1 and row by row, of the cell drawn for `direction` (numpad) and
+    /// pattern `column`; 0 with no graphic.
+    fn cell(self, direction: u8, column: i32) -> i32 {
+        let Self::Sheet {
+            eight_directions, ..
+        } = self
+        else {
+            return self.divisions().0;
+        };
+        let columns = self.divisions().0;
+        let diagonal_row = match direction {
+            1 => Some(0),
+            3 => Some(1),
+            7 => Some(2),
+            9 => Some(3),
+            _ => None,
+        };
+        let (row, right) = match diagonal_row {
+            Some(row) if eight_directions => (row, columns / 2),
+            _ => (i32::from(direction).saturating_sub(2) / 2, 0),
+        };
+        row.saturating_mul(columns)
+            .saturating_add(right)
+            .saturating_add(column)
+            .saturating_add(1)
+    }
 }
 
 /// A map event's settings as command 124 reads them.
@@ -134,6 +227,20 @@ pub struct CharacterInfo {
     /// A map event other characters cannot walk through: it shows a
     /// graphic, is not pass-through and is not erased.
     pub solid: bool,
+    /// Pixels the shake effect draws the character away from its place.
+    pub shake: (i32, i32),
+    /// The opacity the character has, effects aside.
+    pub opacity: u8,
+    /// What the opacity effect adds to [`Self::opacity`].
+    pub opacity_offset: i32,
+    /// What the character is drawn from.
+    pub sheet: DrawnSheet,
+    /// "1x1 Hitbox": it takes the half row above its feet too.
+    pub full_hitbox: bool,
+    /// "Fixed Direction", as the page or a route command left it.
+    pub direction_fixed: bool,
+    /// "Above Characters", as the page or a route command left it.
+    pub above_characters: bool,
 }
 
 /// Where a party follower stands, as a Game.exe save holds it: the half tile it
@@ -472,12 +579,53 @@ impl MapInfo {
     ///
     /// Provisional: the tile test is "open on all four edges".
     pub fn is_tile_passable(&self, x: i32, y: i32) -> bool {
+        let half = HalfPoint::of_tile(x, y);
         self.is_raw_tile_passable(x, y)
-            && !self.events.iter().any(|c| {
-                c.solid
-                    && c.event.is_none_or(|e| !e.erased)
-                    && (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y)
+            && !self.solid_events().any(|c| {
+                if self.compat.passability_footprint {
+                    self.is_in_the_way(c, half, false)
+                } else {
+                    (c.position.x.div_euclid(2), c.position.y.div_euclid(2)) == (x, y)
+                }
             })
+    }
+
+    /// The map events a passability read counts.
+    fn solid_events(&self) -> impl Iterator<Item = &CharacterInfo> {
+        self.events
+            .iter()
+            .filter(|c| c.solid && c.event.is_none_or(|e| !e.erased))
+    }
+
+    /// Whether `character` is in the way of a read of half tile `at` (of the tile at `at`,
+    /// its top left half tile, unless `half_read`), for
+    /// [`crate::compat::CompatProfile::passability_footprint`].
+    fn is_in_the_way(&self, character: &CharacterInfo, at: HalfPoint, half_read: bool) -> bool {
+        // Coordinates meet across the map on a looping axis, and in older games on any.
+        let every_side = self.compat.event_edges_wrap_every_side;
+        let meets = |a: i32, b: i32, tiles: i32, loops: bool| {
+            a == b
+                || ((loops || every_side)
+                    && tiles
+                        .checked_mul(2)
+                        .filter(|&halves| halves > 0)
+                        .is_some_and(|halves| a.wrapping_sub(b).rem_euclid(halves) == 0))
+        };
+        let HalfPoint { x, y } = character.position;
+        let in_column = |column| meets(column, x, self.grid.size.0, self.map_loop.0);
+        let on_row = |row| meets(row, at.y, self.grid.size.1, self.map_loop.1);
+        let below = y.wrapping_add(1);
+        let rows = if !self.compat.passability_feet_row {
+            on_row(y) || (character.full_hitbox && on_row(below))
+        } else if character.full_hitbox && (on_row(y) || on_row(below)) {
+            true
+        } else if half_read {
+            on_row(below)
+        } else {
+            // A tile's read takes the feet row's tile.
+            on_row(below.wrapping_sub(below % 2))
+        };
+        rows && (in_column(at.x) || in_column(at.x.wrapping_sub(1)))
     }
 
     /// Whether the tiles at `(x, y)` alone let a character in on all four
@@ -491,18 +639,18 @@ impl MapInfo {
     }
 
     /// Whether a character could stand on half tile `(x, y)`: the tiles under it let it in
-    /// ([`Self::is_half_tile_raw_passable`]) and no solid map event stands on that half tile.
+    /// ([`Self::is_half_tile_raw_passable`]) and no solid map event is in the way there.
     pub fn is_half_tile_passable(&self, x: i32, y: i32) -> bool {
         let Some((x, y)) = self.wrap_half_tile(x, y) else {
             return false;
         };
         self.is_half_tile_raw_passable(x, y)
-            && !self.events.iter().any(|c| {
-                c.solid
-                    && c.event.is_none_or(|e| !e.erased)
-                    && self
-                        .wrap_half_tile(c.position.x, c.position.y)
-                        .is_some_and(|at| at == (x, y))
+            && !self.solid_events().any(|c| {
+                if self.compat.passability_footprint {
+                    self.is_in_the_way(c, HalfPoint { x, y }, true)
+                } else {
+                    self.wrap_half_tile(c.position.x, c.position.y) == Some((x, y))
+                }
             })
     }
 
@@ -645,9 +793,11 @@ impl MapInfo {
     ///   version 230 or more);
     /// - `14` / `15`: a map event's range extension, 0 when no page holds;
     /// - `12..=15` read 0 for the hero;
-    /// - `18` / `19` / `20`: the sheet's columns, rows and total patterns,
-    ///   the standard 3, 4 and 3 for every character; `21..=30` read 0;
-    /// - fields above 30 (and below 0) read 0.
+    /// - `18` / `19`: the sheet's columns and rows; `20`: the number of the cell drawn,
+    ///   counted from 1 row by row; `26`: the opacity; the other fields of `21..=30` read 0;
+    /// - `31` / `32`: 1 for a fixed direction / drawn above characters, 0 otherwise and on
+    ///   builds before 3.736;
+    /// - fields above 32 (and below 0) read 0.
     ///
     /// - `4`: the lift off the ground; `16`: the animation pattern drawn;
     ///   `17`: 1 while moving, from the walking flag and the movement history; -1 for a map
@@ -656,12 +806,23 @@ impl MapInfo {
     ///   screen;
     ///
     /// `None` (not answered) for the hero's event ID.
-    // lint-complexity: allow(reason = "flat table: one arm per command 124 character field")
     pub fn character_field(&self, character: &CharacterInfo, field: i32) -> Option<i32> {
+        self.character_field_with(character, field, FieldEffects::ScreenOnly)
+    }
+
+    /// [`Self::character_field`], counting the effects on the character as `effects` says.
+    // lint-complexity: allow(reason = "flat table: one arm per command 124 character field")
+    pub fn character_field_with(
+        &self,
+        character: &CharacterInfo,
+        field: i32,
+        effects: FieldEffects,
+    ) -> Option<i32> {
         use character_field::{
-            ACTIVE_PAGE, ANIMATION_PATTERN, CHIP_COLS, CHIP_ROWS, DIRECTION, EVENT_ID, HEIGHT,
-            LAST, MOVING, ON_SCREEN, PRECISE_X, PRECISE_Y, RANGE_X, RANGE_Y, RUN_TYPE, SCREEN_X,
-            SCREEN_Y, SHADOW, TILE_TAG, TOTAL_PATTERNS, X, Y,
+            ABOVE_CHARACTERS, ACTIVE_PAGE, ANIMATION_PATTERN, CHIP_COLS, CHIP_ROWS, DIRECTION,
+            DIRECTION_FIXED, EVENT_ID, HEIGHT, LAST, MOVING, ON_SCREEN, OPACITY, PRECISE_X,
+            PRECISE_Y, RANGE_X, RANGE_Y, RUN_TYPE, SCREEN_X, SCREEN_Y, SHADOW, TILE_TAG,
+            TOTAL_PATTERNS, X, Y,
         };
         let (width, height) = self.size;
         let HalfPoint { x, y } = character.position;
@@ -679,21 +840,10 @@ impl MapInfo {
             Y => wrap(y / 2, height)?,
             PRECISE_X => wrap(x, width.wrapping_mul(2))?,
             PRECISE_Y => wrap(y, height.wrapping_mul(2))?,
-            // The drawn position less the camera, in quarter pixels divided
-            // by 4 (C division, toward zero), then the middle of the tile
-            // across and its bottom edge less the lift down.
-            SCREEN_X => {
-                let tile = self.tile_size;
-                quarter_to_pixels(character.quarter_pixel.0, self.camera.0).wrapping_add(tile / 2)
-            }
-            SCREEN_Y => {
-                let tile = self.tile_size;
-                quarter_to_pixels(character.quarter_pixel.1, self.camera.1)
-                    .wrapping_add(tile)
-                    .wrapping_sub(character.lift)
-            }
+            SCREEN_X => self.screen_point(character, effects).0,
+            SCREEN_Y => self.screen_point(character, effects).1,
             HEIGHT => character.lift,
-            ON_SCREEN => i32::from(self.on_screen(character)),
+            ON_SCREEN => i32::from(self.on_screen(character, effects)),
             ANIMATION_PATTERN => character.pattern,
             MOVING => self.moving_field(character),
             SHADOW => character.shadow,
@@ -710,9 +860,20 @@ impl MapInfo {
             RANGE_Y => event
                 .filter(|e| e.page.is_some())
                 .map_or(0, |e| i32::from(e.range.1)),
-            // The standard 3 x 4 sheet; the sheet's own layout is not kept.
-            CHIP_COLS | TOTAL_PATTERNS => 3,
-            CHIP_ROWS => 4,
+            CHIP_COLS => character.sheet.divisions().0,
+            CHIP_ROWS => character.sheet.divisions().1,
+            TOTAL_PATTERNS => character.sheet.cell(character.direction, character.pattern),
+            // Not clamped to the range a picture can show.
+            OPACITY if effects == FieldEffects::Included => {
+                i32::from(character.opacity).saturating_add(character.opacity_offset)
+            }
+            OPACITY => i32::from(character.opacity),
+            DIRECTION_FIXED => {
+                i32::from(self.compat.direction_above_fields && character.direction_fixed)
+            }
+            ABOVE_CHARACTERS => {
+                i32::from(self.compat.direction_above_fields && character.above_characters)
+            }
             // 21..=LAST have no editor name and read 0.
             21..=LAST => 0,
             _ if !(0..=LAST).contains(&field) => 0,
@@ -741,17 +902,34 @@ impl MapInfo {
     /// Whether the character's drawn screen position (fields 6 and 7) is
     /// inside the screen; a map that does not know its screen size has
     /// every character on it.
-    fn on_screen(&self, character: &CharacterInfo) -> bool {
+    fn on_screen(&self, character: &CharacterInfo, effects: FieldEffects) -> bool {
         let (width, height) = self.screen;
         if width <= 0 || height <= 0 {
             return true;
         }
-        let tile = self.tile_size;
-        let x = quarter_to_pixels(character.quarter_pixel.0, self.camera.0).wrapping_add(tile / 2);
-        let y = quarter_to_pixels(character.quarter_pixel.1, self.camera.1)
-            .wrapping_add(tile)
-            .wrapping_sub(character.lift);
+        let (x, y) = self.screen_point(character, effects);
         (0..width).contains(&x) && (0..height).contains(&y)
+    }
+
+    /// Fields 6 and 7: the drawn position less the camera, in quarter pixels divided by 4
+    /// (C division, toward zero), then the middle of the tile across and its bottom edge
+    /// less the lift down, and the shake unless `effects` leaves it out.
+    fn screen_point(&self, character: &CharacterInfo, effects: FieldEffects) -> (i32, i32) {
+        let tile = self.tile_size;
+        let shake = if effects == FieldEffects::Excluded {
+            (0, 0)
+        } else {
+            character.shake
+        };
+        (
+            quarter_to_pixels(character.quarter_pixel.0, self.camera.0)
+                .wrapping_add(tile / 2)
+                .wrapping_add(shake.0),
+            quarter_to_pixels(character.quarter_pixel.1, self.camera.1)
+                .wrapping_add(tile)
+                .wrapping_sub(character.lift)
+                .wrapping_add(shake.1),
+        )
     }
 }
 
@@ -828,6 +1006,180 @@ mod tests {
     }
 
     #[test]
+    fn the_effect_option_decides_which_effects_a_character_read_counts() {
+        let map = MapInfo {
+            tile_size: 32,
+            screen: (320, 240),
+            ..map()
+        };
+        let character = CharacterInfo {
+            quarter_pixel: (400, 240),
+            shake: (4, -6),
+            opacity: 200,
+            opacity_offset: -250,
+            ..CharacterInfo::default()
+        };
+        let read = |effects| [6, 7, 26].map(|f| map.character_field_with(&character, f, effects));
+        assert_eq!(
+            read(FieldEffects::ScreenOnly),
+            [Some(120), Some(86), Some(200)]
+        );
+        assert_eq!(
+            read(FieldEffects::Included),
+            [Some(120), Some(86), Some(-50)]
+        );
+        assert_eq!(
+            read(FieldEffects::Excluded),
+            [Some(116), Some(92), Some(200)]
+        );
+        // "On screen" follows the screen position: the shake alone takes this one off it.
+        let leaving = CharacterInfo {
+            quarter_pixel: (1200, 240),
+            shake: (8, 0),
+            ..character
+        };
+        let on_screen = |effects| map.character_field_with(&leaving, 11, effects);
+        assert_eq!(on_screen(FieldEffects::Included), Some(0));
+        assert_eq!(on_screen(FieldEffects::Excluded), Some(1));
+    }
+
+    #[test]
+    fn field_20_numbers_the_cell_drawn() {
+        let map = map();
+        let cell = |sheet, direction, pattern| {
+            let character = CharacterInfo {
+                sheet,
+                direction,
+                pattern,
+                ..CharacterInfo::default()
+            };
+            [18, 19, 20].map(|f| map.character_field(&character, f).unwrap_or(-1))
+        };
+        let sheet = |patterns, eight_directions| DrawnSheet::Sheet {
+            patterns,
+            eight_directions,
+        };
+        assert_eq!(cell(sheet(3, false), 2, 1), [3, 4, 2]);
+        assert_eq!(cell(sheet(3, false), 6, 2), [3, 4, 9]);
+        assert_eq!(cell(sheet(5, false), 8, 2), [5, 4, 18]);
+        assert_eq!(cell(sheet(3, true), 4, 0), [6, 4, 7]);
+        assert_eq!(cell(sheet(3, true), 1, 0), [6, 4, 4]);
+        assert_eq!(cell(sheet(3, true), 9, 2), [6, 4, 24]);
+        assert_eq!(cell(DrawnSheet::Chip, 2, 1), [1, 1, 1]);
+        assert_eq!(cell(DrawnSheet::None, 2, 1), [0, 0, 0]);
+    }
+
+    #[test]
+    fn half_shifted_events_block_across_the_map_before_ver_3_73_9() {
+        // Half tile (-1, -1) is off a 20 x 15 map's top left corner.
+        let shifted = CharacterInfo {
+            solid: true,
+            ..event(5, 39, -1, Some(0))
+        };
+        let at = |version, map_loop| MapInfo {
+            events: vec![shifted],
+            map_loop,
+            compat: CompatProfile::from_adjusted_version(version, 0xC4),
+            grid: Arc::new(MapGrid {
+                size: (20, 15),
+                passable: vec![true; 300],
+                ..MapGrid::default()
+            }),
+            ..map()
+        };
+        // Without the 1x1 hitbox the feet row is the one below the event's position: -1 + 1
+        // is the top row, so the head row read of older data shows the wrap.
+        let old = at(339, (false, false));
+        assert!(!old.is_half_tile_passable(39, 29), "up on the top row");
+        assert!(
+            !old.is_half_tile_passable(0, 29),
+            "and right on the last column"
+        );
+        let new = at(373, (false, false));
+        assert!(new.is_half_tile_passable(39, 29));
+        assert!(new.is_half_tile_passable(0, 29));
+    }
+
+    /// A 20 x 15 open floor with one solid event at half tile `(10, 10)`, read by a runtime
+    /// `minor` (3.x) on data of `version`.
+    fn footprint_map(version: i32, minor: Option<u16>, full_hitbox: bool, x: i32) -> MapInfo {
+        let exe = minor.map(|minor| wolf_parsers::ExeVersion { major: 3, minor });
+        MapInfo {
+            events: vec![CharacterInfo {
+                solid: true,
+                full_hitbox,
+                ..event(5, x, 10, Some(0))
+            }],
+            compat: CompatProfile::from_adjusted_version(version, 0xC4).with_executable(exe),
+            grid: Arc::new(MapGrid {
+                size: (20, 15),
+                passable: vec![true; 300],
+                ..MapGrid::default()
+            }),
+            ..map()
+        }
+    }
+
+    /// The half tiles around `(10, 10)` that read as blocked, as `(x, y)`.
+    fn blocked_half_tiles(map: &MapInfo) -> Vec<(i32, i32)> {
+        (8..=13)
+            .flat_map(|y| (8..=13).map(move |x| (x, y)))
+            .filter(|&(x, y)| !map.is_half_tile_passable(x, y))
+            .collect()
+    }
+
+    #[test]
+    fn an_event_is_two_half_tiles_wide_in_a_passability_read() {
+        // Data 3.40 and later on a runtime from 3.553: the feet row, and the row above it
+        // with "1x1 Hitbox".
+        let new = |full| blocked_half_tiles(&footprint_map(369, None, full, 10));
+        assert_eq!(new(false), [(10, 11), (11, 11)]);
+        assert_eq!(new(true), [(10, 10), (11, 10), (10, 11), (11, 11)]);
+        // Older data or an older runtime: the head row without the hitbox.
+        for map in [
+            footprint_map(339, None, false, 10),
+            footprint_map(350, Some(552), false, 10),
+        ] {
+            assert_eq!(blocked_half_tiles(&map), [(10, 10), (11, 10)]);
+        }
+        assert_eq!(
+            blocked_half_tiles(&footprint_map(350, Some(553), false, 10)),
+            [(10, 11), (11, 11)]
+        );
+        // A v2 game keeps the exact half tile.
+        assert_eq!(
+            blocked_half_tiles(&footprint_map(224, None, false, 10)),
+            [(10, 10)]
+        );
+    }
+
+    #[test]
+    fn a_half_shifted_event_blocks_the_tile_to_its_right_in_a_whole_tile_read() {
+        // An event on whole tiles blocks its own tile alone under every rule.
+        for version in [224, 339, 373] {
+            let map = footprint_map(version, None, false, 10);
+            assert_eq!(
+                [(4, 5), (5, 5), (6, 5)].map(|(x, y)| map.is_tile_passable(x, y)),
+                [true, false, true],
+                "{version}"
+            );
+        }
+        // Half a tile left of it (x = 9): a 3.x read gives the tile to the right.
+        for (version, open) in [
+            (224, [false, true]),
+            (339, [true, false]),
+            (373, [true, false]),
+        ] {
+            let map = footprint_map(version, None, false, 9);
+            assert_eq!(
+                [(4, 5), (5, 5)].map(|(x, y)| map.is_tile_passable(x, y)),
+                open,
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
     fn characters_resolve_like_game_exe() {
         let map = map();
         assert_eq!(found(map.character(-2, None)), &map.hero);
@@ -873,13 +1225,13 @@ mod tests {
             [12, 13, 14, 15, 10].map(|f| read(hero, f)),
             [Some(0), Some(0), Some(0), Some(0), None]
         );
-        // The sheet's layout: the standard 3 x 4 with 3 patterns, for the
-        // hero and map events; 21..=30 read 0.
+        // The standard sheet is 3 x 4; field 20 is the cell drawn (row 3 facing up, row 1
+        // facing left, the left column); the unnamed fields but the opacity read 0.
         assert_eq!(
             [18, 19, 20, 21, 30].map(|f| read(hero, f)),
-            [Some(3), Some(4), Some(3), Some(0), Some(0)]
+            [Some(3), Some(4), Some(10), Some(0), Some(0)]
         );
-        assert_eq!(read(&map.events[1], 20), Some(3));
+        assert_eq!(read(&map.events[1], 20), Some(4));
         // Beyond the switch: 0; unconfirmed state: not answered.
         assert_eq!(
             [31, -1, 4, 17].map(|f| read(hero, f)),

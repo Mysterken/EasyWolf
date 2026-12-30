@@ -168,22 +168,25 @@ fn a_custom_allowlist_numbers_the_ring_as_the_page_does() {
     let shown = overlay.ui.global::<Shown>();
     assert!(shown.get_pad_layout() && shown.get_key_confirm());
     assert!(!shown.get_pad_opacity() && !shown.get_key_cancel() && !shown.get_dpad_style());
-    // Row 1 of the Controls page is Confirm Key, the eighth row of the full tab (the controller's
+    // Row 1 of the Controls page is Confirm Key, the ninth row of the full tab (the controller's
     // Confirm Button comes before the keyboard's rows).
     overlay.show(&PlayerSettings::default(), SettingsTab::Controls, Some(1));
-    assert_eq!(overlay.ui.get_focused_row(), 7);
+    assert_eq!(overlay.ui.get_focused_row(), 8);
 }
 
 #[test]
 fn a_hidden_slider_is_not_grabbed_where_it_used_to_be() {
-    let full = preset(PackPreset::Full, TargetPlatform::Android);
+    // Without the Button layout tiles the opacity slider is in the window.
+    let full = "preset = \"full\"\n[ui]\nhidden_settings = [\"button_layout\"]\n";
+    let full = policy(full, TargetPlatform::Android);
     let mut overlay = overlay_with(full, SettingsTab::Controls);
     overlay.refresh();
     let track = overlay.ui.get_pad_opacity_track();
     let at = ((track.left + track.right) / 2.0, track.y);
     assert_eq!(overlay.slider_at(at.0, at.1), Some(SliderKind::PadOpacity));
 
-    let manifest = "preset = \"full\"\n[ui]\nhidden_settings = [\"pad_opacity\"]\n";
+    let manifest =
+        "preset = \"full\"\n[ui]\nhidden_settings = [\"button_layout\", \"pad_opacity\"]\n";
     overlay.set_policy(policy(manifest, TargetPlatform::Android));
     overlay.refresh();
     assert_ne!(overlay.slider_at(at.0, at.1), Some(SliderKind::PadOpacity));

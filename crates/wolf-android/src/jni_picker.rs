@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::FromRawFd;
 use std::path::Path;
+use wolf_text::tr;
 
 use android_activity::AndroidApp;
 use jni::objects::{JObject, JString, JValue};
@@ -19,6 +20,7 @@ use jni::refs::Global;
 use jni::strings::JNIStr;
 use jni::{Env, JavaVM, jni_sig, jni_str};
 use wolf_host::import::GameSource;
+use wolf_host::picker::HomeShortcut;
 
 use crate::picker::{Documents, Picked, Picker, source_for};
 
@@ -96,6 +98,64 @@ impl JniPicker {
         Picked::parse(&line)
     }
 
+    /// Calls the activity's `method`, which takes one string and answers nothing.
+    fn call_with_text(&self, method: &JNIStr, text: &str) {
+        if let Err(error) = self.call(|env, activity| {
+            let text = env.new_string(text)?;
+            env.call_method(
+                activity,
+                method,
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&text)],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("the activity was not told: {error}");
+        }
+    }
+
+    /// The string the activity's `method` gives, if it gives one.
+    fn taken_text(&self, method: &JNIStr) -> Option<String> {
+        self.call(|env, activity| {
+            let answer = env
+                .call_method(activity, method, jni_sig!("()Ljava/lang/String;"), &[])?
+                .l()?;
+            Self::string_result(env, answer)
+        })
+        .map_err(|error| log::warn!("the activity did not answer: {error}"))
+        .ok()?
+    }
+
+    /// Calls the activity's `method` with what `shortcut` shows; its answer.
+    fn send_shortcut(&self, method: &JNIStr, shortcut: &HomeShortcut) -> bool {
+        self.call(|env, activity| {
+            let slug = env.new_string(&shortcut.slug)?;
+            let title = env.new_string(&shortcut.title)?;
+            // No picture is an empty array of no size.
+            let (width, height, pixels) = match &shortcut.picture {
+                Some((width, height, pixels)) => (*width, *height, pixels.as_slice()),
+                None => (0, 0, &[][..]),
+            };
+            let array = env.new_int_array(pixels.len())?;
+            array.set_region(env, 0, pixels)?;
+            env.call_method(
+                activity,
+                method,
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;[III)Z"),
+                &[
+                    JValue::Object(&slug),
+                    JValue::Object(&title),
+                    JValue::Object(&array),
+                    JValue::Int(i32::try_from(width).unwrap_or(0)),
+                    JValue::Int(i32::try_from(height).unwrap_or(0)),
+                ],
+            )?
+            .z()
+        })
+        .map_err(|error| log::warn!("the shortcut was not sent: {error}"))
+        .unwrap_or(false)
+    }
+
     /// A descriptor the Java side detached, as a file; the error when it gave -1.
     #[allow(unsafe_code)] // `from_raw_fd` is the only way to own a descriptor handed over by Java.
     fn file_from(descriptor: Result<i32, String>) -> io::Result<File> {
@@ -108,7 +168,102 @@ impl JniPicker {
     }
 }
 
+impl JniPicker {
+    /// True once the activity is being destroyed.
+    pub(crate) fn activity_ending(&self) -> bool {
+        self.call(|env, activity| {
+            env.call_method(activity, jni_str!("isEnding"), jni_sig!("()Z"), &[])?
+                .z()
+        })
+        .unwrap_or(false)
+    }
+}
+
 impl Picker for JniPicker {
+    fn can_pin_shortcuts(&self) -> bool {
+        self.call(|env, activity| {
+            env.call_method(activity, jni_str!("canPinShortcuts"), jni_sig!("()Z"), &[])?
+                .z()
+        })
+        .unwrap_or(false)
+    }
+
+    fn pin_shortcut(&self, shortcut: &HomeShortcut) -> bool {
+        self.send_shortcut(jni_str!("pinShortcut"), shortcut)
+    }
+
+    fn pinned_shortcuts(&self) -> Vec<String> {
+        self.taken_text(jni_str!("pinnedShortcuts"))
+            .map(|lines| lines.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    fn refresh_shortcut(&self, shortcut: &HomeShortcut) {
+        self.send_shortcut(jni_str!("refreshShortcut"), shortcut);
+    }
+
+    fn disable_shortcut(&self, slug: &str, message: &str) {
+        if let Err(error) = self.call(|env, activity| {
+            let (slug, message) = (env.new_string(slug)?, env.new_string(message)?);
+            env.call_method(
+                activity,
+                jni_str!("disableShortcut"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[JValue::Object(&slug), JValue::Object(&message)],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("the shortcut was not turned off: {error}");
+        }
+    }
+
+    fn take_shortcut(&self) -> Option<String> {
+        self.taken_text(jni_str!("takeShortcut"))
+    }
+
+    fn ask_switch_game(&self, message: &str, leave: &str, stay: &str) {
+        if let Err(error) = self.call(|env, activity| {
+            let message = env.new_string(message)?;
+            let (leave, stay) = (env.new_string(leave)?, env.new_string(stay)?);
+            env.call_method(
+                activity,
+                jni_str!("askSwitchGame"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                &[
+                    JValue::Object(&message),
+                    JValue::Object(&leave),
+                    JValue::Object(&stay),
+                ],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("the question was not asked: {error}");
+        }
+    }
+
+    fn take_switch_answer(&self) -> Option<bool> {
+        self.taken_text(jni_str!("takeSwitchAnswer"))
+            .map(|answer| answer == "leave")
+    }
+
+    fn dismiss_switch_question(&self) {
+        if let Err(error) = self.call(|env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("dismissSwitchQuestion"),
+                jni_sig!("()V"),
+                &[],
+            )?;
+            Ok(())
+        }) {
+            log::warn!("the question was not taken down: {error}");
+        }
+    }
+
+    fn show_toast(&self, message: &str) {
+        self.call_with_text(jni_str!("showToast"), message);
+    }
+
     fn set_orientation_rule(&self, auto_rotate_off: i32, auto_rotate_on: i32) {
         if let Err(error) = self.call(|env, activity| {
             env.call_method(
@@ -233,10 +388,12 @@ impl Picker for JniPicker {
         let clamp = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
         if let Err(error) = self.call(|env, activity| {
             let (title, status) = (env.new_string(title)?, env.new_string(status)?);
+            let channel = env.new_string(tr::messages_background_tasks())?;
+            let about = env.new_string(tr::messages_progress_of_game_imports_and())?;
             env.call_method(
                 activity,
                 jni_str!("showJobNotification"),
-                jni_sig!("(ILjava/lang/String;Ljava/lang/String;IIZ)V"),
+                jni_sig!("(ILjava/lang/String;Ljava/lang/String;IIZLjava/lang/String;Ljava/lang/String;)V"),
                 &[
                     JValue::Int(clamp(id)),
                     JValue::Object(&title),
@@ -244,6 +401,8 @@ impl Picker for JniPicker {
                     JValue::Int(clamp(progress)),
                     JValue::Int(clamp(max)),
                     JValue::Bool(ongoing),
+                    JValue::Object(&channel),
+                    JValue::Object(&about),
                 ],
             )?;
             Ok(())
@@ -416,7 +575,7 @@ impl Documents for JniPicker {
                 .l()?;
             Self::string_result(env, listing)
         })?
-        .ok_or_else(|| "The folder could not be read.".to_owned())
+        .ok_or_else(|| tr::messages_the_folder_could_not_be().to_owned())
     }
 
     fn open_tree_document(&self, tree_uri: &str, id: &str) -> io::Result<File> {

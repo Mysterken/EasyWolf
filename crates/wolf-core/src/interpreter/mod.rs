@@ -530,6 +530,57 @@ impl ControlInput {
     }
 }
 
+/// The save files command 220 read, kept only while a host asks for them ([`Self::wanted`]):
+/// the slot may be written over later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadCopy {
+    /// Whether a load is to keep the files it reads.
+    pub wanted: bool,
+    /// The files of the latest load, named as the game folder names them; the host takes them.
+    pub files: Option<Vec<(String, Vec<u8>)>>,
+}
+
+/// Lines of text the game has put to the player and no host has taken yet: the newest
+/// [`SAID_LIMIT`].
+const SAID_LIMIT: usize = 64;
+
+/// Something the player was told, or told the game, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// A message (command 101), its value codes filled in and its formatting removed.
+    Message(String),
+    /// The option picked in a choice window.
+    Choice(String),
+}
+
+/// The [`Said`] lines waiting for a host. They tell what happened, not how the game is: they
+/// are no part of a savestate and do not count when two games are compared.
+#[derive(Debug, Clone, Default)]
+pub struct SaidLines(Vec<Said>);
+
+impl PartialEq for SaidLines {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SaidLines {}
+
+impl SaidLines {
+    /// Adds `said`; the oldest goes when nothing takes them.
+    pub(crate) fn push(&mut self, said: Said) {
+        if self.0.len() >= SAID_LIMIT {
+            self.0.remove(0);
+        }
+        self.0.push(said);
+    }
+
+    /// Takes the lines, the oldest first.
+    pub fn take(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.0)
+    }
+}
+
 /// Everything events read and write besides the map: variables, databases,
 /// the common events they call, pictures, and the random numbers they roll.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -541,6 +592,10 @@ pub struct EventWorld {
     /// The databases as the game's files hold them, which a return to the title and a load
     /// start from again. `None` leaves [`Self::databases`] as the commands left them.
     pub databases_at_boot: Option<Rc<Databases>>,
+    /// A copy of the save files a load read, for a host that asks for one.
+    pub load_copy: LoadCopy,
+    /// What the player was told since a host last took it.
+    pub said: SaidLines,
     /// The common events that commands can call.
     pub common_events: CommonEvents,
     /// Every common event's self variables.
@@ -1345,7 +1400,7 @@ impl EventInterpreter {
     /// for key input, and plays the sounds of its system variables
     /// 17..=19 (`answer_choice`); the message window reads every
     /// key.
-    pub fn answer_prompt(&mut self, input: &ControlInput, world: &EventWorld) -> bool {
+    pub fn answer_prompt(&mut self, input: &ControlInput, world: &mut EventWorld) -> bool {
         let Some(event) = self.running.as_mut() else {
             return false;
         };
@@ -1366,7 +1421,17 @@ impl EventInterpreter {
             if held {
                 return false;
             }
-            return event.answer_choice(input, &ChoiceWindow::of(world), &mut self.sounds);
+            let mut picked = None;
+            let answered = event.answer_choice(
+                input,
+                &ChoiceWindow::of(world),
+                &mut self.sounds,
+                &mut picked,
+            );
+            if let Some(picked) = picked {
+                world.said.push(Said::Choice(picked));
+            }
+            return answered;
         }
         // The message window's frame: its typewriter goes on, a `\!` takes
         // the press, `\^` closes it without one; confirm or cancel answer.

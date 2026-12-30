@@ -169,6 +169,7 @@ pub use fog::{
 };
 pub use follower::Follower;
 pub use input::{InputSnapshot, KeyboardKeys, MouseState, dik_code, dik_name};
+pub use interpreter::Said;
 pub use interpreter::{
     AnomalyCounters, BehaviorAnomaly, ChoiceCancel, ChoiceColor, ChoiceImage, ChoicePrompt,
     ChoiceRows, ChoiceStyle, ControlInput, EventInterpreter, EventWorld, InterpreterSignal,

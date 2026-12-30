@@ -14,9 +14,9 @@ use wolf_host::custom_controls::{
 
 use super::{BUTTON_HIT, BUTTON_RADIUS, Circle, DPAD_RADIUS, MARGIN, MAX_UNIT, PadOptions};
 
-/// A pill's half length, in button radii: wider than the circle it stands in for.
+/// An island's half length, in button radii: wider than the circle it stands in for.
 pub const PILL_HALF_LENGTH: f64 = 1.8;
-/// A pill's half height, in button radii.
+/// An island's half height, in button radii.
 pub const PILL_HALF_HEIGHT: f64 = 0.8;
 /// How much of the margin a control keeps from the screen's edge, as a share of it.
 const EDGE_INSET: f64 = 0.5;
@@ -48,7 +48,7 @@ pub struct PadItem {
     pub kind: PadItemKind,
     /// Its middle and its (half) height: the D-pad's and a circle button's radius.
     pub circle: Circle,
-    /// How far it reaches to either side of the middle: the radius, or more for a pill.
+    /// How far it reaches to either side of the middle: the radius, or more for an island.
     pub half_width: f64,
     /// The control's own opacity, `None` for the player's pad opacity.
     pub opacity: Option<f32>,
@@ -70,7 +70,7 @@ impl PadItem {
         }
     }
 
-    /// The distance a finger at `(x, y)` is from the item's body: 0 inside it. A pill is a
+    /// The distance a finger at `(x, y)` is from the item's body: 0 inside it. An island is a
     /// capsule, so its distance is that to the segment between its two end centres, less the
     /// end radius.
     fn gap(&self, x: f64, y: f64) -> f64 {
@@ -125,15 +125,18 @@ fn held_within(value: f64, low: f64, high: f64) -> f64 {
 }
 
 /// How a control of `spec` sits against the window: its half extents as `(across, down)`.
-fn extent_of(spec: &TouchControlSpec, unit: f64, options: &PadOptions) -> (f64, f64) {
+fn extent_of(spec: &TouchControlSpec, screen: (u32, u32), options: &PadOptions) -> (f64, f64) {
+    let unit = unit_of(f64::from(screen.0), f64::from(screen.1));
+    let upright = screen.1 > screen.0;
+    let of = |(wide, tall): (f64, f64)| if upright { tall } else { wide };
     let size = options.size_factor() * f64::from(spec.scale);
     match &spec.kind {
         TouchControlKind::Dpad => {
-            let radius = unit * DPAD_RADIUS * size;
+            let radius = unit * of(DPAD_RADIUS) * size;
             (radius, radius)
         }
         TouchControlKind::Button { shape, .. } => {
-            let radius = unit * BUTTON_RADIUS * size;
+            let radius = unit * of(BUTTON_RADIUS) * size;
             match shape {
                 ButtonShape::Circle => (radius, radius),
                 ButtonShape::Pill => (radius * PILL_HALF_LENGTH, radius * PILL_HALF_HEIGHT),
@@ -146,7 +149,7 @@ fn extent_of(spec: &TouchControlSpec, unit: f64, options: &PadOptions) -> (f64, 
 pub fn place(spec: &TouchControlSpec, screen: (u32, u32), options: &PadOptions) -> PadItem {
     let (w, h) = (f64::from(screen.0), f64::from(screen.1));
     let unit = unit_of(w, h);
-    let (half_width, half_height) = extent_of(spec, unit, options);
+    let (half_width, half_height) = extent_of(spec, screen, options);
     let ((ax, ay), (sx, sy)) = anchor_point(spec.anchor, w, h);
     let inset = unit * MARGIN * EDGE_INSET;
     let x = held_within(

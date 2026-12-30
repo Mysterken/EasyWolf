@@ -8,7 +8,7 @@ use crate::settings::write_atomically;
 /// Writes a save or a text file of a game so that a crash or a power cut leaves the old file or
 /// the new one ([`write_atomically`]). Where the swap cannot do what writing over the file did, the
 /// file is written over.
-pub(super) fn write_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_save_with(path, bytes, write_atomically)
 }
 

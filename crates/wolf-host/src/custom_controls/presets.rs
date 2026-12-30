@@ -4,6 +4,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use wolf_text::tr;
 
 use super::format::{self, clean_name};
 use super::{
@@ -18,86 +19,64 @@ const MAX_SLUG_CHARS: usize = 40;
 /// The most buttons the baseline layout places.
 const MAX_BASELINE_BUTTONS: usize = 12;
 
-/// A layout that ships with the app.
+/// Which of the on-screen controls a game has, chosen as one of four pictures in the layout
+/// editor. A preset holds no positions: the buttons stand where the standard layout puts them,
+/// so it follows the player's button layout and hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum BuiltInPreset {
-    /// No custom layout: the controls scanner's buttons on the HUD layout.
+pub enum TouchPreset {
+    /// The buttons the game reads.
     #[default]
-    Auto,
-    /// The D-pad and Confirm, Cancel and Sub.
-    ClassicRpg,
-    /// The D-pad, Confirm, Cancel, Sub and a toggling Dash.
-    ActionHorror,
-    /// No D-pad (the player walks by tapping): Confirm and Cancel only.
-    TouchFirst,
+    Automatic,
+    /// The pad, Confirm and Cancel.
+    Simple,
+    /// As [`Self::Automatic`], with a Dash that a tap holds and another lets go.
+    DashStaysOn,
+    /// No pad (the player walks by tapping the game): Confirm and Cancel only.
+    TapToWalk,
 }
 
-impl BuiltInPreset {
-    /// Every preset, in the order the picker lists them.
+impl TouchPreset {
+    /// Every preset, in the order the editor shows them.
     pub const ALL: [Self; 4] = [
-        Self::Auto,
-        Self::ClassicRpg,
-        Self::ActionHorror,
-        Self::TouchFirst,
+        Self::Automatic,
+        Self::Simple,
+        Self::DashStaysOn,
+        Self::TapToWalk,
     ];
 
-    /// The name the picker shows.
-    pub const fn name(self) -> &'static str {
+    /// The spelling in a controls file.
+    pub const fn key(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::ClassicRpg => "Classic RPG",
-            Self::ActionHorror => "Action / Horror",
-            Self::TouchFirst => "Touch First",
+            Self::Automatic => "automatic",
+            Self::Simple => "simple",
+            Self::DashStaysOn => "dash_stays_on",
+            Self::TapToWalk => "tap_to_walk",
         }
     }
 
-    /// A line on what the preset is for.
-    pub const fn description(self) -> &'static str {
+    /// The preset a controls file spells `key`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.key() == key)
+    }
+
+    /// The name on its picture.
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Auto => "The game's own buttons, found by the controls scanner",
-            Self::ClassicRpg => "D-pad with Confirm, Cancel and Sub",
-            Self::ActionHorror => "D-pad with Confirm, Cancel, Sub and a toggling Dash",
-            Self::TouchFirst => "No D-pad: walk by tapping; Confirm and Cancel only",
+            Self::Automatic => tr::editor_preset_automatic(),
+            Self::Simple => tr::editor_preset_simple(),
+            Self::DashStaysOn => tr::editor_preset_dash_stays_on(),
+            Self::TapToWalk => tr::editor_preset_tap_to_walk(),
         }
     }
 
-    /// The preset `text` names, in any letter case.
-    pub fn from_name(text: &str) -> Option<Self> {
-        let text = text.trim();
-        Self::ALL
-            .into_iter()
-            .find(|preset| preset.name().eq_ignore_ascii_case(text))
-    }
-
-    /// The layout the preset puts on the screen; `None` for [`Self::Auto`], which takes the custom
-    /// layout away. `left_handed` mirrors it.
-    pub fn touch_layout(self, left_handed: bool) -> Option<OrientationLayout> {
-        let confirm = Seed::new(ControlTarget::Confirm);
-        let cancel = Seed::new(ControlTarget::Cancel);
-        let sub = Seed::new(ControlTarget::Sub);
-        let dash = Seed {
-            behavior: ButtonBehavior::Toggle,
-            ..Seed::new(ControlTarget::Dash)
-        };
+    /// The line under the name.
+    pub fn description(self) -> &'static str {
         match self {
-            Self::Auto => None,
-            Self::ClassicRpg => Some(layout_of(left_handed, true, &[confirm, cancel, sub])),
-            Self::ActionHorror => Some(layout_of(left_handed, true, &[confirm, cancel, sub, dash])),
-            Self::TouchFirst => Some(layout_of(left_handed, false, &[confirm, cancel])),
+            Self::Automatic => tr::editor_preset_automatic_note(),
+            Self::Simple => tr::editor_preset_simple_note(),
+            Self::DashStaysOn => tr::editor_preset_dash_stays_on_note(),
+            Self::TapToWalk => tr::editor_preset_tap_to_walk_note(),
         }
-    }
-
-    /// A profile that has only the preset's layout.
-    pub fn profile(self, left_handed: bool) -> CustomControlsProfile {
-        CustomControlsProfile {
-            touch: self.touch_layout(left_handed),
-            ..CustomControlsProfile::new()
-        }
-    }
-
-    /// Puts the preset's layout on `profile`, leaving its controller bindings alone.
-    pub fn apply_to(self, profile: &mut CustomControlsProfile, left_handed: bool) {
-        profile.touch = self.touch_layout(left_handed);
     }
 }
 

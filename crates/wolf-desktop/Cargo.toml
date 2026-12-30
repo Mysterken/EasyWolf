@@ -1,6 +1,6 @@
 [package]
 name = "wolf-desktop"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 publish = false
@@ -28,8 +28,11 @@ wolf-packer = { path = "../wolf-packer" }
 wolf-parsers = { path = "../wolf-parsers" }
 # `gpu`: the wgpu scene renderer, built with the presenter's own wgpu.
 wolf-render = { path = "../wolf-render", features = ["gpu"] }
+wolf-text = { path = "../wolf-text" }
 wolf-host = { path = "../wolf-host", default-features = false, features = ["archive-zip", "gpu", "native-audio", "winit-keys"] }
 wolf-host-ui = { path = "../wolf-host-ui" }
+# The sound player the native front ends share.
+wolf-native = { path = "../wolf-native" }
 # Linux needs at least one windowing backend; with default features off, winit
 # refuses to build without x11 or wayland. These are winit's defaults minus
 # wayland-csd-adwaita (client-side decorations), whose subsurfaces are the
@@ -75,19 +78,33 @@ tempfile = "3"
 # be had the text is saved to a file instead, so no other platform needs it.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# The language of the system's interface, which the menus follow.
+sys-locale = "0.3"
+# The system's file dialogs for "Add Game" and "Change Icon": the portal on Linux, so no GTK is
+# linked. `pollster` waits for their answer on a thread of its own.
+pollster = "1"
+rfd = "0.18"
 
 # Physical gamepads (D-pad, buttons, left stick; command 123's pad device): see `linux-gamepad`.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 gilrs = "0.11.2"
+
+# The computer's offset from UTC at a given moment, for the dates of saves (`src/local_time.rs`).
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
 
 # Command 122's `<<MS_VOICE_PLAY` on Windows: the system's speech synthesizer (WinRT). Windows
 # only, as on Linux this crate links Speech Dispatcher; the other systems run its `say` or
 # `spd-say` command instead (see `src/speech.rs`).
 [target.'cfg(target_os = "windows")'.dependencies]
 tts = { version = "0.26.3", default-features = false }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gilrs = { version = "0.11.2", optional = true }
+# Already in the build through winit, which loads these libraries while it runs: asked here
+# whether they load, to say which one is missing before the window is created.
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 
 [dev-dependencies]
 pretty_assertions = "1.4"

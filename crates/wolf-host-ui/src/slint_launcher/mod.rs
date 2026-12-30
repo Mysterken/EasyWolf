@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use wolf_text::tr;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
@@ -29,7 +30,7 @@ use wolf_render::{Color, Texture};
 use crate::slint_overlay::{PointerPhase, scale_for};
 use crate::slint_platform;
 use crate::slint_ui::{
-    Env, GameItem, Glide, Label, LauncherWindow, OptionItem, Pal, PatchItem, Spot,
+    Env, GameItem, Glide, Label, LauncherWindow, OptionItem, Pal, PatchItem, SaveCopy, Spot,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use wolf_host::library::{DetailsForm, IconEdit};
@@ -38,12 +39,22 @@ use wolf_host::settings::ThemeMode;
 use wolf_host::sideload::GameDescriptor;
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
+mod art;
+#[cfg(not(target_arch = "wasm32"))]
+mod copies;
+mod desktop;
 mod dialogs;
 mod distribution;
 pub use self::distribution::{ExportProfile, ShownSettings};
 mod forms;
 mod library;
-use self::library::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod progress;
+mod sheet;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use copies::{restore_text, saves_shown, when_text};
+pub use desktop::{CARD_SIZES, SortColumn};
 mod frame;
 
 /// Something the player did on the launcher that is the host's to carry out. Indices are places in
@@ -69,6 +80,10 @@ pub enum LauncherUiEvent {
     KeepArchive,
     /// "Delete Archive" on that question.
     DeleteArchive,
+    /// "View" on the line that names a newer version.
+    ViewUpdate,
+    /// "Dismiss" on that line.
+    DismissUpdate,
     /// The gear: open the settings.
     OpenSettings,
     /// "Pick Game Folder".
@@ -107,6 +122,10 @@ pub enum LauncherUiEvent {
     RemovePatch(usize),
     /// "Reset to original".
     ResetPatches,
+    /// Put back earlier copy `n` of the saves sheet's list (confirmed).
+    RestoreSaveCopy(usize),
+    /// The sheet asks for a shortcut to the game on the home screen.
+    AddHomeShortcut(usize),
     /// "Replace" on the question [`SlintLauncher::ask_import_saves`] put.
     ConfirmSavesImport,
     /// The question was answered "Cancel" or dismissed.
@@ -143,6 +162,10 @@ pub enum LauncherUiEvent {
     /// A preset was picked in the distribution profile of the export sheet: the host answers with
     /// [`SlintLauncher::set_export_profile`], the switches of that preset.
     PackagePreset(PackPreset),
+    /// "Open Game Folder" of a computer's menu, for game `n` of the list.
+    OpenGameFolder(usize),
+    /// "Open Saves Folder" of a computer's menu, for game `n` of the list.
+    OpenSavesFolder(usize),
     /// "Save easywolf.toml" of the export sheet: the host reads
     /// [`SlintLauncher::export_profile`], writes the file and says how that went with
     /// [`SlintLauncher::set_export_profile_status`].
@@ -174,6 +197,8 @@ pub enum LauncherSpot {
     FavoritesChip,
     /// "Favorite" / "Unfavorite" of the action sheet.
     FavoriteRow,
+    /// The sheet's "Add to Home Screen" row.
+    HomeShortcutRow,
     /// "Edit Details" of the action sheet.
     EditRow,
     /// The title field of the details sheet.
@@ -225,14 +250,42 @@ pub enum LauncherSpot {
     /// The dots of card `n` in the list; on the shelf a tile has none, and this is the tile's
     /// well, which a long press turns into the actions.
     CardMenu(usize),
+    /// "Play" of the menu of a right click.
+    MenuPlay,
+    /// "Favorite" of that menu.
+    MenuFavorite,
+    /// "Edit Details..." of that menu.
+    MenuEdit,
+    /// "Game Settings..." of that menu.
+    MenuSettings,
+    /// "Export / Package..." of that menu.
+    MenuExport,
+    /// "Remove..." of that menu.
+    MenuRemove,
+    /// "Open Game Folder" of a computer's menu.
+    MenuGameFolder,
+    /// "Open Saves Folder" of that menu.
+    MenuSavesFolder,
+    /// "Saves Manager..." of that menu.
+    MenuSavesManager,
+    /// "Patch Manager..." of that menu.
+    MenuPatchManager,
+    /// "All" of a computer's sidebar.
+    SectionAll,
+    /// "Recent" of the sidebar.
+    SectionRecent,
+    /// "Favorites" of the sidebar.
+    SectionFavorites,
+    /// "Play" of the bar of the selected game.
+    SelectionPlay,
+    /// The narrow end of the card size slider.
+    SizeStart,
+    /// The wide end of the card size slider.
+    SizeEnd,
     /// "Play Game" of the action sheet.
     Play,
     /// "Game Settings" of the action sheet.
     GameSettings,
-    /// "Saves Manager" of the action sheet.
-    SavesRow,
-    /// "Patch Manager" of the action sheet.
-    PatchesRow,
     /// "Remove Game" of the action sheet.
     RemoveRow,
     /// "Pick Game Folder" of the add sheet.
@@ -255,6 +308,10 @@ pub enum LauncherSpot {
     ImportSaves,
     /// "Undo last import" of the saves sheet.
     UndoSaves,
+    /// "Restore" of earlier copy `n` of the sheet's saves.
+    RestoreCopy(usize),
+    /// "Restore" on the question that follows it.
+    ConfirmRestoreCopy,
     /// "Folder" of the import sheet.
     ImportFolder,
     /// "Zip file" of the import sheet.
@@ -277,18 +334,32 @@ pub enum LauncherSpot {
     ResetPatches,
     /// The switch of patch `n`.
     PatchSwitch(usize),
-    /// "Move up" of patch `n`.
-    PatchUp(usize),
-    /// "Move down" of patch `n`.
-    PatchDown(usize),
-    /// "Remove" of patch `n`.
-    PatchRemove(usize),
+    /// The three dots of patch `n`.
+    PatchMenu(usize),
+    /// "Move up" of the menu of patch `n`.
+    MoveUp(usize),
+    /// "Move down" of that menu.
+    MoveDown(usize),
+    /// "Remove" of that menu.
+    RemovePatch(usize),
+    /// The row of save `n`, which opens and closes its copies.
+    SaveRow(usize),
+    /// Tab `n` of the sheet: 0 Saves, 1 Patches, 2 Details.
+    Tab(usize),
+    /// The cross of the sheet.
+    Close,
+    /// "Extract" of a `.zip` game's sheet.
+    Extract,
     /// "Remove" of the patch removal question.
     ConfirmRemovePatch,
     /// Library option `n`.
     Option(usize),
     /// The message at the bottom.
     Message,
+    /// "View" on the line about a newer version.
+    UpdateView,
+    /// "Dismiss" on that line.
+    UpdateDismiss,
 }
 
 /// Which controls the player is using, so that the launcher hints at the keys of those and of no
@@ -441,6 +512,37 @@ impl PackageState {
     }
 }
 
+/// An earlier copy of a save, as the game sheet lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveCopyData {
+    /// When it was saved.
+    pub when: String,
+    /// Its place in the flat list of copies the front end keeps, which a restore names.
+    pub at: usize,
+}
+
+/// One save of a game, as the game sheet lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveRowData {
+    /// "Save 1", "Autosave", "System data" or the file's name.
+    pub name: String,
+    /// When the save the game reads now was made.
+    pub when: String,
+    /// It is the game's newest save.
+    pub newest: bool,
+    /// The earlier copies of it, the newest first.
+    pub copies: Vec<SaveCopyData>,
+}
+
+/// The saves of a game, as the game sheet lists them ([`saves_shown`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SavesShown {
+    /// One row a save.
+    pub rows: Vec<SaveRowData>,
+    /// There is a save file to export.
+    pub can_export: bool,
+}
+
 /// A patch of the game whose patches show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchData {
@@ -512,43 +614,14 @@ pub(crate) fn cell_scale_for(logical: f32, scale: f32, has_face: bool) -> u32 {
     cells.min(16)
 }
 
+use art::blank_art;
+pub(crate) use art::text_art;
+
 /// Whether [`text_art`] has a glyph for every letter of `text`: the face's, else the built-in
 /// font's (ASCII and Japanese). A text with another letter is left to Slint and the system's fonts.
 pub(crate) fn art_draws(text: &str, font: Option<&wolf_render::FontFace>) -> bool {
     text.chars()
         .all(|c| font.is_some_and(|face| face.has_glyph(c)) || wolf_render::font::has_glyph(c))
-}
-
-/// The most pixels wide a rasterized text is.
-const MAX_ART_WIDTH: u32 = 4096;
-
-/// `text` rasterized on one line in `color`, as a Slint image.
-pub(crate) fn text_art(
-    text: &str,
-    font: Option<&wolf_render::FontFace>,
-    cells: u32,
-    color: Color,
-) -> Image {
-    let probe = OverlayCanvas::from_slice(0, 0, &mut []).with_font(font);
-    let width = probe.text_width(text, cells).clamp(1, MAX_ART_WIDTH);
-    let height = 12 * cells;
-    let mut pixels = vec![Color::TRANSPARENT; width as usize * height as usize];
-    {
-        let mut canvas = OverlayCanvas::from_slice(width, height, &mut pixels).with_font(font);
-        // The cell is 8 x `cells`, centered in the taller row that also holds a descender.
-        let top = i32::try_from(height.saturating_sub(8 * cells) / 2).unwrap_or(0);
-        canvas.draw_text(text, 0, top, cells, color);
-    }
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    for (target, pixel) in buffer.make_mut_slice().iter_mut().zip(&pixels) {
-        *target = Rgba8Pixel {
-            r: pixel.r,
-            g: pixel.g,
-            b: pixel.b,
-            a: pixel.a,
-        };
-    }
-    Image::from_rgba8(buffer)
 }
 
 /// A game's icon as a Slint image, `None` for bytes that are no image.
@@ -607,17 +680,30 @@ pub struct SlintLauncher {
     package_opened_title: String,
     /// The card a controller's D-pad stands on, a place among the cards shown; -1 for none.
     focused: i32,
+    /// Where the keys stand on the line about a newer version: 0 not on it, 1 "View", 2
+    /// "Dismiss". The card keeps its place in `focused` meanwhile.
+    update_focus: i32,
     /// What each game (by slug) was found to read, in words ([`Self::set_controls`]).
     controls: std::collections::HashMap<String, String>,
     /// The details sheet has been up since [`LauncherUiEvent::OpenDetails`] was raised.
     details_announced: bool,
     patches: Vec<PatchData>,
+    saves: SavesShown,
+    sheet: sheet::SheetState,
     texts: Texts,
     message_is_notice: bool,
     /// When the notice shown goes by itself, on the clock of [`slint_platform::now`]; `None` for
     /// no message and for an error, which stays until it is dismissed.
     notice_expires_at: Option<Duration>,
     font: Option<Arc<wolf_render::FontFace>>,
+    /// The same face, for the labels that are fitted when the component asks.
+    art_font: Rc<RefCell<Option<Arc<wolf_render::FontFace>>>>,
+    /// Laid out for a computer ([`Self::set_desktop`]).
+    desktop: bool,
+    /// What the view showed when the cards were last built.
+    shown_view: desktop::View,
+    /// The scale a desktop draws at, whatever the window's size ([`Self::set_pixel_scale`]).
+    pixel_scale: Option<f32>,
     /// The last frame, premultiplied; empty until the first [`Self::resize`].
     buffer: Vec<PremultipliedRgbaColor>,
     size: (u32, u32),
@@ -676,13 +762,20 @@ impl SlintLauncher {
             details_icon: None,
             package_opened_title: String::new(),
             focused: -1,
+            update_focus: 0,
             controls: std::collections::HashMap::new(),
             details_announced: false,
             patches: Vec::new(),
+            saves: SavesShown::default(),
+            sheet: sheet::SheetState::default(),
             texts: Texts::default(),
             message_is_notice: false,
             notice_expires_at: None,
             font: None,
+            art_font: Rc::default(),
+            desktop: false,
+            shown_view: desktop::View::default(),
+            pixel_scale: None,
             buffer: Vec::new(),
             size: (0, 0),
             scale: 1.0,
@@ -701,6 +794,19 @@ impl SlintLauncher {
     /// Wires the component's callbacks to the event queue.
     fn connect(&self) {
         let ui = &self.ui;
+        art::connect(
+            &ui.global::<wolf_ui::Typeface<'_>>(),
+            Rc::clone(&self.art_font),
+        );
+        // A press on the sheet comes back to the sheet, which knows what it does.
+        ui.global::<crate::slint_ui::SheetKeys<'_>>().on_activate({
+            let weak = ui.as_weak();
+            move |control, at| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_sheet_activate(control, at);
+                }
+            }
+        });
         let push = |event: LauncherUiEvent| {
             let events = Rc::clone(&self.events);
             move || events.borrow_mut().push(event)
@@ -737,6 +843,8 @@ impl SlintLauncher {
             let events = Rc::clone(&self.events);
             move |_path| events.borrow_mut().push(LauncherUiEvent::DeleteArchive)
         });
+        ui.on_view_update(push(LauncherUiEvent::ViewUpdate));
+        ui.on_dismiss_update(push(LauncherUiEvent::DismissUpdate));
         ui.on_open_settings(push(LauncherUiEvent::OpenSettings));
         ui.on_add_game_folder(push(LauncherUiEvent::AddGameFolder));
         ui.on_add_game_file(push(LauncherUiEvent::AddGameFile));
@@ -749,6 +857,8 @@ impl SlintLauncher {
         ui.on_import_saves_folder(ignoring_game(LauncherUiEvent::ImportSavesFolder));
         ui.on_import_saves_file(ignoring_game(LauncherUiEvent::ImportSavesFile));
         ui.on_undo_saves(ignoring_game(LauncherUiEvent::UndoSaves));
+        ui.on_restore_save_copy(with_index(LauncherUiEvent::RestoreSaveCopy));
+        ui.on_add_home_shortcut(with_index(LauncherUiEvent::AddHomeShortcut));
         ui.on_add_patch_folder(ignoring_game(LauncherUiEvent::AddPatchFolder));
         ui.on_add_patch_file(ignoring_game(LauncherUiEvent::AddPatchFile));
         ui.on_toggle_patch(with_patch(LauncherUiEvent::TogglePatch));
@@ -765,6 +875,8 @@ impl SlintLauncher {
         ui.on_toggle_favorite(with_index(LauncherUiEvent::ToggleFavorite));
         ui.on_save_details(with_index(LauncherUiEvent::SaveDetails));
         ui.on_change_icon(push(LauncherUiEvent::ChangeIcon));
+        ui.on_open_game_folder(with_index(LauncherUiEvent::OpenGameFolder));
+        ui.on_open_saves_folder(with_index(LauncherUiEvent::OpenSavesFolder));
         ui.on_open_package(with_index(LauncherUiEvent::OpenPackage));
         ui.on_run_export(with_index(LauncherUiEvent::RunPackage));
         ui.on_open_export_folder(push(LauncherUiEvent::OpenPackageFolder));
@@ -783,9 +895,54 @@ impl SlintLauncher {
 
     // ----- what the library shows -----
 
+    /// Says that `release` is out on a line below the shelf, or takes the line away.
+    pub fn set_update(&mut self, release: Option<&wolf_host::update_check::Release>) {
+        let text = release.map_or_else(String::new, |release| {
+            tr::library_update_available(release.version())
+        });
+        if self.ui.get_update_text() != text.as_str() {
+            self.ui.set_update_text(text.into());
+            if release.is_none() {
+                self.leave_update();
+            }
+            self.fresh = true;
+        }
+    }
+
+    /// The words of that line while it shows.
+    pub fn update_line(&self) -> Option<String> {
+        let text = self.ui.get_update_text();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    /// Moves the keys onto the line (`at` 1 or 2) or along it.
+    fn focus_update(&mut self, at: i32) {
+        if at != self.update_focus {
+            self.update_focus = at;
+            self.ui.set_update_focus(at);
+            // The ring leaves the card; the card keeps its place.
+            self.ui.set_focused_index(-1);
+            self.cues.push(UiCue::FocusTick);
+            self.fresh = true;
+        }
+    }
+
+    /// The keys go back to the cards.
+    pub(super) fn leave_update(&mut self) -> bool {
+        if self.update_focus == 0 {
+            return false;
+        }
+        self.update_focus = 0;
+        self.ui.set_update_focus(0);
+        self.ui.set_focused_index(self.focused);
+        self.fresh = true;
+        true
+    }
+
     /// Draws text in `font`, a face of the device, when it must be rasterized here; `None` is the
     /// built-in 8x8 font.
     pub fn set_font(&mut self, font: Option<Arc<wolf_render::FontFace>>) {
+        self.art_font.replace(font.clone());
         self.font = font;
         self.rebuild_texts();
     }
@@ -817,6 +974,14 @@ impl SlintLauncher {
             })
             .collect();
         self.ui.set_library_count(index(self.games.len()));
+        let recent = self
+            .games
+            .iter()
+            .filter(|g| g.last_played.is_some())
+            .count();
+        self.ui.set_recent_count(index(recent));
+        let favorites = self.games.iter().filter(|g| g.favorite).count();
+        self.ui.set_favorite_count(index(favorites));
         // The search row stays shut (a phone shows more cards) until the player opens it; it goes
         // with the library.
         if self.games.is_empty() {
@@ -865,6 +1030,7 @@ impl SlintLauncher {
     /// Shows the library as `mode` (the front end restores the player's last choice with this).
     pub fn set_layout_mode(&mut self, mode: LayoutMode) {
         self.ui.set_layout_mode(mode.index());
+        self.apply_search();
         self.fresh = true;
     }
 
@@ -914,8 +1080,7 @@ impl SlintLauncher {
             Some(shown) => {
                 if self.texts.import_title != shown.title {
                     self.texts.import_title.clone_from(&shown.title);
-                    self.ui
-                        .set_import_title(self.label(&shown.title, 15.0, self.text_color()));
+                    self.ui.set_import_title(self.label(&shown.title, 15.0));
                 }
                 self.ui.set_import_progress(shown.fraction.clamp(0.0, 1.0));
                 self.ui.set_import_indeterminate(shown.indeterminate);
@@ -991,6 +1156,7 @@ impl SlintLauncher {
 
     /// Puts the focus on card `at` (kept among the cards shown) and scrolls it into view.
     pub fn set_focused_index(&mut self, at: i32) {
+        self.leave_update();
         let count = self.shown_count();
         let at = if count == 0 {
             -1
@@ -1006,18 +1172,69 @@ impl SlintLauncher {
         }
     }
 
+    /// Puts the focus back on the card of game `at` of the library after the list changed,
+    /// without a cue and without scrolling.
+    pub fn keep_focus_on(&mut self, at: usize) {
+        let games = self.ui.get_games();
+        let row = (0..slint::Model::row_count(&games)).find(|row| {
+            slint::Model::row_data(&games, *row).and_then(|game| place(game.id)) == Some(at)
+        });
+        if let Some(row) = row {
+            self.focused = index(row);
+            self.ui.set_focused_index(self.focused);
+            self.fresh = true;
+        }
+    }
+
     /// The focus moves to the next card.
     pub fn focus_next(&mut self) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.sheet_sideways(1);
+            }
+            return;
+        }
+        let past_the_cards = self.shown_count() == 0 || self.focused + 1 >= self.shown_count();
+        if self.update_focus > 0 || (past_the_cards && self.update_line().is_some()) {
+            self.focus_update((self.update_focus + 1).min(2));
+            return;
+        }
         self.set_focused_index(self.focused.saturating_add(1));
     }
 
     /// The focus moves to the previous card.
     pub fn focus_prev(&mut self) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.sheet_sideways(-1);
+            }
+            return;
+        }
+        match self.update_focus {
+            0 => {}
+            1 => {
+                self.leave_update();
+                return;
+            }
+            _ => {
+                self.focus_update(1);
+                return;
+            }
+        }
         self.set_focused_index(self.focused.saturating_sub(1));
     }
 
     /// The focus moves up a row of `cols` cards (to the first card from the first row).
     pub fn focus_up(&mut self, cols: usize) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.step_sheet(-1);
+            }
+            return;
+        }
+        if self.leave_update() {
+            return;
+        }
         let step = index(cols.max(1));
         self.set_focused_index(self.focused.saturating_sub(step));
     }
@@ -1025,12 +1242,41 @@ impl SlintLauncher {
     /// The focus moves down a row of `cols` cards; the last row's short end takes it to the last
     /// card.
     pub fn focus_down(&mut self, cols: usize) {
+        if self.sheet_up() {
+            if self.sheet_has_keys() {
+                self.step_sheet(1);
+            }
+            return;
+        }
+        if self.update_focus > 0 {
+            return;
+        }
         let step = index(cols.max(1));
+        let count = self.shown_count();
+        // Below the last row is the line about a newer version.
+        let last_row =
+            count == 0 || (self.focused >= 0 && self.focused / step == (count - 1) / step);
+        if last_row && self.update_line().is_some() {
+            self.focus_update(1);
+            return;
+        }
         self.set_focused_index(self.focused.saturating_add(step));
+    }
+
+    /// The Tab key: the next control of the sheet, or the next card.
+    pub fn focus_tab(&mut self) {
+        if self.sheet_has_keys() {
+            self.step_sheet(1);
+        } else {
+            self.focus_next();
+        }
     }
 
     /// The place in the library of the game the focus is on.
     pub fn activate_focused(&self) -> Option<usize> {
+        if self.update_focus > 0 {
+            return None;
+        }
         let games = self.ui.get_games();
         let row = usize::try_from(self.focused).ok()?;
         place(slint::Model::row_data(&games, row)?.id)
@@ -1040,4 +1286,8 @@ impl SlintLauncher {
 #[cfg(test)]
 mod cue_tests;
 #[cfg(test)]
+mod desktop_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;

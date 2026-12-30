@@ -158,7 +158,8 @@
        running game, and why a dropped game did not load. */
     #toast {
       position: fixed;
-      inset: 0 0 auto;
+      /* Below the handle of the island at the top middle. */
+      inset: 2.25rem 0 auto;
       z-index: 3;
       margin: 0;
       padding: calc(0.5rem + env(safe-area-inset-top)) 1rem 0.5rem;
@@ -343,8 +344,15 @@
        --pad-alpha and --pad-scale on the root element, 1 each at the defaults, and the
        data-pad-layout and data-left-handed attributes. Only the gamepad reads them. */
     #touch-pad {
-      /* Frosted acrylic, as the Android gamepad draws it: dark glass with a light pane over
-         it, a rim and a faint specular edge; lit glass and a halo while held. */
+      /* The round pad and the buttons, as the Android gamepad draws them: one fill that is a
+         faint pane on the black beside the game and dark glass over it, a thin ring, and amber
+         for what is held. The cross and the joystick keep their frosted acrylic. */
+      --pad-disc: rgb(32 32 32 / calc(0.4 * var(--pad-alpha, 1)));
+      --pad-ring: rgb(255 255 255 / calc(0.28 * var(--pad-alpha, 1)));
+      --pad-ink: rgb(248 250 252 / var(--pad-alpha, 1));
+      --pad-amber: rgb(245 185 66 / var(--pad-alpha, 1));
+      --pad-amber-fill: rgb(245 185 66 / calc(0.28 * var(--pad-alpha, 1)));
+      --pad-amber-glow: rgb(245 185 66 / calc(0.24 * var(--pad-alpha, 1)));
       --pad-fill: rgb(20 20 26 / calc(0.255 * var(--pad-alpha, 1)));
       --pad-pane: rgb(255 255 255 / calc(0.11 * var(--pad-alpha, 1)));
       --pad-edge: rgb(255 255 255 / calc(0.37 * var(--pad-alpha, 1)));
@@ -352,10 +360,45 @@
       --pad-label: rgb(255 255 255 / calc(0.76 * var(--pad-alpha, 1)));
       --pad-held: rgb(255 255 255 / calc(0.57 * var(--pad-alpha, 1)));
       --pad-glow: rgb(255 255 255 / calc(0.22 * var(--pad-alpha, 1)));
-      --pad-size: calc(min(38vmin, 176px) * var(--pad-scale, 1));
+      /* The design's sizes on a phone 390 pixels across: a 140 pixel pad and 52 pixel buttons,
+         its edges 11 and 9 pixels from the screen's. */
+      --pad-size: calc(min(35.9vmin, 176px) * var(--pad-scale, 1));
+      --btn: calc(var(--pad-size) * 0.371);
+      --pad-left: 2.8vmin;
+      --pad-right: 2.3vmin;
+      --dpad-foot: 3.1vmin;
+      --buttons-foot: 2.6vmin;
       /* What the pack's touch-layout offsets are fractions of. */
       --pad-unit: min(100vmin, 1080px);
       --pad-glass: linear-gradient(var(--pad-pane), var(--pad-pane)), var(--pad-fill);
+    }
+
+    /* Upright both clusters are a size up and share a middle line 120 of 390 pixels above the
+       bottom edge; never so wide that they would meet. */
+    @media (orientation: portrait) {
+      #touch-pad {
+        --pad-size: min(calc(min(38.5vmin, 190px) * var(--pad-scale, 1)), 43vw);
+        --btn: calc(var(--pad-size) * 0.4);
+        --pad-left: 4.4vmin;
+        --pad-right: 3.1vmin;
+        --dpad-foot: calc(30.8vmin - var(--pad-size) / 2);
+        --buttons-foot: calc(30.8vmin - var(--btn) * 1.385);
+      }
+
+      :root[data-pad-arrangement="arc"] #touch-pad,
+      :root[data-pad-arrangement="row"] #touch-pad {
+        --buttons-foot: 2.6vmin;
+      }
+    }
+
+    #safe-top {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: env(safe-area-inset-top);
+      visibility: hidden;
+      pointer-events: none;
     }
 
     /* The off layout leaves every finger to the game, and the open settings
@@ -388,9 +431,10 @@
       --cluster-w: var(--pad-size);
       --cluster-h: var(--pad-size);
       --cluster-dy: 0;
+      --cluster-foot: var(--dpad-foot);
       bottom: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-bottom) + var(--cluster-dy) * var(--pad-unit)),
+        calc(var(--cluster-foot) + env(safe-area-inset-bottom) + var(--cluster-dy) * var(--pad-unit)),
         calc(100% - var(--cluster-h))
       );
     }
@@ -404,35 +448,79 @@
       --cluster-dy: var(--pad-dpad-dy, 0);
       left: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-left) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-left) + env(safe-area-inset-left) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
       display: grid;
       grid-template: repeat(3, 1fr) / repeat(3, 1fr);
     }
 
+    /* The round pad (automatic and octagon_8way): a disc with a thin ring, four chevrons, the
+       dots of the diagonals where the hero may walk them, and the held quarter in amber. */
+    .dpad-disc {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      pointer-events: none;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 1.5;
+    }
+
+    .dpad-base { fill: var(--pad-disc); stroke: var(--pad-ring); }
+    .dpad-lit { display: none; transform: rotate(var(--toward, 0deg)); }
+    .dpad:not([data-dir=""])[data-dir] .dpad-lit { display: inline; }
+    .dpad-wedge { fill: rgb(245 185 66 / calc(0.1 * var(--pad-alpha, 1))); }
+    .dpad-glow { stroke: var(--pad-amber-glow); stroke-width: 7; }
+    .dpad-arc { stroke: var(--pad-amber); stroke-width: 3; }
+    .dpad-chevron { stroke: rgb(248 250 252 / calc(0.55 * var(--pad-alpha, 1))); }
+    .dpad-dot { display: none; fill: rgb(248 250 252 / calc(0.35 * var(--pad-alpha, 1))); }
+
+    :root[data-dpad-style="octagon_8way"] .dpad-dot { display: inline; }
+
+    .dpad[data-dir~="up"] .dpad-chevron[data-toward="up"],
+    .dpad[data-dir~="down"] .dpad-chevron[data-toward="down"],
+    .dpad[data-dir~="left"] .dpad-chevron[data-toward="left"],
+    .dpad[data-dir~="right"] .dpad-chevron[data-toward="right"] {
+      stroke: rgb(248 250 252 / calc(0.72 * var(--pad-alpha, 1)));
+    }
+
+    .dpad[data-dir~="up"][data-dir~="left"] [data-dot="up left"],
+    .dpad[data-dir~="up"][data-dir~="right"] [data-dot="up right"],
+    .dpad[data-dir~="down"][data-dir~="left"] [data-dot="down left"],
+    .dpad[data-dir~="down"][data-dir~="right"] [data-dot="down right"] {
+      fill: var(--pad-amber);
+    }
+
+    /* The cross, when the player chose it. */
     .dpad-arm,
-    .dpad-corner,
     .dpad-hub,
-    .buttons button {
+    .dpad-knob {
+      display: none;
       background: var(--pad-glass);
       border: 1px solid var(--pad-edge);
       box-shadow: inset 0 1px 0 var(--pad-spec);
       transition: transform 60ms ease-out, background-color 60ms ease-out;
     }
 
+    :root[data-dpad-style="cross_4way"] .dpad-disc,
+    :root[data-dpad-style="joystick"] .dpad-disc {
+      display: none;
+    }
+
     @supports (backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)) {
       .dpad-arm,
-      .dpad-corner,
       .dpad-hub,
-      .dpad-knob,
-      .buttons button {
+      .dpad-knob {
         -webkit-backdrop-filter: blur(8px);
         backdrop-filter: blur(8px);
       }
     }
 
-    .dpad-arm {
+    :root[data-dpad-style="cross_4way"] .dpad-arm {
       display: grid;
       place-items: center;
       color: var(--pad-label);
@@ -444,34 +532,10 @@
     .dpad-arm[data-arm="right"] { grid-area: 2 / 3; border-radius: 0 8px 8px 0; }
     .dpad-arm[data-arm="down"] { grid-area: 3 / 2; border-radius: 0 0 8px 8px; }
 
-    .dpad-hub {
+    :root[data-dpad-style="cross_4way"] .dpad-hub {
+      display: block;
       grid-area: 2 / 2;
       border-radius: 50%;
-    }
-
-    /* The diagonal facets of the octagon, and the joystick's knob: only those styles show them. */
-    .dpad-corner,
-    .dpad-knob {
-      display: none;
-    }
-
-    .dpad-corner {
-      place-items: center;
-      color: var(--pad-label);
-      font: 600 calc(var(--pad-size) / 22) / 1 system-ui, sans-serif;
-    }
-
-    .dpad-corner[data-corner="up left"] { grid-area: 1 / 1; clip-path: polygon(34% 0, 100% 0, 100% 100%, 0 100%, 0 34%); }
-    .dpad-corner[data-corner="up right"] { grid-area: 1 / 3; clip-path: polygon(0 0, 66% 0, 100% 34%, 100% 100%, 0 100%); }
-    .dpad-corner[data-corner="down left"] { grid-area: 3 / 1; clip-path: polygon(0 0, 100% 0, 100% 100%, 34% 100%, 0 66%); }
-    .dpad-corner[data-corner="down right"] { grid-area: 3 / 3; clip-path: polygon(0 0, 100% 0, 100% 66%, 66% 100%, 0 100%); }
-
-    :root[data-dpad-style="octagon_8way"] .dpad-corner {
-      display: grid;
-    }
-
-    :root[data-dpad-style="octagon_8way"] .dpad-arm {
-      border-radius: 0;
     }
 
     /* The joystick: a round glass base with a ring at the dead zone, and a thumb knob that
@@ -489,11 +553,6 @@
       inset: 35%;
       border-radius: 50%;
       border: 1px solid var(--pad-spec);
-    }
-
-    :root[data-dpad-style="joystick"] .dpad-arm,
-    :root[data-dpad-style="joystick"] .dpad-hub {
-      display: none;
     }
 
     :root[data-dpad-style="joystick"] .dpad-knob {
@@ -520,44 +579,28 @@
       display: none !important;
     }
 
-    /* Held glass lights up, sinks a little and glows. */
+    /* Held glass of the cross lights up, sinks a little and glows. */
     .dpad[data-dir~="up"] [data-arm="up"],
     .dpad[data-dir~="down"] [data-arm="down"],
     .dpad[data-dir~="left"] [data-arm="left"],
-    .dpad[data-dir~="right"] [data-arm="right"],
-    .dpad[data-dir~="up"][data-dir~="left"] [data-corner="up left"],
-    .dpad[data-dir~="up"][data-dir~="right"] [data-corner="up right"],
-    .dpad[data-dir~="down"][data-dir~="left"] [data-corner="down left"],
-    .dpad[data-dir~="down"][data-dir~="right"] [data-corner="down right"],
-    .buttons button[data-held],
-    .buttons button:active {
+    .dpad[data-dir~="right"] [data-arm="right"] {
       background: var(--pad-held);
       transform: scale(0.94);
     }
 
     .buttons button[data-held],
     .buttons button:active {
-      box-shadow: 0 0 0 calc(var(--pad-size) / 36) var(--pad-glow), inset 0 1px 0 var(--pad-spec);
-    }
-
-    /* The octagon lights a diagonal as one wedge: its cardinal neighbours stay dark. */
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="left"] [data-arm="up"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="left"] [data-arm="left"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="right"] [data-arm="up"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="up"][data-dir~="right"] [data-arm="right"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="left"] [data-arm="down"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="left"] [data-arm="left"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="right"] [data-arm="down"],
-    :root[data-dpad-style="octagon_8way"] .dpad[data-dir~="down"][data-dir~="right"] [data-arm="right"] {
-      background: var(--pad-glass);
-      transform: none;
+      background: var(--pad-amber-fill);
+      border-color: var(--pad-amber);
+      box-shadow: 0 0 0 calc(var(--btn) / 12) var(--pad-amber-glow);
+      transform: scale(0.94);
     }
 
     :root[data-left-handed] .dpad {
       left: auto;
       right: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-right) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-left) + env(safe-area-inset-right) + var(--pad-dpad-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
     }
@@ -566,25 +609,64 @@
       right: auto;
       left: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-left) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-right) + env(safe-area-inset-left) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
     }
 
+    /* As on a controller: Z below, X to the right, C to the left, Shift above, all the same
+       distance from the middle. */
     .buttons {
-      --btn: calc(var(--pad-size) * 0.45);
       --cluster-dy: var(--pad-buttons-dy, 0);
+      --cluster-foot: var(--buttons-foot);
+      --arm: calc(var(--btn) * 0.885);
+      --cluster-w: calc(var(--arm) * 2 + var(--btn));
+      --cluster-h: var(--cluster-w);
+      width: var(--cluster-w);
       right: clamp(
         0px,
-        calc(var(--pad-gap) + env(safe-area-inset-right) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
+        calc(var(--pad-right) + env(safe-area-inset-right) + var(--pad-buttons-dx, 0) * var(--pad-unit)),
         calc(100% - var(--cluster-w))
       );
-      display: grid;
-      grid-template: repeat(2, 1fr) / repeat(2, 1fr);
-      gap: 10%;
     }
 
-    /* A row along the bottom edge: Confirm nearest the corner, then Cancel, Sub and Dash going
+    .buttons button {
+      position: absolute;
+      width: var(--btn);
+      height: var(--btn);
+      margin: 0;
+      padding: 0;
+      border: 1.5px solid var(--pad-ring);
+      border-radius: 50%;
+      background: var(--pad-disc);
+      color: var(--pad-ink);
+      font: 600 calc(var(--btn) * 0.33) / 1 system-ui, sans-serif;
+      transition: transform 60ms ease-out, background-color 60ms ease-out;
+    }
+
+    /* The Shift arrow, the same path as the native apps draw. */
+    .buttons button svg {
+      display: block;
+      width: 35.5%;
+      height: 35.5%;
+      margin: auto;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 0.169;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      pointer-events: none;
+    }
+
+    .buttons button[data-button="confirm"] { left: var(--arm); bottom: 0; }
+    .buttons button[data-button="cancel"] { right: 0; bottom: var(--arm); }
+    .buttons button[data-button="sub"] { left: var(--arm); top: 0; }
+    .buttons button[data-button="dash"] { left: 0; bottom: var(--arm); }
+    /* "Confirm on the right": Confirm and Cancel trade places, in every arrangement. */
+    :root[data-confirm-right] .buttons button[data-button="confirm"] { left: auto; right: 0; bottom: var(--arm); }
+    :root[data-confirm-right] .buttons button[data-button="cancel"] { left: var(--arm); right: auto; bottom: 0; }
+
+    /* A row along the bottom edge: Confirm nearest the corner, then Cancel, Dash and Sub going
        inward (the order flips with the hand, as the corner does). */
     :root[data-pad-arrangement="row"] .buttons {
       --cluster-w: calc(var(--btn) * 4.3);
@@ -594,6 +676,10 @@
       aspect-ratio: auto;
       display: flex;
       gap: calc(var(--btn) * 0.1);
+    }
+
+    :root[data-pad-arrangement="row"] .buttons button[data-button] {
+      position: static;
     }
 
     :root[data-pad-arrangement="row"] .buttons button {
@@ -610,10 +696,14 @@
     :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="cancel"] { order: 1; }
     :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="sub"] { order: 2; }
     :root[data-pad-arrangement="row"][data-left-handed] .buttons button[data-button="dash"] { order: 3; }
+    :root[data-pad-arrangement="row"][data-confirm-right] .buttons button[data-button="confirm"] { order: 2; }
+    :root[data-pad-arrangement="row"][data-confirm-right] .buttons button[data-button="cancel"] { order: 3; }
+    :root[data-pad-arrangement="row"][data-left-handed][data-confirm-right] .buttons button[data-button="confirm"] { order: 1; }
+    :root[data-pad-arrangement="row"][data-left-handed][data-confirm-right] .buttons button[data-button="cancel"] { order: 0; }
 
     /* An arc around the thumb, up and inward from the bottom corner: the buttons sit 2.6 button
        widths from the corner button's centre, Cancel along the bottom edge, Confirm at 30
-       degrees, Sub at 60 and Dash straight up the side. */
+       degrees, Dash at 60 and Sub straight up the side. */
     :root[data-pad-arrangement="arc"] .buttons {
       --arm: calc(var(--btn) * 2.6);
       --cluster-w: calc(var(--arm) + var(--btn));
@@ -624,10 +714,9 @@
       display: block;
     }
 
-    :root[data-pad-arrangement="arc"] .buttons button {
-      position: absolute;
-      width: var(--btn);
-      height: var(--btn);
+    :root[data-pad-arrangement="arc"] .buttons button[data-button] {
+      left: auto;
+      top: auto;
     }
 
     :root[data-pad-arrangement="arc"] .buttons button[data-button="cancel"] { right: var(--arm); bottom: 0; }
@@ -635,22 +724,32 @@
       right: calc(var(--arm) * 0.866);
       bottom: calc(var(--arm) * 0.5);
     }
-    :root[data-pad-arrangement="arc"] .buttons button[data-button="sub"] {
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="dash"] {
       right: calc(var(--arm) * 0.5);
       bottom: calc(var(--arm) * 0.866);
     }
-    :root[data-pad-arrangement="arc"] .buttons button[data-button="dash"] { right: 0; bottom: var(--arm); }
+    :root[data-pad-arrangement="arc"] .buttons button[data-button="sub"] { right: 0; bottom: var(--arm); }
 
     :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="cancel"] { left: var(--arm); right: auto; }
     :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="confirm"] {
       left: calc(var(--arm) * 0.866);
       right: auto;
     }
-    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="sub"] {
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="dash"] {
       left: calc(var(--arm) * 0.5);
       right: auto;
     }
-    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="dash"] { left: 0; right: auto; }
+    :root[data-pad-arrangement="arc"][data-left-handed] .buttons button[data-button="sub"] { left: 0; right: auto; }
+    :root[data-pad-arrangement="arc"][data-confirm-right] .buttons button[data-button="confirm"] { right: var(--arm); bottom: 0; }
+    :root[data-pad-arrangement="arc"][data-confirm-right] .buttons button[data-button="cancel"] {
+      right: calc(var(--arm) * 0.866);
+      bottom: calc(var(--arm) * 0.5);
+    }
+    :root[data-pad-arrangement="arc"][data-left-handed][data-confirm-right] .buttons button[data-button="confirm"] { left: var(--arm); right: auto; }
+    :root[data-pad-arrangement="arc"][data-left-handed][data-confirm-right] .buttons button[data-button="cancel"] {
+      left: calc(var(--arm) * 0.866);
+      right: auto;
+    }
 
     /* The pack's pad_buttons (easywolf.toml) narrows the cluster; the grid keeps its places, so
        Confirm and Cancel stay where they are. The same rule as Rust's
@@ -660,14 +759,6 @@
     :root[data-pad-buttons="three"] .buttons button[data-button="dash"] {
       visibility: hidden;
       pointer-events: none;
-    }
-
-    .buttons button {
-      margin: 0;
-      padding: 0;
-      border-radius: 50%;
-      color: var(--pad-label);
-      font: 600 calc(var(--pad-size) / 8) / 1 system-ui, sans-serif;
     }
 
     /* The game's input box takes the keyboard through this hidden input,
@@ -846,43 +937,43 @@
     })();
   </script>
   <canvas id="wolf-canvas" width="320" height="240" tabindex="0"
-          aria-label="EasyWolf game screen"></canvas>
-  <p id="status" role="status">Loading…</p>
+          data-text-label="web-screen" aria-label="EasyWolf game screen"></canvas>
+  <p id="status" role="status" data-text="web-loading">Loading…</p>
   <p id="toast" role="status" hidden></p>
   <div id="stream-container" class="stream-container" hidden>
-    <button id="stream-download-btn" class="stream-btn" type="button" title="Preload full game for offline play">⚡ Download Full Game</button>
+    <button id="stream-download-btn" class="stream-btn" type="button" data-text-title="web-download-title" title="Preload full game for offline play" data-text="web-download">⚡ Download Full Game</button>
     <div id="stream-progress" class="stream-bar">
       <div id="stream-fill" class="stream-fill"></div>
     </div>
   </div>
 
   <!-- Shown when the page has no game to fetch. -->
-  <div id="dropzone" role="region" aria-label="Load a game" hidden>
+  <div id="dropzone" role="region" data-text-label="web-load-a-game" aria-label="Load a game" hidden>
     <div class="drop-target">
-      <p class="drop-title">Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play</p>
+      <p class="drop-title" data-text="web-drop-title">Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play</p>
       <div class="drop-actions">
-        <button type="button" data-pick="zip">Choose Archive (.zip / .7z / .rar)</button>
-        <button type="button" data-pick="folder">Choose Game Folder</button>
+        <button type="button" data-pick="zip" data-text="web-choose-archive">Choose Archive (.zip / .7z / .rar)</button>
+        <button type="button" data-pick="folder" data-text="web-choose-folder">Choose Game Folder</button>
       </div>
-      <ul class="drop-badges" aria-label="Supported formats">
+      <ul class="drop-badges" data-text-label="web-formats" aria-label="Supported formats">
         <li>WOLF v2.xx</li>
         <li>WOLF v3.xx</li>
-        <li>.wolf game packages</li>
+        <li data-text="web-packages">.wolf game packages</li>
       </ul>
-      <p class="drop-note">
+      <p class="drop-note" data-text="web-nothing-uploaded">
         Your game stays on your device: nothing is uploaded. Games that use the
         editor's Pro protection are not supported.
       </p>
       <details class="drop-keys">
-        <summary>Archive keys (optional)</summary>
+        <summary data-text="web-archive-keys">Archive keys (optional)</summary>
         <textarea id="keys-text" rows="6" spellcheck="false" autocomplete="off"
-                  autocapitalize="off" aria-label="Archive keys file text"
-                  placeholder="paste keys.toml here"></textarea>
+                  autocapitalize="off" data-text-label="web-keys-text" aria-label="Archive keys file text"
+                  data-text-placeholder="web-keys-placeholder" placeholder="paste keys.toml here"></textarea>
         <div class="drop-actions">
-          <button type="button" id="keys-import">Import</button>
-          <button type="button" id="keys-clear">Clear</button>
+          <button type="button" id="keys-import" data-text="web-import">Import</button>
+          <button type="button" id="keys-clear" data-text="web-clear">Clear</button>
         </div>
-        <p class="drop-note">
+        <p class="drop-note" data-text="web-keys-note">
           A keys.toml file can also be dropped here. It is kept in this browser
           only and never uploaded.
         </p>
@@ -897,23 +988,41 @@
 
   <!-- Touch alternatives to the keyboard keys; out of the tab order and
        hidden from assistive technology, which use the keyboard. -->
+  <!-- As tall as the screen's unsafe top (a camera cutout): the game hangs its quick bar below
+       it. -->
+  <div id="safe-top" aria-hidden="true"></div>
+
   <div id="touch-pad" aria-hidden="true">
     <div class="pad-cluster dpad" data-dpad>
-      <span class="dpad-corner" data-corner="up left">◆</span>
+      <svg class="dpad-disc" viewBox="-70 -70 140 140" focusable="false">
+        <circle class="dpad-base" r="69.25"/>
+        <g class="dpad-lit">
+          <path class="dpad-wedge" d="M0 0 L49.5 -49.5 A70 70 0 0 1 49.5 49.5 Z"/>
+          <path class="dpad-glow" d="M48.4 -48.4 A68.5 68.5 0 0 1 48.4 48.4"/>
+          <path class="dpad-arc" d="M48.4 -48.4 A68.5 68.5 0 0 1 48.4 48.4"/>
+        </g>
+        <polyline class="dpad-chevron" data-toward="up" points="-6,-54 0,-60 6,-54"/>
+        <polyline class="dpad-chevron" data-toward="right" points="54,-6 60,0 54,6"/>
+        <polyline class="dpad-chevron" data-toward="down" points="-6,54 0,60 6,54"/>
+        <polyline class="dpad-chevron" data-toward="left" points="-54,-6 -60,0 -54,6"/>
+        <circle class="dpad-dot" data-dot="up right" cx="38.2" cy="-38.2" r="2"/>
+        <circle class="dpad-dot" data-dot="down right" cx="38.2" cy="38.2" r="2"/>
+        <circle class="dpad-dot" data-dot="down left" cx="-38.2" cy="38.2" r="2"/>
+        <circle class="dpad-dot" data-dot="up left" cx="-38.2" cy="-38.2" r="2"/>
+      </svg>
       <span class="dpad-arm" data-arm="up">▲</span>
-      <span class="dpad-corner" data-corner="up right">◆</span>
       <span class="dpad-arm" data-arm="left">◀</span>
       <span class="dpad-hub"></span>
       <span class="dpad-arm" data-arm="right">▶</span>
-      <span class="dpad-corner" data-corner="down left">◆</span>
       <span class="dpad-arm" data-arm="down">▼</span>
-      <span class="dpad-corner" data-corner="down right">◆</span>
       <span class="dpad-knob"></span>
     </div>
     <div class="pad-cluster buttons">
       <button type="button" tabindex="-1" data-button="sub">C</button>
       <button type="button" tabindex="-1" data-button="cancel">X</button>
-      <button type="button" tabindex="-1" data-button="dash">⇧</button>
+      <button type="button" tabindex="-1" data-button="dash" aria-label="Shift">
+        <svg viewBox="-1 -1 2 2" aria-hidden="true"><path d="M0-.95.85-.05H.42V.9H-.42V-.05H-.85Z"/></svg>
+      </button>
       <button type="button" tabindex="-1" data-button="confirm">Z</button>
     </div>
   </div>
@@ -927,8 +1036,8 @@
   <!-- Touch alternatives to Escape and Enter for the input box. Pressing a
        button keeps the keyboard's focus (mousedown is not defaulted). -->
   <div id="ime-actions" aria-hidden="true">
-    <button type="button" tabindex="-1" data-ime-action="cancel">Cancel</button>
-    <button type="button" tabindex="-1" data-ime-action="submit">OK</button>
+    <button type="button" tabindex="-1" data-ime-action="cancel" data-text="web-cancel">Cancel</button>
+    <button type="button" tabindex="-1" data-ime-action="submit" data-text="web-ok">OK</button>
   </div>
 
   <!-- The offline shell (sw.js): the page, engine and icons open with no
@@ -956,6 +1065,133 @@
   </script>
 
   <script type="module">
+    // text: begin. The script's words, from the [web] table of wolf-text's lang/en.toml; a
+    // test there keeps the two the same.
+    const TEXT = {
+      "web-archive-keys": "Archive keys (optional)",
+      "web-cached": "✓ Cached (Offline Ready)",
+      "web-cancel": "Cancel",
+      "web-choose-archive": "Choose Archive (.zip / .7z / .rar)",
+      "web-choose-folder": "Choose Game Folder",
+      "web-clear": "Clear",
+      "web-download": "⚡ Download Full Game",
+      "web-download-title": "Preload full game for offline play",
+      "web-downloading": "Downloading {percent}%...",
+      "web-drop-title": "Drop a WOLF RPG Editor game (.zip, .7z, .rar or folder) here to play",
+      "web-drop-to-switch": "Drop new game to switch",
+      "web-drop-unread": "Could not read what was dropped: {error}",
+      "web-files-loaded-many": "Opening archive… {count} files loaded",
+      "web-files-loaded-one": "Opening archive… 1 file loaded",
+      "web-formats": "Supported formats",
+      "web-import": "Import",
+      "web-keys-cleared": "Archive keys cleared.",
+      "web-keys-file-unread": "Could not read the archive keys file: {error}",
+      "web-keys-from-earlier": "Archive keys from an earlier visit are in use.",
+      "web-keys-kept": "Archive keys imported and kept in this browser. They apply to the next game you open.",
+      "web-keys-not-applied": "The stored archive keys were not applied: {error}",
+      "web-keys-not-imported": "Archive keys not imported: {error}",
+      "web-keys-note": "A keys.toml file can also be dropped here. It is kept in this browser only and never uploaded.",
+      "web-keys-paste-first": "Paste the text of a keys.toml first.",
+      "web-keys-placeholder": "paste keys.toml here",
+      "web-keys-text": "Archive keys file text",
+      "web-keys-this-visit": "Archive keys imported for this visit only: the browser did not keep them.",
+      "web-load-a-game": "Load a game",
+      "web-load-failed": "Could not load the game: {error}",
+      "web-loading": "Loading…",
+      "web-loading-data": "Loading game data… {done} / {count}",
+      "web-new-build": "New EasyWolf build available — reload the page to update.",
+      "web-no-game": "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped",
+      "web-nothing-uploaded": "Your game stays on your device: nothing is uploaded. Games that use the editor's Pro protection are not supported.",
+      "web-ok": "OK",
+      "web-opening-archive": "Opening archive…",
+      "web-opening-folder": "Opening folder…",
+      "web-opening-game": "Opening the game…",
+      "web-packages": ".wolf game packages",
+      "web-passphrase": "Game passphrase (hexadecimal):",
+      "web-reading": "Reading {name}…",
+      "web-reading-archive": "Reading archive… {done} / {count} files",
+      "web-reading-folder": "Reading folder… {done} / {count} files",
+      "web-screen": "EasyWolf game screen",
+      "web-start-failed": "EasyWolf failed to start: {error}",
+    };
+    // The same from lang/ja.toml.
+    const TEXT_JA = {
+      "web-archive-keys": "アーカイブの鍵（任意）",
+      "web-cached": "✓ 保存済み（オフライン対応）",
+      "web-cancel": "キャンセル",
+      "web-choose-archive": "圧縮ファイルを選ぶ（.zip / .7z / .rar）",
+      "web-choose-folder": "ゲームのフォルダを選ぶ",
+      "web-clear": "消去",
+      "web-download": "⚡ ゲーム全体をダウンロード",
+      "web-download-title": "オフラインで遊べるようにゲーム全体を読み込みます",
+      "web-downloading": "ダウンロード中 {percent}%...",
+      "web-drop-title": "ウディタ製ゲーム（.zip、.7z、.rar、フォルダ）をここにドロップすると遊べます",
+      "web-drop-to-switch": "ドロップするとゲームを切り替えます",
+      "web-drop-unread": "ドロップされた内容を読み込めませんでした: {error}",
+      "web-files-loaded-many": "圧縮ファイルを開いています… {count}ファイル",
+      "web-files-loaded-one": "圧縮ファイルを開いています… 1ファイル",
+      "web-formats": "対応形式",
+      "web-import": "読み込む",
+      "web-keys-cleared": "アーカイブの鍵を消去しました。",
+      "web-keys-file-unread": "鍵ファイルを読み込めませんでした: {error}",
+      "web-keys-from-earlier": "以前保存したアーカイブの鍵を使っています。",
+      "web-keys-kept": "アーカイブの鍵をこのブラウザーに保存しました。次に開くゲームから使います。",
+      "web-keys-not-applied": "保存したアーカイブの鍵を適用できませんでした: {error}",
+      "web-keys-not-imported": "アーカイブの鍵を読み込めませんでした: {error}",
+      "web-keys-note": "keys.toml ファイルをここにドロップすることもできます。このブラウザーにのみ保存し、アップロードしません。",
+      "web-keys-paste-first": "先に keys.toml の内容を貼り付けてください。",
+      "web-keys-placeholder": "keys.toml を貼り付け",
+      "web-keys-text": "アーカイブの鍵ファイルの内容",
+      "web-keys-this-visit": "アーカイブの鍵は今回だけ使います。ブラウザーに保存できませんでした。",
+      "web-load-a-game": "ゲームを読み込む",
+      "web-load-failed": "ゲームを読み込めませんでした: {error}",
+      "web-loading": "読み込み中…",
+      "web-loading-data": "ゲームを読み込み中… {done} / {count}",
+      "web-new-build": "新しい EasyWolf があります。ページを再読み込みしてください。",
+      "web-no-game": "ドロップされた中に、ウディタ製ゲーム（BasicData/Game.dat または Data.wolf）が見つかりません",
+      "web-nothing-uploaded": "ゲームは端末内にとどまり、アップロードされません。エディターの Pro 版の保護を使ったゲームには対応していません。",
+      "web-ok": "OK",
+      "web-opening-archive": "圧縮ファイルを開いています…",
+      "web-opening-folder": "フォルダを開いています…",
+      "web-opening-game": "ゲームを開いています…",
+      "web-packages": ".wolf 形式のゲーム",
+      "web-passphrase": "パスフレーズ（16進数）:",
+      "web-reading": "{name} を読み込み中…",
+      "web-reading-archive": "圧縮ファイルを読み込み中… {done} / {count}",
+      "web-reading-folder": "フォルダを読み込み中… {done} / {count}",
+      "web-screen": "EasyWolf のゲーム画面",
+      "web-start-failed": "EasyWolf を起動できませんでした: {error}",
+    };
+    // text: end
+
+    // The language the player picked in the settings, else the browser's.
+    let picked = null;
+    try {
+      picked = (localStorage.getItem("easywolf:settings") ?? "").match(/^menu_language=(\w+)/m)?.[1];
+    } catch { /* No localStorage: the browser's language. */ }
+    const JAPANESE = picked === "ja" || (picked !== "en" && /^ja\b/i.test(navigator.language ?? ""));
+    const WORDS = JAPANESE ? { ...TEXT, ...TEXT_JA } : TEXT;
+    if (JAPANESE) {
+      // The page is written in English; its marks say which entry each element shows.
+      document.documentElement.lang = "ja";
+      for (const [mark, attribute] of [["text", null], ["text-title", "title"],
+        ["text-label", "aria-label"], ["text-placeholder", "placeholder"]]) {
+        for (const element of document.querySelectorAll(`[data-${mark}]`)) {
+          const words = WORDS[element.getAttribute(`data-${mark}`)];
+          if (attribute) element.setAttribute(attribute, words);
+          else element.textContent = words;
+        }
+      }
+    }
+
+    /** The entry `key` with each `{name}` in it filled from `values`. */
+    const phrase = (key, values = {}) =>
+      WORDS[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
+
+    /** The one of the pair `key` that fits `count`. */
+    const counted = (key, count) =>
+      phrase(count === 1 ? `${key}-one` : `${key}-many`, { count });
+
     /** The build the server holds now (`pkg/version.json`), or null when it
         cannot be read (offline, or a deployment without the file). */
     const fetchBuildVersion = async () => {
@@ -1037,6 +1273,15 @@
     const dataUrl = (path) =>
       new URL("Data/" + path.split("/").map(encodeURIComponent).join("/"), gameUrl);
 
+    /** What `game/versions.json` (build.sh writes it) says each file holds: a
+        hash of its bytes per path. A file named there is fetched at an address
+        with the hash in it, so the browser may keep it: a changed file has
+        another address, however the server dates it. */
+    async function listVersions() {
+      const response = await fetch(new URL("versions.json", gameUrl), { cache: "no-store" });
+      return response.ok ? new Map(Object.entries(await response.json())) : new Map();
+    }
+
     /** The manifest's file list, or none when there is no manifest. */
     async function listFiles() {
       const response = await fetch(new URL("manifest.json", gameUrl), { cache: "no-store" });
@@ -1048,15 +1293,21 @@
 
     /** Fetches every file into `game`, a few at a time. */
     async function fetchFiles(game, files) {
+      const versions = await listVersions();
       let next = 0;
       let done = 0;
       const worker = async () => {
         while (next < files.length) {
           const path = files[next++];
-          const response = await fetch(dataUrl(path), { cache: "no-store" });
+          const url = dataUrl(path);
+          const version = versions.get(path);
+          if (version) url.searchParams.set("v", version);
+          // A kept copy is still asked about; a file with no version is
+          // downloaded again, as nothing tells an old copy from a new one.
+          const response = await fetch(url, { cache: version ? "no-cache" : "no-store" });
           if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
           game.add_file(path, new Uint8Array(await response.arrayBuffer()));
-          show(`Loading game data… ${++done} / ${files.length}`);
+          show(phrase("web-loading-data", { done: ++done, count: files.length }));
         }
       };
       await Promise.all(Array.from({ length: PARALLEL_FETCHES }, worker));
@@ -1116,7 +1367,7 @@
         if (runner !== current) return;
         runner.download_all();
         streamButton.disabled = true;
-        streamButton.textContent = `Downloading ${Math.max(0, runner.stream_progress())}%...`;
+        streamButton.textContent = phrase("web-downloading", { percent: Math.max(0, runner.stream_progress()) });
       };
       let frame = 0;
       const step = () => {
@@ -1128,13 +1379,13 @@
           const percent = runner.stream_progress();
           streamFill.style.width = `${Math.max(0, percent)}%`;
           if (streamButton.disabled) {
-            streamButton.textContent = `Downloading ${Math.max(0, percent)}%...`;
+            streamButton.textContent = phrase("web-downloading", { percent: Math.max(0, percent) });
           }
           if (runner.stream_complete()) {
             streamFill.style.width = "100%";
             streamBox.setAttribute("data-complete", "");
             streamButton.disabled = true;
-            streamButton.textContent = "\u2713 Cached (Offline Ready)";
+            streamButton.textContent = phrase("web-cached");
             setTimeout(() => {
               if (runner !== current) return;
               streamBox.setAttribute("data-fading", "");
@@ -1272,6 +1523,9 @@
         for (const name of directions) if (!held.includes(name)) current?.touch(name, true);
         held = directions;
         dpad.dataset.dir = directions.join(" ");
+        const across = Number(directions.includes("right")) - Number(directions.includes("left"));
+        const down = Number(directions.includes("down")) - Number(directions.includes("up"));
+        dpad.style.setProperty("--toward", `${Math.atan2(down, across)}rad`);
       };
       /** The eight sectors of 45 degrees, clockwise from the right (the y axis points down). */
       const EIGHT_WAY = [
@@ -1434,7 +1688,7 @@
     }
 
     const NO_GAME =
-      "No WOLF RPG game (BasicData/Game.dat or Data.wolf) was found in what was dropped";
+      phrase("web-no-game");
 
     /** A game the player does not play, with the reason to show as it is. */
     class Refusal extends Error {}
@@ -1442,7 +1696,7 @@
     /** Asks for the game passphrase of a game its creator locked; null when
         none is given. The game passphrase stays on this page. */
     function askGamePassphrase(reason) {
-      return prompt(`${reason}\n\nGame passphrase (hexadecimal):`)?.trim() || null;
+      return prompt(`${reason}\n\n${phrase("web-passphrase")}`)?.trim() || null;
     }
 
     /** Lets the player give the game passphrase `game` needs, as often as it takes, and
@@ -1499,7 +1753,7 @@
         game.set_archive_keys(archiveKeysText);
       } catch (error) {
         console.warn("EasyWolf: the stored archive keys were not applied");
-        notify(`The stored archive keys were not applied: ${error.message ?? error}`, true);
+        notify(phrase("web-keys-not-applied", { error: error.message ?? error }), true);
       }
     }
 
@@ -1528,8 +1782,8 @@
         try {
           probe.set_archive_keys(trimmed);
         } catch (error) {
-          reportKeys(`Archive keys not imported: ${error.message ?? error}`, true);
-          notify(`Archive keys not imported: ${error.message ?? error}`, true);
+          reportKeys(phrase("web-keys-not-imported", { error: error.message ?? error }), true);
+          notify(phrase("web-keys-not-imported", { error: error.message ?? error }), true);
           return false;
         } finally {
           probe.free();
@@ -1538,10 +1792,10 @@
       archiveKeysText = trimmed;
       const kept = storeArchiveKeys(trimmed);
       const message = !trimmed
-        ? "Archive keys cleared."
+        ? phrase("web-keys-cleared")
         : kept
-          ? "Archive keys imported and kept in this browser. They apply to the next game you open."
-          : "Archive keys imported for this visit only: the browser did not keep them.";
+          ? phrase("web-keys-kept")
+          : phrase("web-keys-this-visit");
       reportKeys(message);
       notify(message);
       return true;
@@ -1554,7 +1808,7 @@
         if (importArchiveKeys(text)) keysText.value = "";
       } catch (error) {
         console.error(error);
-        notify(`Could not read the archive keys file: ${error.message ?? error}`, true);
+        notify(phrase("web-keys-file-unread", { error: error.message ?? error }), true);
       }
     }
 
@@ -1562,7 +1816,7 @@
     function attachKeysSettings() {
       document.getElementById("keys-import").addEventListener("click", () => {
         if (!keysText.value.trim()) {
-          reportKeys("Paste the text of a keys.toml first.", true);
+          reportKeys(phrase("web-keys-paste-first"), true);
           return;
         }
         if (importArchiveKeys(keysText.value)) keysText.value = "";
@@ -1571,14 +1825,17 @@
         keysText.value = "";
         importArchiveKeys("");
       });
-      reportKeys(archiveKeysText ? "Archive keys from an earlier visit are in use." : "");
+      reportKeys(archiveKeysText ? phrase("web-keys-from-earlier") : "");
     }
 
     /** The text for a game that could not be started. */
     function failureText(error) {
-      const text = String(error.message ?? error);
-      const refused = error instanceof Refusal || text.startsWith("This game uses WOLF RPG Editor Pro protection");
-      return refused ? text : `Could not load the game: ${text}`;
+      const reason = String(error.message ?? error);
+      const refused = error instanceof Refusal || [
+        "This game uses WOLF RPG Editor Pro protection",
+        "このゲームは WOLF RPG エディターの Pro版保護",
+      ].some((start) => reason.startsWith(start));
+      return refused ? reason : phrase("web-load-failed", { error: reason });
     }
 
     const SOUNDFONT_NAME = /\.sf2$/i;
@@ -1755,14 +2012,14 @@
       let done = 0;
       const readEntry = async (at) => {
         payloads[at] = await zipContent(blob, entries[at]);
-        notify(`Reading archive… ${++done} / ${entries.length} files`);
+        notify(phrase("web-reading-archive", { done: ++done, count: entries.length }));
       };
       const all = Array.from(entries.keys());
       const small = all.filter((at) => entries[at].size <= LARGE_ENTRY);
       const large = all.filter((at) => entries[at].size > LARGE_ENTRY);
       await inParallel(small, PARALLEL_ENTRIES, readEntry);
       await inParallel(large, 1, readEntry);
-      notify("Opening archive…");
+      notify(phrase("web-opening-archive"));
       await paint();
       const count = game.load_entries(entries.map(({ name }) => name), payloads);
       return { count, soundFont: await zipSoundFont(blob, directory) };
@@ -1773,14 +2030,14 @@
         folder), if any. */
     async function fill(game, source) {
       if (source.zip) {
-        notify(`Reading ${source.zip.name}…`);
+        notify(phrase("web-reading", { name: source.zip.name }));
         const head = String.fromCharCode(...await sliceBytes(source.zip, 0, 4));
         if (head === "PK\x03\x04" || head === "PK\x05\x06") {
           return fillFromZip(game, source.zip);
         }
         // A `.7z` or `.rar` is handed over whole; it stays outside the module's memory.
         const bytes = new Uint8Array(await source.zip.arrayBuffer());
-        notify("Opening archive…");
+        notify(phrase("web-opening-archive"));
         await paint();
         return { count: game.load_zip(bytes), soundFont: null };
       }
@@ -1791,9 +2048,9 @@
       let done = 0;
       await inParallel(Array.from(files.keys()), PARALLEL_FETCHES, async (at) => {
         payloads[at] = new Uint8Array(await (await fileOf(files[at])).arrayBuffer());
-        notify(`Reading folder… ${++done} / ${files.length} files`);
+        notify(phrase("web-reading-folder", { done: ++done, count: files.length }));
       });
-      notify("Opening folder…");
+      notify(phrase("web-opening-folder"));
       await paint();
       const count = game.load_entries(paths, payloads);
       return { count, soundFont: await folderSoundFont(source.files) };
@@ -1908,7 +2165,7 @@
         if (!game.has_game() && game.title() == null) {
           throw new Error(NO_GAME);
         }
-        notify(`Opening archive… ${count} files loaded`);
+        notify(counted("web-files-loaded", count));
         await paint();
         showIdentity(game.title(), game.icon());
         if (current) {
@@ -1933,6 +2190,7 @@
        offer the drop zone again, as for a page with no game. The canvas is
        "wolf-canvas" and holds a 2d context, so that is cleared. */
     addEventListener("wolf-exit", () => {
+      const halted = current?.halted_message();
       if (current) {
         current.stop();
         current.free();
@@ -1947,7 +2205,8 @@
       showIdentity(null, null);
       document.title = "EasyWolf";
       dropzone.hidden = false;
-      status.hidden = true;
+      status.textContent = halted ?? "";
+      status.hidden = !halted;
     });
 
     /** Whether a drag carries files (not text or a link). */
@@ -1961,7 +2220,7 @@
       const highlight = (on) => {
         dropzone.toggleAttribute("data-active", on);
         document.documentElement.toggleAttribute("data-dragging", on && current !== null);
-        if (current !== null) notify(on ? "Drop new game to switch" : "");
+        if (current !== null) notify(on ? phrase("web-drop-to-switch") : "");
       };
       addEventListener("dragenter", (event) => {
         if (!dragsFiles(event)) return;
@@ -1994,7 +2253,7 @@
         }
         resolveHandles(handles).then(play, (error) => {
           console.error(error);
-          notify(`Could not read what was dropped: ${error.message ?? error}`, true);
+          notify(phrase("web-drop-unread", { error: error.message ?? error }), true);
         });
       });
 
@@ -2031,7 +2290,7 @@
       const files = streamUrl === null ? await listFiles() : [];
       if (streamUrl !== null) {
         busy = true;
-        show("Opening the game…");
+        show(phrase("web-opening-game"));
         const game = await stream_game(streamUrl, await archiveSize(streamUrl));
         // The archives are opened again with the keys, if the game was locked.
         applyArchiveKeys(game);
@@ -2068,7 +2327,7 @@
       busy = false;
       status.hidden = false;
       status.dataset.error = "";
-      show(`EasyWolf failed to start: ${error.message ?? error}`);
+      show(phrase("web-start-failed", { error: error.message ?? error }));
       window.easywolfSplash.hide();
     }
 
@@ -2107,7 +2366,7 @@
         window.location.reload();
       } else if (announcedVersion !== latestVersion) {
         announcedVersion = latestVersion;
-        notify("New EasyWolf build available — reload the page to update.");
+        notify(phrase("web-new-build"));
       }
     };
     document.addEventListener("visibilitychange", () => {

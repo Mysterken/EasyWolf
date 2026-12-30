@@ -5,6 +5,8 @@
 // Every window instance holds its own copy of this global: the host sets `light` on the one it
 // shows (a theme of Dark, Light, or the system's) and every token follows.
 
+import { Tr } from "tr.slint";
+
 // Whether the settings glide: the sliding highlight of a choice or a tab and the slide-in of a page.
 // Every window instance holds its own copy, off until the host has drawn its first frame and says
 // so (`motion` of `SettingsModal`): a modal that opens on a tab, or is read back for a test, shows
@@ -67,6 +69,11 @@ export global Pal {
     out property <color> text: root.light ? #111318 : #f8fafc;
     out property <color> muted: root.light ? #6b7280 : #94a3b8;
     out property <color> dim: root.light ? #9ca3af : #64748b;
+
+    // Small print that still reads on every surface (at least 4.5 : 1), which `dim` does not; and
+    // the text one step above it, for a label beside its value.
+    out property <color> faint: root.light ? #5f6775 : #8492a8;
+    out property <color> secondary: root.light ? #4b5563 : #94a3b8;
 
     // The dimmed backdrop of a sheet.
     out property <color> scrim: root.light ? #00000066 : #000000b8;
@@ -138,6 +145,30 @@ export struct GameItem {
     is-favorite: bool,
     // Added by an import and not played since: a green dot on its card until it is started.
     is-new: bool,
+    // Where the game is, shortened for the foot of its sheet.
+    location: string,
+    // "Last played 5 min ago", or "Never played".
+    last-played: string,
+    // What a computer's library says of it: when it was last played, and the line under its
+    // title in the bar of the selected game.
+    played: string,
+    details: string,
+}
+
+// An earlier copy of a save, as the Saves Manager lists it.
+export struct SaveCopy {
+    when: string,
+    // Its place in the host's flat list of copies, which a restore names.
+    at: int,
+}
+
+// One save of the game whose sheet shows, with the earlier copies of it.
+export struct SaveRow {
+    name: string,
+    // When the save the game reads now was made.
+    when: string,
+    newest: bool,
+    copies: [SaveCopy],
 }
 
 export struct PatchItem {
@@ -158,10 +189,10 @@ export struct OptionItem {
 // separator between the two is a drawn dot, since Slint's own glyphs stop at printable ASCII.
 export global GameText {
     pure public function saves(count: int) -> string {
-        return count == 1 ? "1 Save" : count + " Saves";
+        return count == 1 ? Tr.common-saves-one : Tr.common-saves-many(count);
     }
     pure public function patches(count: int) -> string {
-        return count == 1 ? "1 Patch" : count + " Patches";
+        return count == 1 ? Tr.common-patches-one : Tr.common-patches-many(count);
     }
 }
 
@@ -169,6 +200,8 @@ export global GameText {
 export global Env {
     // Physical pixels per logical pixel, to show a `Label`'s image at its true size.
     in-out property <float> px-scale: 1.0;
+    // A desktop with a mouse: cards keep their size, and what is under the pointer lights up.
+    in-out property <bool> desktop: false;
 }
 
 // What of the in-game settings exists: the host sets these from the game's pack policy (all of it
@@ -178,6 +211,7 @@ export global Shown {
     in property <bool> dpad-style: true;
     in property <bool> pad-layout: true;
     in property <bool> left-handed: true;
+    in property <bool> button-layout: true;
     in property <bool> pad-opacity: true;
     in property <bool> pad-scale: true;
     in property <bool> haptics: true;
@@ -187,9 +221,9 @@ export global Shown {
     in property <bool> gamepad-confirm: true;
     // What the three key rows are called; the host sets them from the pack's action labels
     // ("Interact Key" for confirm = "Interact").
-    in property <string> key-confirm-label: "Confirm Key";
-    in property <string> key-cancel-label: "Cancel Key";
-    in property <string> key-sub-label: "Sub Key";
+    in property <string> key-confirm-label: Tr.common-confirm-key;
+    in property <string> key-cancel-label: Tr.common-cancel-key;
+    in property <string> key-sub-label: Tr.common-sub-key;
     // Touch
     in property <bool> tap-assist: true;
     in property <bool> tap-to-walk: true;
@@ -207,6 +241,9 @@ export global Shown {
     in property <bool> texture-filter: true;
     in property <bool> portrait-position: true;
     in property <bool> theme-mode: true;
+    in property <bool> menu-language: true;
+    // The button under a translation that leads to the form for corrections: not a packaged game's.
+    in property <bool> send-correction: true;
     in property <bool> ui-size: true;
     in property <bool> vsync-mode: true;
     in property <bool> frame-interpolation: true;

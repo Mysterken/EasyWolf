@@ -65,6 +65,8 @@ mod icon;
 mod input_map;
 mod keys_file;
 mod launch;
+mod library_window;
+mod local_time;
 mod logger;
 mod manifest;
 mod midi;
@@ -73,7 +75,6 @@ mod overlay_pass;
 mod pacing_log;
 mod pacing_session;
 mod pack;
-mod pipeline_cache;
 mod pointer_map;
 mod runtime;
 mod settings_keys;
@@ -86,12 +87,13 @@ mod ui_feedback;
 mod unpack;
 mod wgpu_presenter;
 mod window_scale;
+#[cfg(any(target_os = "linux", test))]
+mod x11_libs;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use winit::event_loop::EventLoop;
-use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use wolf_host::ContainerRegistry;
 
 use app::{DesktopApp, PacingSetup, Preferences};
@@ -164,6 +166,7 @@ fn load_game_with(
         launch::Source::Archive(path) => {
             let wolf_host::zip_files::ZipGame { files, fonts, icon } =
                 wolf_host::zip_files::open_archive_game(&path, registry)?;
+            let (files, _) = with_library_patches(boot, files);
             let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
             let slug =
@@ -213,11 +216,13 @@ fn load_game_with(
             let Some(data_dir) = discover(explicit_dir.as_deref(), registry) else {
                 return Err(MISSING_GAME_DATA.into());
             };
-            let files = asset_loader::open_files(&data_dir, registry);
+            let (files, patched) =
+                with_library_patches(boot, asset_loader::open_files(&data_dir, registry));
             // `-basic` / `-basic2`: the base data comes from another folder.
             let files = wolf_host::use_basic_folder(files, &boot.basic_folders());
             let loaded = wolf_host::AssetLoader::load_from(Some(files.clone()));
-            let disk_archives = asset_loader::mounts_archives(&data_dir, registry).then_some(files);
+            let disk_archives =
+                (patched || asset_loader::mounts_archives(&data_dir, registry)).then_some(files);
             let window_icon = icon::discover_window_icon(Some(&data_dir));
             Ok(Game {
                 loaded,
@@ -228,6 +233,23 @@ fn load_game_with(
             })
         }
     }
+}
+
+/// `files` with the patches the library keeps for the game it was chosen as laid over them, and
+/// whether there are any.
+fn with_library_patches(
+    boot: &options::BootFlags,
+    files: std::sync::Arc<dyn wolf_host::GameFiles>,
+) -> (std::sync::Arc<dyn wolf_host::GameFiles>, bool) {
+    let Some(library) = &boot.library else {
+        return (files, false);
+    };
+    let paths = wolf_host::library::LibraryPaths::in_root(&library.root);
+    let store = wolf_host::patches::PatchStore::new(paths.patches_dir);
+    if store.enabled_count(&library.slug) == 0 {
+        return (files, false);
+    }
+    (store.with_patches(&library.slug, files), true)
 }
 
 /// What a player is told when `refusal` stops the game.
@@ -275,9 +297,9 @@ pub fn run(
     registry: ContainerRegistry,
 ) -> Result<(), Box<dyn std::error::Error>> {
     logger::init_from_env();
-    // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
-    // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
-    wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
+    prepare_interface();
+    let args: Vec<OsString> = args.into_iter().collect();
+    let for_games = options::game_arguments(&args);
     let command = options::parse_command_line(args, &|name| std::env::var(name).ok())?;
     if command.help {
         print!("{}", options::help_text());
@@ -296,9 +318,14 @@ pub fn run(
         command.game.as_deref(),
     )?;
     let registry = std::rc::Rc::new(registry);
-    let Some((argument, shelf_loop)) = choose_game(command.game, pack_ui, &registry)? else {
-        return Ok(());
-    };
+    let library = command.boot.library.clone();
+    if shows_library(command.game.as_deref(), pack_ui.is_some(), &registry) {
+        return show_shelf(pack_ui, &registry, for_games);
+    }
+    let argument = command.game;
+    let game_settings = library
+        .as_ref()
+        .and_then(options::LibraryGame::settings_file);
     let game = load_game_with(
         argument.as_deref(),
         &registry,
@@ -343,28 +370,19 @@ pub fn run(
     );
     attach_saves_and_fonts(&mut host, archive.as_ref(), data_dir.as_deref());
     configure_play(&mut host);
-    let (store, mut session) = settings_of(&profile);
-    // `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
-    // Developer HUD.
-    if command.boot.opens_debug_window() && session.hud_allowed() {
-        host.hud_key(wolf_render::HudKey::Engine);
-    }
-    let audio = desktop_audio(data_dir, audio_files);
-    // The device opens on its own thread while the window and the GPU come up: the probe and the
-    // UI voice reach the window through these links once it is open.
-    let audio_links = audio.links();
-    host.set_audio(session.wrap_audio(Box::new(audio)));
-    host.set_speech_engine(session.wrap_speech(engine::system_speech()));
-    println!("  Pacing:      {}", command.pacing.summary());
-    // Held until the window closes: the resolution goes back when it drops.
-    let timer = timer::TimerResolution::raise(command.pacing.timer_mode());
-    let timer_note = if command.pacing.auto_sharpens_timer() {
-        // The window raises it, once it knows the ticks are on the timer.
-        "settled with the tick source".to_owned()
-    } else {
-        timer.describe(command.pacing.timer_mode())
-    };
-    println!("  Timer:       {timer_note}");
+    let mut preferences = settings_of(&profile, game_settings, &title);
+    keep_moments(
+        &mut preferences.session,
+        archive.as_ref(),
+        data_dir.as_deref(),
+    );
+    open_boot_debug_window(
+        &mut host,
+        &preferences.session,
+        command.boot.opens_debug_window(),
+    );
+    let audio_links = attach_sound(&mut host, &mut preferences.session, data_dir, audio_files);
+    let (_timer, timer_note) = raise_timer(&command.pacing);
     let mut app = DesktopApp::new(
         host,
         title,
@@ -375,26 +393,56 @@ pub fn run(
             options: command.pacing,
             timer_note,
         },
-        Preferences { session, store },
+        preferences,
     );
     app.set_audio_links(audio_links);
     // `--load-state` and `--paused`, once the host has its saves, fonts and audio.
     app.apply_debug_launch(&command.debug)?;
-    match shelf_loop {
-        Some(mut event_loop) => event_loop.run_app_on_demand(&mut app)?,
-        None => event_loop()?.run_app(&mut app)?,
+    run_window(app)
+}
+
+/// What holds for every window of this program, before one opens.
+fn prepare_interface() {
+    // The language the menus follow while the settings leave it to the system.
+    wolf_text::set_system_language(&sys_locale::get_locale().unwrap_or_default());
+    // A monitor, whatever its size, is not a phone: the interface (the settings, the library and
+    // the HUD) is laid out for a desktop, before the shelf or the game opens a window.
+    wolf_host_ui::slint_overlay::set_ui_preset(wolf_host_ui::slint_overlay::UiPreset::Desktop);
+}
+
+/// Runs the game's window until it closes. A game the engine stopped on its own closes with the
+/// reason.
+fn run_window(mut app: DesktopApp) -> Result<(), Box<dyn std::error::Error>> {
+    event_loop()?.run_app(&mut app)?;
+    match app.halted_by() {
+        Some(refusal) => Err(refusal_message(refusal).into()),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Raises the timer resolution as `pacing` asks, and says how it stands. The first value is held
+/// until the window closes: the resolution goes back when it drops. Prints the pacing and the timer.
+fn raise_timer(pacing: &options::PacingOptions) -> (timer::TimerResolution, String) {
+    let timer = timer::TimerResolution::raise(pacing.timer_mode());
+    let note = if pacing.auto_sharpens_timer() {
+        // The window raises it, once it knows the ticks are on the timer.
+        "settled with the tick source".to_owned()
+    } else {
+        timer.describe(pacing.timer_mode())
+    };
+    println!("  Pacing:      {}", pacing.summary());
+    println!("  Timer:       {note}");
+    (timer, note)
 }
 
 /// The player's settings of the game of `profile`: the file they are kept in and the session that
 /// edits them under the manifest's policy, set up for a desktop. Says where both come from.
+/// `game_file` holds the game's own settings, laid over the player's.
 fn settings_of(
     profile: &manifest::GameProfile,
-) -> (
-    wolf_host::preferences::SettingsStore,
-    wolf_host_ui::SettingsSession,
-) {
+    game_file: Option<PathBuf>,
+    title: &str,
+) -> Preferences {
     let store = wolf_host::preferences::SettingsStore::new(profile.settings_path.clone());
     if let Some(manifest) = &profile.manifest {
         println!(
@@ -404,13 +452,33 @@ fn settings_of(
         );
     }
     println!("  Settings:    {}", store.path().display());
-    let mut session =
-        wolf_host_ui::SettingsSession::with_policy(profile.load_settings(), profile.policy.clone());
+    let mut settings = profile.load_settings();
+    if let Some(file) = &game_file {
+        println!("  Game's own:  {}", file.display());
+        settings = wolf_host::PlayerSettings::load_override(&settings, file);
+    }
+    let mut session = wolf_host_ui::SettingsSession::with_policy(settings, profile.policy.clone());
+    if let Some(file) = &game_file {
+        let game_id = file
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        session.set_context(
+            wolf_host_ui::SettingsContext::Game {
+                title: title.to_owned(),
+                game_id,
+            },
+            true,
+        );
+    }
     // A keyboard is behind the window: the header of the modal hints at its Back key.
     session.set_show_key_hints(true);
     // The overlay's text is drawn in the OS's own UI face, the 8 x 8 font where there is none.
     session.set_font(wolf_host::FontLibrary::system_ui_font());
-    (store, session)
+    Preferences {
+        session,
+        store,
+        game_file,
+    }
 }
 
 /// The pack manifest of the game being launched and what it decides ([`manifest::GameProfile`]):
@@ -454,48 +522,42 @@ fn run_pack_cli(
     Ok(Some(pack))
 }
 
-/// The game to boot (its path, `None` for the one to be found) and the event loop of the
-/// shelf it was chosen on, if any.
-type ChosenGame = (Option<PathBuf>, Option<EventLoop<()>>);
-
-/// The game to boot and the event loop of the shelf it was chosen on. With no game named
-/// and none to be found, the console shelf is shown and the player chooses one: its path is
-/// then the argument. The shelf and the game share one event loop. `None` when the player
-/// quits the shelf.
-fn choose_game(
-    game: Option<PathBuf>,
+/// Shows the library, where the player chooses games to play until the window is closed: each
+/// runs as a program of its own with `options`.
+fn show_shelf(
     pack_ui: Option<options::PackCommand>,
     registry: &std::rc::Rc<ContainerRegistry>,
-) -> Result<Option<ChosenGame>, Box<dyn std::error::Error>> {
-    match game {
-        None if pack_ui.is_some() || needs_shelf(registry) => {
-            let mut event_loop = event_loop()?;
-            let root = shelf::library_root(
-                std::env::current_exe()
-                    .ok()
-                    .as_deref()
-                    .and_then(std::path::Path::parent),
-                launch::data_home().as_deref(),
-            );
-            let Some(root) = root else {
-                return Err(MISSING_GAME_DATA.into());
-            };
-            // The settings the player edits on the shelf are the file the game then reads.
-            let store = wolf_host::preferences::SettingsStore::new(
-                wolf_host::preferences::default_settings_path(),
-            );
-            match shelf::run(
-                &mut event_loop,
-                shelf::disk_library(root, std::rc::Rc::clone(registry)),
-                store,
-                pack_ui,
-            )? {
-                shelf::Choice::Game(path) => Ok(Some((Some(path), Some(event_loop)))),
-                shelf::Choice::Quit => Ok(None),
-            }
-        }
-        argument => Ok(Some((argument, None))),
-    }
+    options: Vec<OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut event_loop = event_loop()?;
+    let root = shelf::library_root(
+        std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(std::path::Path::parent),
+        launch::data_home().as_deref(),
+    );
+    let Some(root) = root else {
+        return Err(MISSING_GAME_DATA.into());
+    };
+    // The settings the player edits on the shelf are the file the games read.
+    let store =
+        wolf_host::preferences::SettingsStore::new(wolf_host::preferences::default_settings_path());
+    shelf::run(
+        &mut event_loop,
+        shelf::disk_library(root, std::rc::Rc::clone(registry)),
+        store,
+        pack_ui,
+        library_releases(manifest::embedded_manifest_of_current_exe().is_some()),
+        options,
+    )
+}
+
+/// How the library looks for a newer release: not at all in a packaged game (an executable with a
+/// distribution profile of its own), which says nothing of this program's releases. A game
+/// started directly shows no library, so nothing is asked for it either.
+fn library_releases(packaged: bool) -> Option<shelf::Releases> {
+    (!packaged).then(shelf::Releases::system)
 }
 
 /// The boot log's summary of the game: where it comes from, what is synthetic, its title,
@@ -550,19 +612,49 @@ fn attach_saves_and_fonts(
         Some(archive) => {
             if let Some(dir) = &archive.save_dir {
                 println!("  Saves:       {}", dir.display());
-                host.set_game_folder(std::rc::Rc::new(wolf_host::DiskGameFolder::with_data(
-                    dir,
-                    host.files.clone(),
-                )));
+                let history = wolf_host::save_history::SaveHistory::of_saves_folder(dir)
+                    .at_utc_offset(engine::local_utc_offset_now());
+                host.set_game_folder(std::rc::Rc::new(
+                    wolf_host::DiskGameFolder::with_data(dir, host.files.clone())
+                        .keeping_history(history),
+                ));
             } else {
                 println!("  Saves:       none (no writable folder; the game runs unsaved)");
             }
-            host.add_game_fonts(archive.fonts.iter().cloned());
-            host.use_system_fonts();
+            host.add_fonts_of_game_and_system(archive.fonts.iter().cloned());
         }
         None => wolf_host::library::load_game_fonts(host, data_dir),
     }
     println!("  Fonts:       {}", fonts_summary(host));
+}
+
+/// `Use_Debug_Window` in test play: the debug window opens at once, unless the pack has no
+/// Developer HUD.
+fn open_boot_debug_window(
+    host: &mut wolf_host::EngineHost,
+    session: &wolf_host_ui::SettingsSession,
+    asked: bool,
+) {
+    if asked && session.hud_allowed() {
+        host.hud_key(wolf_render::HudKey::Engine);
+    }
+}
+
+/// Gives "Save anywhere" the folder of the game's moments, beside its saves; a game that runs
+/// unsaved has none.
+fn keep_moments(
+    session: &mut wolf_host_ui::SettingsSession,
+    archive: Option<&Archive>,
+    data_dir: Option<&std::path::Path>,
+) {
+    use wolf_host::moments::MomentFolder;
+    let folder = match archive {
+        Some(archive) => archive.save_dir.as_deref().map(MomentFolder::beside),
+        None => data_dir
+            .and_then(wolf_host::library::game_folder)
+            .map(MomentFolder::of_game_folder),
+    };
+    session.set_moment_files(folder.map(|folder| Box::new(folder) as _));
 }
 
 /// A new run rolls new numbers (tests keep the default seed), and the hero moves by the
@@ -589,6 +681,22 @@ fn configure_play(host: &mut wolf_host::EngineHost) {
     } else {
         println!("  Movement:    the game's unit (whole tiles)");
     }
+}
+
+/// The game's sound and voice, at the player's volumes. The device opens on its own thread while
+/// the window and the GPU come up: the probe and the UI voice reach the window through the links
+/// returned, once it is open.
+fn attach_sound(
+    host: &mut wolf_host::EngineHost,
+    session: &mut wolf_host_ui::SettingsSession,
+    data_dir: Option<PathBuf>,
+    audio_files: Option<std::sync::Arc<dyn wolf_host::GameFiles>>,
+) -> audio::OutputLinks {
+    let audio = desktop_audio(data_dir, audio_files);
+    let links = audio.links();
+    host.set_audio(session.wrap_audio(Box::new(audio)));
+    host.set_speech_engine(session.wrap_speech(engine::system_speech()));
+    links
 }
 
 /// The desktop's audio: the default output device (opened on a background thread), the sounds
@@ -654,12 +762,24 @@ fn pack_request(
             },
         },
         android_key: command.android_key.clone(),
+        soundfont: command.soundfont.clone(),
         creator_key: pack::creator_key_path(launch::data_home().as_deref()),
         config: command.config.clone(),
         preset: command.preset,
         manifest: None,
         embed_config: command.embed_config,
+        include_saves: command.include_saves,
     })
+}
+
+/// Whether the run shows the library: no game is named, and `--pack` asks for it or there is
+/// none to be found. A game opened by its path just plays and ends.
+fn shows_library(
+    game: Option<&std::path::Path>,
+    packing: bool,
+    registry: &ContainerRegistry,
+) -> bool {
+    game.is_none() && (packing || needs_shelf(registry))
 }
 
 /// Whether there is no game to play at all, so the shelf is what the player should see: no
@@ -671,18 +791,19 @@ fn needs_shelf(registry: &ContainerRegistry) -> bool {
 
 /// The window system's event loop. On Linux it is X11's whenever there is an X server to talk to
 /// (`DISPLAY`): `WSLg`'s Wayland compositor drops its socket (`Broken pipe`) while a window is
-/// being resized, which `XWayland` survives. Without `DISPLAY` winit chooses as it always did.
-fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+/// being resized, which `XWayland` survives. Without `DISPLAY` winit chooses as it always did, as
+/// it does when an X11 keyboard library is missing and there is a Wayland session ([`x11_libs`]).
+fn event_loop() -> Result<EventLoop<()>, Box<dyn std::error::Error>> {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut builder = EventLoop::builder();
     #[cfg(target_os = "linux")]
     {
         use winit::platform::x11::EventLoopBuilderExtX11;
-        if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+        if x11_libs::use_x11()? {
             builder.with_x11();
         }
     }
-    builder.build()
+    Ok(builder.build()?)
 }
 
 /// The fonts text is drawn with, for the boot log: each slot's family, the
@@ -710,6 +831,23 @@ fn fonts_summary(host: &wolf_host::EngineHost) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_started_directly_shows_no_library_and_so_asks_nothing() {
+        let registry = ContainerRegistry::default();
+        assert!(!shows_library(
+            Some(std::path::Path::new("stand-in")),
+            false,
+            &registry
+        ));
+        assert!(shows_library(None, true, &registry), "--pack shows it");
+    }
+
+    #[test]
+    fn a_packaged_game_looks_for_no_release() {
+        assert!(library_releases(true).is_none());
+        assert!(library_releases(false).is_some());
+    }
     use pretty_assertions::assert_eq;
     use wolf_host::sideload::test_support::zip;
     use wolf_host::stub_container::{container, registry as stub_registry};

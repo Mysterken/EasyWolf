@@ -15,29 +15,32 @@
 //! when the sheet opens, saved back into the game's folder on "Save easywolf.toml", and handed to
 //! the builds as it stands when "Package" is pressed.
 
+use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use wolf_text::tr;
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
-use wolf_host::library::{
-    AppFolders, DiskLibrary, GameLibrary, LibraryPaths, SilentPlatform, game_folder,
-};
+use wolf_host::library::{DiskLibrary, GameLibrary, LibraryPaths, SilentPlatform};
+use wolf_host::patches::PatchStore;
 use wolf_host::preferences::SettingsStore;
 use wolf_host::saves::folder_summary;
 use wolf_host::scaler::{from_surface_pixel, to_surface_pixel};
 use wolf_host::sideload::GameDescriptor;
-use wolf_host::{ArchiveNames, ContainerRegistry, composite_onto, resolve_ignoring_case};
+use wolf_host::update_check::UpdateCheck;
+use wolf_host::{ArchiveNames, ContainerRegistry, composite_onto};
 use wolf_host_ui::{
-    About, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession, SlintLauncher,
+    About, InputHintMode, LauncherUiEvent, PointerPhase, SettingsContext, SettingsSession,
+    SlintLauncher,
 };
 use wolf_render::overlay::HudStats;
 
@@ -45,19 +48,40 @@ use wolf_host_ui::{PackageForm, PackageState};
 
 use crate::export_profile::{ProfileSheet, check_profile, with_preset};
 use crate::launch::{self, Source as GameSource};
+use crate::library_window::{self, PREFERRED};
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::templates::{self, Source};
 use crate::ui_feedback::UiFeedback;
-use crate::unpack;
 use crate::window_scale::keep_size_across_scale_change;
 
-/// The window's size, in logical pixels, when it opens.
-const WINDOW_SIZE: (f64, f64) = (1280.0, 720.0);
+mod actions;
+mod folders;
+mod managers;
+mod memory;
+mod play;
+mod updates;
+
+pub use updates::Releases;
+
+pub use actions::{FilePicker, PickKind};
+pub use play::Play;
+
+use folders::{ShelfFolders, can_save_into, game_folder_of, save_folder_of};
+use memory::{Memory, Spot};
 
 /// How many pixels one line of a mouse wheel scrolls.
 const WHEEL_LINE_PIXELS: f32 = 56.0;
+
+/// The keys of the search, as the keyboard of this computer names them.
+fn search_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd+F"
+    } else {
+        "Ctrl+F"
+    }
+}
 
 /// How often the shelf looks at timers (a long press) and animations (a flick) while it waits.
 const TICK: Duration = Duration::from_millis(33);
@@ -79,11 +103,9 @@ pub fn library_root(exe_dir: Option<&Path>, data_home: Option<&Path>) -> Option<
 /// The library of the shelf: the games below `root`, with the saves, details and settings the
 /// other front ends keep kept below it too.
 pub fn disk_library(root: PathBuf, registry: Rc<ContainerRegistry>) -> DiskLibrary {
-    let location = AppFolders::new(Some(root.clone()))
-        .labeled("Games folder")
-        .making_folders();
+    let patches = PatchStore::new(LibraryPaths::in_root(&root).patches_dir);
     DiskLibrary {
-        location: Box::new(location),
+        location: Box::new(ShelfFolders::new(&root)),
         key_file: None,
         legacy: None,
         paths: Some(LibraryPaths::in_root(&root)),
@@ -91,35 +113,15 @@ pub fn disk_library(root: PathBuf, registry: Rc<ContainerRegistry>) -> DiskLibra
         with_audio: false,
         registry,
         platform: Rc::new(SilentPlatform),
-        patches: None,
+        patches: Some(patches),
     }
 }
 
-/// How many saves `game` has where the player keeps them when it runs it: the `Save` folder of
-/// a game folder, or the saves folder of an archive. Only reads.
+/// How many saves `game` has where the player keeps them when it runs it. Only reads.
 fn saves_of(game: &GameDescriptor, names: ArchiveNames<'_>, data_home: Option<&Path>) -> u32 {
-    let folder = match launch::resolve(Some(&game.source_path), names) {
-        GameSource::Archive(path) => {
-            let slug = GameDescriptor::slug_for(&path, true, Some(&game.title));
-            launch::existing_archive_save_dir(&path, &slug, data_home)
-        }
-        GameSource::Disk(data_dir) => data_dir
-            .as_deref()
-            .and_then(game_folder)
-            .and_then(|folder| resolve_ignoring_case(folder, "Save")),
-    };
-    folder.map_or(0, |folder| {
+    save_folder_of(game, names, data_home).map_or(0, |folder| {
         u32::try_from(folder_summary(&folder).files).unwrap_or(u32::MAX)
     })
-}
-
-/// How the shelf ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Choice {
-    /// The player chose the game at this path.
-    Game(PathBuf),
-    /// The window was closed.
-    Quit,
 }
 
 /// What "Export Logs" does: writes the log and says where it went, or why it could not.
@@ -127,11 +129,13 @@ type LogExporter = Box<dyn FnMut() -> String>;
 
 /// What the shelf knows, apart from the window.
 pub struct Shelf {
+    /// How releases are looked up and their pages opened; `None` asks nothing.
+    releases: Option<Releases>,
+    /// The check under way.
+    updates: UpdateCheck,
     library: DiskLibrary,
     games: Vec<GameDescriptor>,
     screen: SlintLauncher,
-    /// Where an added game goes; `None` when the library takes none.
-    games_dir: Option<PathBuf>,
     /// The player's settings and the modal that edits them (the system settings: no game is
     /// running).
     session: SettingsSession,
@@ -153,14 +157,29 @@ pub struct Shelf {
     /// What the cues of the launcher and the modal are heard and felt as; silent until
     /// [`Self::with_feedback`].
     feedback: UiFeedback,
+    /// What opens the file dialogs.
+    picker: FilePicker,
+    /// The dialog and the copies that run beside the window.
+    work: actions::Work,
+    /// The game whose own settings the modal shows.
+    game_scope: Option<actions::GameScope>,
+    /// The game chosen, until it is started.
+    chosen: Option<Play>,
+    /// How the library shows and where its window was.
+    memory: Memory,
+    /// The game that was warned about a folder it cannot save into: pressing Play again runs it.
+    warned: Option<PathBuf>,
 }
 
 impl Shelf {
     /// The shelf of `library`, with the settings kept in `store`.
     pub fn new(library: DiskLibrary, store: SettingsStore) -> Self {
         library.location.prepare();
-        let games_dir = library.location.game_dirs().into_iter().next();
         let mut screen = SlintLauncher::new();
+        screen.set_desktop(search_key());
+        screen.set_saves_available(true);
+        screen.set_patches_available(true);
+        screen.set_pixel_scale(1.0);
         let font = wolf_host::FontLibrary::system_ui_font();
         screen.set_font(font.clone());
         let mut session = SettingsSession::new(store.load());
@@ -175,10 +194,11 @@ impl Shelf {
             updates: false,
         }));
         let mut shelf = Self {
+            releases: None,
+            updates: UpdateCheck::default(),
             library,
             games: Vec::new(),
             screen,
-            games_dir,
             session,
             store,
             modal_held: false,
@@ -189,9 +209,19 @@ impl Shelf {
             pack_out: None,
             profile: ProfileSheet::default(),
             feedback: UiFeedback::silent(),
+            picker: actions::no_picker(),
+            work: actions::Work::default(),
+            game_scope: None,
+            chosen: None,
+            memory: Memory::default(),
+            warned: None,
         };
         shelf.screen.set_package_available(true);
         shelf.refresh();
+        if let Some(root) = shelf.library_root() {
+            shelf.memory = Memory::load(&root);
+            shelf.memory.show_on(&mut shelf.screen);
+        }
         shelf
     }
 
@@ -240,7 +270,7 @@ impl Shelf {
                 self.show_package(0, &info);
             }
             Err(error) => {
-                let message = format!("Cannot package {}: {error}", path.display());
+                let message = tr::messages_cannot_package_display_error(path.display(), &error);
                 self.screen.set_message(Some(&message), false);
             }
         }
@@ -258,7 +288,7 @@ impl Shelf {
                 self.show_package(at, &info);
             }
             Err(error) => {
-                let message = format!("Cannot package {}: {error}", game.title);
+                let message = tr::messages_cannot_package_title_error(&game.title, &error);
                 self.screen.set_message(Some(&message), false);
             }
         }
@@ -298,7 +328,7 @@ impl Shelf {
     /// "Save easywolf.toml": writes the distribution profile into the game's folder.
     fn save_profile(&mut self) {
         let (status, failed) = match self.profile.save(&self.screen.export_profile()) {
-            Ok(path) => (format!("Saved {}.", path.display()), false),
+            Ok(path) => (tr::messages_saved_display(path.display()), false),
             Err(error) => (error, true),
         };
         self.screen.set_export_profile_status(&status, failed);
@@ -337,20 +367,20 @@ impl Shelf {
             })
             .collect();
         if targets.is_empty() {
-            return Err("Choose at least one platform.".to_owned());
+            return Err(tr::messages_choose_at_least_one_platform().to_owned());
         }
         let game = match &self.pack_path {
             Some(path) => path.clone(),
             None => self
                 .games
                 .get(form.game)
-                .ok_or("That game is not on the shelf any more.")?
+                .ok_or(tr::messages_that_game_is_not_on())?
                 .source_path
                 .clone(),
         };
         let out = form.out_dir.trim();
         if out.is_empty() {
-            return Err("Name a folder for the builds.".to_owned());
+            return Err(tr::messages_name_a_folder_for_the().to_owned());
         }
         let profile = self.screen.export_profile();
         check_profile(&profile)?;
@@ -380,10 +410,12 @@ impl Shelf {
                 .then(|| PathBuf::from(key))
                 .or_else(|| self.pack_defaults.android_key.clone()),
             creator_key: pack::creator_key_path(crate::launch::data_home().as_deref()),
+            soundfont: self.pack_defaults.soundfont.clone(),
             config: self.pack_defaults.config.clone(),
             preset: self.pack_defaults.preset,
             manifest: self.profile.manifest(&profile),
             embed_config: profile.embed_config,
+            include_saves: profile.include_saves,
         })
     }
 
@@ -431,7 +463,26 @@ impl Shelf {
     /// Lists the games that are in the library now.
     pub fn refresh(&mut self) {
         self.games = self.library.scan();
-        self.screen.set_games(&self.games, Vec::new());
+        let mut kept = self.store.load();
+        self.carry_split_favorites(&mut kept);
+        for game in &mut self.games {
+            game.is_favorite = kept.is_favorite(&game.slug);
+        }
+        let notes = self
+            .games
+            .iter()
+            .map(|game| {
+                if self.library.is_linked(&game.source_path) {
+                    tr::messages_only_takes_it_off_the()
+                } else if game.is_archive {
+                    tr::messages_deletes_the_archive_from_the()
+                } else {
+                    tr::messages_deletes_its_copy_in_the()
+                }
+                .to_owned()
+            })
+            .collect();
+        self.screen.set_games(&self.games, notes);
         let names = wolf_host::ArchiveNames::of(&self.library.registry);
         let data_home = launch::data_home();
         let saves: Vec<u32> = self
@@ -439,114 +490,245 @@ impl Shelf {
             .iter()
             .map(|game| saves_of(game, names, data_home.as_deref()))
             .collect();
-        self.screen.set_counts(&saves, &[]);
+        let patches: Vec<u32> = self
+            .games
+            .iter()
+            .map(|game| self.patches_on(&game.slug))
+            .collect();
+        self.screen.set_counts(&saves, &patches);
     }
 
-    /// Tells the player where the games go, for "Add Game".
-    fn say_where_games_go(&mut self) {
-        let message = match &self.games_dir {
-            Some(dir) => format!(
-                "Copy a game's folder, .zip or Data.wolf into {}, or drop it onto this window.",
-                dir.display()
-            ),
-            None => "This library takes no new games.".to_owned(),
-        };
+    /// Lets the launch chime ring out before the game starts ([`UiFeedback::settle`]).
+    fn settle(&mut self) {
+        self.feedback.settle();
+    }
+
+    /// Answers what the player pressed. `Some` is the game chosen.
+    pub fn handle(&mut self, event: LauncherUiEvent) -> Option<PathBuf> {
+        if event == LauncherUiEvent::DeclineSavesImport
+            && let Some(at) = self.decline_own_saves()
+        {
+            return self.launch(at);
+        }
+        // Every event is named: a new one does not compile until the shelf says what it does.
+        match event {
+            LauncherUiEvent::Launch(at) | LauncherUiEvent::InstallGame(at) => {
+                return self.launch(at);
+            }
+            LauncherUiEvent::Remove(at) => self.remove(at),
+            LauncherUiEvent::AddGameFolder => self.pick(PickKind::GameFolder),
+            LauncherUiEvent::AddGameFile => self.pick(PickKind::GameFile),
+            LauncherUiEvent::OpenSettings => self.open_settings(),
+            LauncherUiEvent::OpenGameSettings(at) => self.open_game_settings(at),
+            LauncherUiEvent::ToggleFavorite(at) => self.toggle_favorite(at),
+            LauncherUiEvent::ChangeIcon => self.pick(PickKind::Image),
+            LauncherUiEvent::SaveDetails(at) => self.save_details(at),
+            LauncherUiEvent::OpenPackage(at) => self.open_package(at),
+            LauncherUiEvent::OpenGameFolder(at) => self.open_game_folder(at),
+            LauncherUiEvent::OpenSavesFolder(at) => self.open_saves_folder(at),
+            LauncherUiEvent::OpenSaves(_)
+            | LauncherUiEvent::ExportSaves
+            | LauncherUiEvent::ImportSavesFolder
+            | LauncherUiEvent::ImportSavesFile
+            | LauncherUiEvent::ConfirmSavesImport
+            | LauncherUiEvent::DeclineSavesImport
+            | LauncherUiEvent::UndoSaves
+            | LauncherUiEvent::RestoreSaveCopy(_)
+            | LauncherUiEvent::OpenPatches(_)
+            | LauncherUiEvent::AddPatchFolder
+            | LauncherUiEvent::AddPatchFile
+            | LauncherUiEvent::TogglePatch(_)
+            | LauncherUiEvent::MovePatchUp(_)
+            | LauncherUiEvent::MovePatchDown(_)
+            | LauncherUiEvent::RemovePatch(_)
+            | LauncherUiEvent::ResetPatches
+            | LauncherUiEvent::CancelImport => self.manage(event),
+            // Home screen shortcuts are Android's: this shelf offers no row for one.
+            LauncherUiEvent::AddHomeShortcut(_) => {}
+            LauncherUiEvent::RunPackage(_) => self.run_package(),
+            LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
+            LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
+            LauncherUiEvent::SavePackageProfile => self.save_profile(),
+            LauncherUiEvent::DismissMessage => self.screen.set_message(None, false),
+            LauncherUiEvent::ViewUpdate => self.view_update(),
+            LauncherUiEvent::DismissUpdate => self.dismiss_update(),
+            // Says that the details sheet came up; the desktop adds nothing to it.
+            LauncherUiEvent::OpenDetails(_) => {}
+            // The buttons of these are not on the desktop shelf. One that shows all the same
+            // says so instead of doing nothing.
+            LauncherUiEvent::ExtractGame(_)
+            | LauncherUiEvent::DuplicateCancel
+            | LauncherUiEvent::DuplicateKeepBoth
+            | LauncherUiEvent::DuplicateReplace
+            | LauncherUiEvent::KeepArchive
+            | LauncherUiEvent::DeleteArchive
+            | LauncherUiEvent::AllowSharedFolder
+            | LauncherUiEvent::SkipSharedFolder
+            | LauncherUiEvent::Option(_) => {
+                log::warn!("the shelf has no action for {event:?}");
+                self.screen
+                    .set_message(Some(tr::messages_that_is_not_available_on()), false);
+            }
+        }
+        None
+    }
+
+    /// Starts game `at`: the answer is its path.
+    fn launch(&mut self, at: usize) -> Option<PathBuf> {
+        let game = self.games.get(at)?.clone();
+        if !game.source_path.exists() {
+            self.say_not_found(&game);
+            return None;
+        }
+        if game.is_installable {
+            let message = tr::messages_title_is_an_archive_unpack(&game.title);
+            self.screen.set_message(Some(&message), false);
+            return None;
+        }
+        if !self.can_save(&game) && self.warned.as_deref() != Some(&*game.source_path) {
+            self.warned = Some(game.source_path.clone());
+            let message = tr::messages_title_is_in_a_folder(&game.title);
+            self.screen.set_message(Some(&message), false);
+            return None;
+        }
+        self.screen.set_message(None, false);
+        // Only an archive: a game folder's own saves are where the game reads them.
+        if game.is_archive && self.ask_own_saves(&game) {
+            return None;
+        }
+        if let Some(state) = self.library.state() {
+            state.record_played_now(&game.slug);
+        }
+        self.chosen = self.library_root().map(|library| Play {
+            path: game.source_path.clone(),
+            library,
+            slug: game.slug.clone(),
+        });
+        Some(game.source_path)
+    }
+
+    /// Whether `game` has somewhere its saves can be written.
+    fn can_save(&self, game: &GameDescriptor) -> bool {
+        let names = ArchiveNames::of(&self.library.registry);
+        match launch::resolve(Some(&game.source_path), names) {
+            // An archive's saves go beside it, or among the player's data: the game says when
+            // neither can be made.
+            GameSource::Archive(_) => true,
+            GameSource::Disk(_) => {
+                save_folder_of(game, names, None).is_none_or(|folder| can_save_into(&folder))
+            }
+        }
+    }
+
+    fn say_not_found(&mut self, game: &GameDescriptor) {
+        let message = tr::messages_cannot_find_display_it_may(game.source_path.display());
         self.screen.set_message(Some(&message), false);
     }
 
-    /// Copies what the player dropped onto the window into the games folder.
-    pub fn add_dropped(&mut self, path: &Path) {
-        let Some(dir) = self.games_dir.clone() else {
+    /// The folder the library keeps its own files in.
+    fn library_root(&self) -> Option<PathBuf> {
+        let paths = self.library.paths.as_ref()?;
+        paths.settings_dir.parent().map(Path::to_path_buf)
+    }
+
+    /// The game that was chosen, once.
+    pub fn take_chosen(&mut self) -> Option<Play> {
+        self.chosen.take()
+    }
+
+    /// Looks again at what the game that just closed may have changed: its saves, when it was
+    /// played, and the settings, which the game writes too.
+    pub fn game_closed(&mut self, ran_well: bool) {
+        self.session.adopt(self.store.load());
+        self.refresh();
+        if !ran_well {
             self.screen
-                .set_message(Some("This library takes no new games."), false);
+                .set_message(Some(tr::messages_the_game_closed_with_an()), false);
+        }
+    }
+
+    /// "Open Game Folder".
+    pub fn open_game_folder(&mut self, at: usize) {
+        let Some(game) = self.games.get(at).cloned() else {
             return;
         };
-        match copy_into(&dir, path) {
-            Ok(name) => {
+        match game_folder_of(&game) {
+            Some(folder) => self.open_folder(&folder),
+            None => self.say_not_found(&game),
+        }
+    }
+
+    /// "Open Saves Folder".
+    pub fn open_saves_folder(&mut self, at: usize) {
+        let Some(game) = self.games.get(at).cloned() else {
+            return;
+        };
+        if !game.source_path.exists() {
+            self.say_not_found(&game);
+            return;
+        }
+        let names = ArchiveNames::of(&self.library.registry);
+        match save_folder_of(&game, names, launch::data_home().as_deref())
+            .filter(|folder| folder.is_dir())
+        {
+            Some(folder) => self.open_folder(&folder),
+            None => {
+                let message = tr::messages_title_has_no_saves_yet(&game.title);
+                self.screen.set_message(Some(&message), true);
+            }
+        }
+    }
+
+    fn open_folder(&mut self, folder: &Path) {
+        if let Err(error) = pack::open_folder(folder) {
+            self.screen.set_message(Some(&error), false);
+        }
+    }
+
+    fn remove(&mut self, at: usize) {
+        let Some(game) = self.games.get(at).cloned() else {
+            return;
+        };
+        let linked = self.library.is_linked(&game.source_path);
+        match self.library.remove(&game) {
+            Ok(()) => {
                 self.refresh();
-                self.screen
-                    .set_message(Some(&format!("Added {name}.")), true);
-                self.offer_dropped(&dir.join(&name));
+                let message = if linked {
+                    tr::messages_removed_title_from_the_library(&game.title)
+                } else {
+                    tr::messages_removed_title(&game.title)
+                };
+                self.screen.set_message(Some(&message), true);
             }
             Err(error) => self.screen.set_message(Some(&error), false),
         }
     }
 
-    /// A game folder, or a `.zip`, `.7z` or `.rar` archive, was added by a drop: offers to play it
-    /// or to package it. Other single files are only added.
-    fn offer_dropped(&mut self, added: &Path) {
-        let archive = unpack::is_archive(added);
-        if !added.is_dir() && !archive {
-            return;
+    /// Writes how the library shows and where the window is, when either changed.
+    fn remember(&mut self, window: Option<Spot>) {
+        let mut memory = self.memory.clone();
+        memory.take_from(&self.screen);
+        if window.is_some() {
+            memory.window = window;
         }
-        // The games of a dropped folder are folders; a dropped archive is itself the game.
-        let Some(at) = self.games.iter().position(|game| {
-            (archive || (!game.is_archive && !game.is_installable))
-                && game.source_path.starts_with(added)
-        }) else {
-            return;
-        };
-        let text = format!(
-            "{} is on the shelf. Play it now, or build Windows, Linux, macOS, Android and Web versions of it.",
-            self.games[at].title
-        );
-        self.screen.show_drop_offer(at, &text);
-    }
-
-    /// Answers what the player pressed. `Some` is the game chosen.
-    pub fn handle(&mut self, event: LauncherUiEvent) -> Option<PathBuf> {
-        match event {
-            LauncherUiEvent::Launch(at) => {
-                let game = self.games.get(at)?;
-                if game.is_installable {
-                    let message = format!(
-                        "{} is an archive: unpack it into the Games folder to play it.",
-                        game.title
-                    );
-                    self.screen.set_message(Some(&message), false);
-                    return None;
-                }
-                return Some(game.source_path.clone());
+        if memory != self.memory {
+            self.memory = memory;
+            if let Some(root) = self.library_root() {
+                self.memory.save(&root);
             }
-            LauncherUiEvent::Remove(at) => {
-                let game = self.games.get(at)?.clone();
-                match self.library.remove(&game) {
-                    Ok(()) => {
-                        self.refresh();
-                        let message = format!("Removed {}.", game.title);
-                        self.screen.set_message(Some(&message), true);
-                    }
-                    Err(error) => self.screen.set_message(Some(&error), false),
-                }
-            }
-            LauncherUiEvent::AddGameFolder | LauncherUiEvent::AddGameFile => {
-                self.say_where_games_go();
-            }
-            LauncherUiEvent::OpenSettings => self.open_settings(),
-            LauncherUiEvent::OpenPackage(at) => self.open_package(at),
-            LauncherUiEvent::RunPackage(_) => self.run_package(),
-            LauncherUiEvent::OpenPackageFolder => self.open_output_folder(),
-            LauncherUiEvent::PackagePreset(preset) => self.pick_preset(preset),
-            LauncherUiEvent::SavePackageProfile => self.save_profile(),
-            LauncherUiEvent::ToggleFavorite(_) => self.screen.set_message(
-                Some("Favorites are not kept by the desktop shelf yet."),
-                false,
-            ),
-            LauncherUiEvent::DismissMessage => self.screen.set_message(None, false),
-            // The sheets that need a platform picker or a worker are the phone's; the shelf shows
-            // none of their buttons' results.
-            _ => {}
         }
-        None
     }
 
     /// Answers every press the screen has seen. `Some` is the game chosen.
     pub fn pump(&mut self) -> Option<PathBuf> {
         let mut chosen = None;
         self.poll_pack();
+        self.poll_work();
         for event in self.screen.take_events() {
             chosen = chosen.or(self.handle(event));
         }
+        // A game that waited for its saves to be imported is chosen by the work itself.
+        chosen = chosen.or_else(|| self.chosen.as_ref().map(|play| play.path.clone()));
         self.feel_cues();
         chosen
     }
@@ -576,9 +758,8 @@ impl Shelf {
     /// What has to follow a change the player made in the modal: the file is written (a held
     /// button defers it, so a slider drag saves once) and "Export Logs" is answered.
     fn settings_touched(&mut self, held: bool) {
-        if self.session.take_save(held) {
-            self.store.save(self.session.settings());
-        }
+        self.keep_settings(held);
+        self.serve_update_requests();
         if self.session.take_log_export() {
             let status = (self.export_logs)();
             self.session.set_export_status(status);
@@ -591,6 +772,48 @@ impl Shelf {
         self.settings_touched(false);
     }
 
+    /// Whether a game is selected, for F2 and Delete to act on.
+    fn has_selection(&self) -> bool {
+        self.screen.selected_game().is_some()
+    }
+
+    /// An arrow or Tab: the focus moves, and its ring shows.
+    pub fn focus_key(&mut self, key: NamedKey) {
+        self.screen.set_input_hint_mode(InputHintMode::Keyboard);
+        let columns = self.screen.columns();
+        match key {
+            NamedKey::ArrowLeft => self.screen.focus_prev(),
+            NamedKey::ArrowRight => self.screen.focus_next(),
+            NamedKey::Tab => self.screen.focus_tab(),
+            NamedKey::ArrowUp => self.screen.focus_up(columns),
+            NamedKey::ArrowDown => self.screen.focus_down(columns),
+            _ => {}
+        }
+    }
+
+    /// A shortcut of the shelf: Ctrl+F (Cmd+F on a Mac) searches, Delete asks to remove the
+    /// game picked. `command` is the platform's command key. True when it did something.
+    pub fn shortcut(&mut self, code: KeyCode, command: bool) -> bool {
+        if self.session.is_open() {
+            return false;
+        }
+        match code {
+            KeyCode::KeyF if command => self.screen.open_search(),
+            KeyCode::Delete if self.has_selection() => self.screen.ask_focused_remove(),
+            KeyCode::Backspace if command && cfg!(target_os = "macos") => {
+                self.has_selection() && self.screen.ask_focused_remove()
+            }
+            _ => false,
+        }
+    }
+
+    /// The pointer is at window pixel `(x, y)` with no button held: what is under it lights up.
+    /// True when the window must be drawn again.
+    pub fn hover(&mut self, x: f32, y: f32) -> bool {
+        self.screen.dispatch_pointer(x, y, PointerPhase::Move);
+        self.screen.refresh()
+    }
+
     /// A key for the settings modal: `F2` opens and closes it, and while it is open it takes every
     /// key. True when the key was taken.
     pub fn settings_key(&mut self, code: KeyCode, repeat: bool) -> bool {
@@ -599,7 +822,10 @@ impl Shelf {
             if !repeat {
                 if was_open {
                     self.session.toggle();
-                } else {
+                } else if self.screen.has_dialog() || self.screen.wants_text_input() {
+                    return true;
+                } else if !self.has_selection() || !self.screen.open_focused_details() {
+                    // Without a game picked by the keys, the key opens the settings.
                     self.open_settings();
                 }
                 self.settings_touched(false);
@@ -688,66 +914,37 @@ impl Shelf {
         }
         self.feel_cues();
     }
-
-    /// Lets the last cue ring out before the shelf is dropped ([`UiFeedback::settle`]).
-    fn settle(&mut self) {
-        self.feedback.settle();
-    }
 }
 
-/// Copies `source` (a folder, a `.zip`, a `Data.wolf`) into `games_dir`, and gives the name it
-/// was copied as.
-///
-/// # Errors
-///
-/// A message for the player: the name is taken, or a file cannot be read or written.
-pub fn copy_into(games_dir: &Path, source: &Path) -> Result<String, String> {
-    let name = source
-        .file_name()
-        .ok_or_else(|| "That has no name to be kept under.".to_owned())?
-        .to_owned();
-    let target = games_dir.join(&name);
-    if target.exists() {
-        return Err(format!(
-            "{} is in the Games folder already.",
-            name.to_string_lossy()
-        ));
-    }
-    std::fs::create_dir_all(games_dir).map_err(|error| error.to_string())?;
-    let copied = if source.is_dir() {
-        copy_dir(source, &target)
-    } else {
-        std::fs::copy(source, &target).map(|_| ())
+/// Puts `window` back where it was left, when that place is still on a screen; else it stays
+/// where [`library_window::fit_to_screen`] put it.
+fn put_back(window: &Window, spot: Option<Spot>) {
+    let Some(spot) = spot else {
+        return;
     };
-    match copied {
-        Ok(()) => Ok(name.to_string_lossy().into_owned()),
-        Err(error) => {
-            // No half a game is left to be listed.
-            let _ = if target.is_dir() {
-                std::fs::remove_dir_all(&target)
-            } else {
-                std::fs::remove_file(&target)
-            };
-            Err(format!(
-                "Could not copy {}: {error}",
-                name.to_string_lossy()
-            ))
-        }
+    let screens: Vec<_> = window
+        .available_monitors()
+        .map(|monitor| {
+            let at = monitor.position();
+            let size = monitor.size();
+            ((at.x, at.y), (size.width, size.height))
+        })
+        .collect();
+    if memory::is_reachable(spot, &screens) {
+        let _ = window.request_inner_size(PhysicalSize::new(spot.size.0, spot.size.1));
+        window.set_outer_position(PhysicalPosition::new(spot.position.0, spot.position.1));
+    }
+    if spot.maximized {
+        window.set_maximized(true);
     }
 }
 
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
+/// A window's scale factor as the launcher takes it.
+fn narrowed(scale: f64) -> f32 {
+    // Scale factors are small numbers.
+    #[allow(clippy::cast_possible_truncation)]
+    let scale = scale as f32;
+    scale
 }
 
 type Surface = softbuffer::Surface<Arc<Window>, Arc<Window>>;
@@ -760,7 +957,12 @@ struct ShelfApp {
     surface: Option<Surface>,
     pointer: (f32, f32),
     pressed: bool,
-    choice: Choice,
+    /// The keys held besides the one pressed.
+    modifiers: winit::keyboard::ModifiersState,
+    /// The options the shelf was started with, which each game it plays gets too.
+    options: Vec<OsString>,
+    /// The game that is running, while the shelf is out of sight.
+    running: Option<std::process::Child>,
     failure: Option<String>,
 }
 
@@ -771,22 +973,88 @@ impl ShelfApp {
         }
     }
 
-    fn finish(&mut self, event_loop: &ActiveEventLoop, choice: Choice) {
-        self.shelf.flush_settings();
-        if matches!(choice, Choice::Game(_)) {
-            // The launch chime is the last thing the shelf says.
-            self.shelf.settle();
+    /// Where the window is now; `None` while there is none or it is minimised.
+    fn spot(&self) -> Option<Spot> {
+        let window = self.window.as_ref()?;
+        if window.is_minimized() == Some(true) {
+            return None;
         }
-        self.choice = choice;
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        let maximized = window.is_maximized();
+        // A maximised window keeps the place it had before.
+        if maximized && let Some(before) = self.shelf.memory.window {
+            return Some(Spot {
+                maximized,
+                ..before
+            });
+        }
+        let position = window.outer_position().ok()?;
+        Some(Spot {
+            position: (position.x, position.y),
+            size: (size.width, size.height),
+            maximized,
+        })
+    }
+
+    fn finish(&mut self, event_loop: &ActiveEventLoop) {
+        let spot = self.spot();
+        self.shelf.remember(spot);
+        self.shelf.flush_settings();
         event_loop.exit();
     }
 
     /// Answers what the player pressed, and ends the shelf if a game was chosen.
-    fn answer(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(path) = self.shelf.pump() {
-            self.finish(event_loop, Choice::Game(path));
-        } else {
-            self.redraw();
+    fn answer(&mut self) {
+        if self.shelf.pump().is_some() {
+            self.play();
+        }
+        self.redraw();
+    }
+
+    /// Starts the chosen game and puts the shelf out of sight until it ends.
+    fn play(&mut self) {
+        let Some(play) = self.shelf.take_chosen() else {
+            return;
+        };
+        if self.running.is_some() {
+            return;
+        }
+        let spot = self.spot();
+        self.shelf.remember(spot);
+        self.shelf.flush_settings();
+        self.shelf.settle();
+        match play.start(&self.options) {
+            Ok(child) => {
+                self.running = Some(child);
+                self.pointer_left();
+                self.pressed = false;
+                if let Some(window) = &self.window {
+                    window.set_visible(false);
+                }
+            }
+            Err(error) => self.shelf.screen.set_message(Some(&error), false),
+        }
+    }
+
+    /// Brings the shelf back once the game has ended.
+    fn watch_the_game(&mut self) {
+        let Some(child) = &mut self.running else {
+            return;
+        };
+        let ran_well = match child.try_wait() {
+            Ok(None) => return,
+            Ok(Some(status)) => status.success(),
+            Err(_) => false,
+        };
+        self.running = None;
+        self.shelf.game_closed(ran_well);
+        if let Some(window) = &self.window {
+            window.set_visible(true);
+            window.focus_window();
+            window.request_redraw();
         }
     }
 
@@ -830,13 +1098,19 @@ impl ShelfApp {
     }
 
     fn key(&mut self, key: &Key, text: Option<&str>) {
+        if let Key::Named(
+            named @ (NamedKey::ArrowLeft
+            | NamedKey::ArrowRight
+            | NamedKey::Tab
+            | NamedKey::ArrowUp
+            | NamedKey::ArrowDown),
+        ) = key
+        {
+            self.shelf.focus_key(*named);
+            return;
+        }
         let screen = &mut self.shelf.screen;
-        let columns = screen.columns();
         match key {
-            Key::Named(NamedKey::ArrowLeft) => screen.focus_prev(),
-            Key::Named(NamedKey::ArrowRight | NamedKey::Tab) => screen.focus_next(),
-            Key::Named(NamedKey::ArrowUp) => screen.focus_up(columns),
-            Key::Named(NamedKey::ArrowDown) => screen.focus_down(columns),
             Key::Named(NamedKey::Enter) => {
                 screen.press_primary();
             }
@@ -855,6 +1129,36 @@ impl ShelfApp {
 }
 
 impl ShelfApp {
+    /// A key went down: the settings modal and the shortcuts first, then the shelf.
+    fn keyboard(&mut self, event: &winit::event::KeyEvent) {
+        let command = if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
+        };
+        let taken = match event.physical_key {
+            PhysicalKey::Code(code) => {
+                self.shelf.settings_key(code, event.repeat)
+                    || (!event.repeat && self.shelf.shortcut(code, command))
+            }
+            PhysicalKey::Unidentified(_) => false,
+        };
+        if !taken {
+            self.key(&event.logical_key, event.text.as_deref());
+        }
+        self.answer();
+    }
+
+    /// The pointer left the window with no button held: nothing stays lit.
+    fn pointer_left(&mut self) {
+        self.shelf
+            .screen
+            .dispatch_pointer(self.pointer.0, self.pointer.1, PointerPhase::Cancel);
+        if self.shelf.screen.refresh() {
+            self.redraw();
+        }
+    }
+
     /// The pointer moved to `spot`: a drag on the settings modal, or a move of a press on the
     /// shelf.
     fn cursor_moved(&mut self, spot: (f32, f32)) {
@@ -867,6 +1171,8 @@ impl ShelfApp {
             self.shelf
                 .screen
                 .dispatch_pointer(spot.0, spot.1, PointerPhase::Move);
+            self.redraw();
+        } else if self.shelf.hover(spot.0, spot.1) {
             self.redraw();
         }
     }
@@ -917,7 +1223,9 @@ impl ApplicationHandler for ShelfApp {
         }
         let attributes = Window::default_attributes()
             .with_title("EasyWolf")
-            .with_inner_size(LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1));
+            .with_inner_size(LogicalSize::new(PREFERRED.0, PREFERRED.1))
+            // Shown once it is sized and placed, so it does not jump.
+            .with_visible(false);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -926,6 +1234,9 @@ impl ApplicationHandler for ShelfApp {
                 return;
             }
         };
+        library_window::fit_to_screen(&window);
+        put_back(&window, self.shelf.memory.window);
+        window.set_visible(true);
         let surface = softbuffer::Context::new(window.clone())
             .and_then(|context| Surface::new(&context, window.clone()));
         match surface {
@@ -936,18 +1247,25 @@ impl ApplicationHandler for ShelfApp {
                 return;
             }
         }
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        {
+            self.shelf.picker = actions::system_picker(window.clone());
+        }
+        self.shelf
+            .screen
+            .set_pixel_scale(narrowed(window.scale_factor()));
         window.request_redraw();
         self.window = Some(window);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => self.finish(event_loop, Choice::Quit),
+            WindowEvent::CloseRequested => self.finish(event_loop),
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Resized(_) => self.redraw(),
             WindowEvent::ScaleFactorChanged {
+                scale_factor,
                 mut inner_size_writer,
-                ..
             } => {
                 if let Some(window) = &self.window {
                     keep_size_across_scale_change(
@@ -956,6 +1274,7 @@ impl ApplicationHandler for ShelfApp {
                         &mut inner_size_writer,
                     );
                 }
+                self.shelf.screen.set_pixel_scale(narrowed(scale_factor));
                 self.redraw();
             }
             // A game copied in while the shelf was behind another window is there on return.
@@ -975,6 +1294,18 @@ impl ApplicationHandler for ShelfApp {
                 self.shelf.modal_cancel();
                 self.redraw();
             }
+            WindowEvent::CursorLeft { .. } if !self.pressed => self.pointer_left(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } if !self.shelf.settings_have_the_pointer() => {
+                self.shelf
+                    .screen
+                    .dispatch_secondary(self.pointer.0, self.pointer.1);
+                self.answer();
+            }
             WindowEvent::CursorLeft { .. } if self.pressed => {
                 self.pressed = false;
                 self.shelf.screen.dispatch_pointer(
@@ -990,18 +1321,11 @@ impl ApplicationHandler for ShelfApp {
                 ..
             } => {
                 self.left_button(state == ElementState::Pressed);
-                self.answer(event_loop);
+                self.answer();
             }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let taken = match event.physical_key {
-                    PhysicalKey::Code(code) => self.shelf.settings_key(code, event.repeat),
-                    PhysicalKey::Unidentified(_) => false,
-                };
-                if !taken {
-                    self.key(&event.logical_key, event.text.as_deref());
-                }
-                self.answer(event_loop);
+                self.keyboard(&event);
             }
             _ => {}
         }
@@ -1014,25 +1338,31 @@ impl ApplicationHandler for ShelfApp {
         if self.shelf.screen.is_animating() || self.shelf.settings_are_animating() {
             self.redraw();
         }
-        if self.shelf.poll_pack() {
+        if self.shelf.poll_updates() {
             self.redraw();
         }
-        self.answer_timers(event_loop);
+        let packed = self.shelf.poll_pack();
+        if self.shelf.poll_work() || packed {
+            self.redraw();
+        }
+        self.watch_the_game();
+        self.answer_timers();
+        self.shelf.remember(None);
         event_loop.set_control_flow(ControlFlow::wait_duration(TICK));
     }
 }
 
 impl ShelfApp {
     /// What a timer of the screen put (a long press opens a sheet).
-    fn answer_timers(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(path) = self.shelf.pump() {
-            self.finish(event_loop, Choice::Game(path));
+    fn answer_timers(&mut self) {
+        if self.shelf.pump().is_some() {
+            self.play();
         }
     }
 }
 
-/// Shows the shelf of `library` on `event_loop` until the player chooses a game or closes the
-/// window. The settings the player edits there are kept in `store`. `pack` is `--pack`: the export
+/// Shows the shelf of `library` on `event_loop` until the player closes the window; a game
+/// chosen there runs as a program of its own with `options`, and the shelf comes back after it. The settings the player edits there are kept in `store`. `pack` is `--pack`: the export
 /// sheet then opens for its game, and its flags are what the sheet starts from.
 ///
 /// # Errors
@@ -1043,8 +1373,17 @@ pub fn run(
     library: DiskLibrary,
     store: SettingsStore,
     pack: Option<PackCommand>,
-) -> Result<Choice, Box<dyn std::error::Error>> {
-    let shelf = Shelf::new(library, store).with_feedback(UiFeedback::on_device());
+    releases: Option<Releases>,
+    options: Vec<OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut shelf = Shelf::new(library, store).with_feedback(UiFeedback::on_device());
+    if let Some(releases) = releases {
+        shelf = shelf.with_releases(releases);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        shelf.auto_check_updates(now);
+    }
     let mut app = ShelfApp {
         shelf: match pack {
             Some(command) => shelf.with_pack(command),
@@ -1054,15 +1393,22 @@ pub fn run(
         surface: None,
         pointer: (0.0, 0.0),
         pressed: false,
-        choice: Choice::Quit,
+        modifiers: winit::keyboard::ModifiersState::empty(),
+        options,
+        running: None,
         failure: None,
     };
     event_loop.run_app_on_demand(&mut app)?;
     match app.failure {
         Some(failure) => Err(failure.into()),
-        None => Ok(app.choice),
+        None => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod pc_tests;
+#[cfg(test)]
+mod update_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1132,14 +1478,15 @@ mod tests {
     }
 
     #[test]
-    fn a_game_dropped_onto_the_window_is_copied_in_and_listed_and_chosen() {
+    fn a_game_dropped_onto_the_window_is_listed_where_it_is_and_chosen() {
         let root = scratch("drop");
         let dropped = scratch("dropped").join("My Game");
         std::fs::create_dir_all(dropped.join("Data/BasicData")).unwrap();
         std::fs::write(dropped.join("Data/BasicData/Game.dat"), b"").unwrap();
         let mut shelf = shelf_in(&root);
         shelf.add_dropped(&dropped);
-        assert!(root.join("Games/My Game/Data/BasicData/Game.dat").is_file());
+        assert!(!root.join("Games/My Game").exists(), "nothing is copied");
+        assert_eq!(shelf.games[0].source_path, dropped);
         // What the library lists is what the player can choose; if the fixture is a game to it.
         if let Some(game) = shelf.games.first() {
             let source = game.source_path.clone();
@@ -1760,21 +2107,5 @@ mod tests {
         assert!(shelf.modal_release((10, 10), size));
         assert!(!shelf.settings_have_the_pointer());
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_copy_never_replaces_a_game_and_leaves_no_half_of_one() {
-        let games = scratch("copy-games");
-        let source = scratch("copy-source").join("Game.zip");
-        std::fs::write(&source, b"zip").unwrap();
-        assert_eq!(copy_into(&games, &source), Ok("Game.zip".to_owned()));
-        assert_eq!(std::fs::read(games.join("Game.zip")).unwrap(), b"zip");
-        assert!(copy_into(&games, &source).unwrap_err().contains("already"));
-        // A source that is gone is an error, and nothing of it stays.
-        let missing = games.join("elsewhere").join("Gone.zip");
-        assert!(copy_into(&games, &missing).is_err());
-        assert!(!games.join("Gone.zip").exists());
-        let _ = std::fs::remove_dir_all(games);
-        let _ = std::fs::remove_dir_all(source.parent().unwrap());
     }
 }

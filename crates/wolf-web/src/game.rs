@@ -193,6 +193,26 @@ fn web_folder(files: Option<Arc<dyn GameFiles>>, title: &str) -> WebFolder {
     }
 }
 
+/// The game's sound. A dropped game starts it at once: the page's drop handler is the last
+/// gesture, and the context made after it would otherwise wait for the next click.
+fn web_audio_of(files: Option<Arc<dyn GameFiles>>, dropped: bool) -> WebAudio {
+    let audio = WebAudio::new(files);
+    if dropped {
+        audio.resume();
+    }
+    audio
+}
+
+/// Gives "Save anywhere" the moments of the game titled `title`, where the browser keeps them.
+fn keep_moments(session: &mut SettingsSession, title: &str) {
+    // Fingers get the large buttons.
+    session.set_touch_screen(
+        web_sys::window().is_some_and(|window| window.navigator().max_touch_points() > 0),
+    );
+    let moments = crate::moments::WebMoments::open(title);
+    session.set_moment_files(moments.map(|moments| Box::new(moments) as _));
+}
+
 /// The page as the game finds it: focused or not, shown or hidden, under the pack's `[runtime]`
 /// table of `policy`.
 fn page_of(document: &Document, policy: &SettingsPolicy) -> PageRuntime {
@@ -232,6 +252,7 @@ fn web_settings(
     let settings = load_settings_with(storage.map(|storage| storage as &dyn SaveStore), &policy);
     let mut session = SettingsSession::with_policy(settings, policy);
     session.set_show_key_hints(true);
+    session.set_font(wolf_host::FontLibrary::system_ui_font());
     session.set_system_light(
         web_sys::window()
             .and_then(|window| window.match_media("(prefers-color-scheme: light)").ok())
@@ -268,6 +289,11 @@ fn configure_web_host(host: &mut EngineHost, session: &mut SettingsSession, whol
     if whole_tile_step {
         host.events.step_unit = StepUnit::Whole;
     }
+    // A still scene keeps its frame's generation, and the presenter the texture it has.
+    let query = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .unwrap_or_default();
+    host.set_repeated_frames_detected(!crate::presenter::presents_every_frame(&query));
 }
 
 #[wasm_bindgen]
@@ -515,18 +541,14 @@ impl WebGame {
         host.set_warning_sink(Box::new(audio::warn));
         host.add_game_fonts(fonts);
         host.set_game_folder(Rc::new(web_folder(files.clone(), &loaded_title)));
-        let web_audio = WebAudio::new(files);
-        if dropped {
-            // The page's drop handler is the last gesture; the context made
-            // after it would otherwise wait for the next click.
-            web_audio.resume();
-        }
+        let web_audio = web_audio_of(files, dropped);
         // The player's settings: the volumes sit in front of the audio, the rest follow below.
         let storage = LocalStorage::open();
         let policy = game_policy(manifest.as_deref());
         let page = page_of(&document, &policy);
         let mut session = web_settings(&window, storage.as_ref(), policy);
         host.set_audio(session.wrap_audio(Box::new(web_audio.clone())));
+        keep_moments(&mut session, &loaded_title);
         configure_web_host(&mut host, &mut session, self.whole_tile_step);
         host.set_window_active(document.has_focus().unwrap_or(true));
         host.render();
@@ -558,9 +580,12 @@ impl WebGame {
             session,
             storage,
             overlay,
+            overlay_size: (0, 0),
             modal_pointers: HashSet::new(),
             quick_pointers: HashSet::new(),
             modal_pad: None,
+            pad_gate: wolf_host::gamepad::PadGate::default(),
+            taken_keys: HashSet::new(),
             panel_pointers: HashMap::new(),
             overlay_dirty: true,
             no_clip_chord: NoClipChord::default(),
@@ -780,6 +805,16 @@ impl WebRunner {
         let runner = self.runner.borrow();
         let fonts = runner.host.fonts.borrow();
         fonts.has_font(slot) && !fonts.stand_in_is_bare(slot)
+    }
+
+    /// Why the engine stopped the game on its own, for the page to show; `undefined` for a
+    /// game that ended by itself.
+    pub fn halted_message(&self) -> Option<String> {
+        self.runner
+            .borrow()
+            .host
+            .halted_by()
+            .map(|refusal| refusal.to_string())
     }
 
     /// Ends the game so the page can start another on the same canvas: the

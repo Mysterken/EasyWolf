@@ -2,6 +2,7 @@
 //! over a [`GameFiles`] `Data` folder.
 
 use std::cell::{Cell, RefCell};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Write as _;
@@ -69,6 +70,7 @@ use crate::assets::{
 };
 use crate::files::{GameFiles, MemoryGameFolder, data_path};
 use crate::fonts::{FontFace, FontLibrary, HostFonts, assign_fonts_on_demand, primary_face};
+use crate::history::MessageHistory;
 use crate::pointer::{PointerInput, Swipe, Tap};
 use crate::probe::{
     Explored, Explorer, ProbeBudget, ProbeFailure, ProbeLog, ProbeReplay, ProbeResult,
@@ -93,8 +95,12 @@ use gameplay::Placement;
 mod gpu_frame;
 mod hotkeys;
 mod input_ring;
+mod inspect;
 #[cfg(feature = "mem-stats")]
 mod mem_report;
+mod moments;
+mod options;
+pub use options::DebugOptions;
 mod prepared;
 mod presentation;
 mod render;
@@ -103,6 +109,7 @@ mod save_manager;
 mod savestate;
 mod scene_characters;
 mod sprites;
+mod test_start;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -112,14 +119,12 @@ pub use trace_ring::{TRACE_RING_CAPACITY, TraceRingSink};
 mod video_worker;
 mod videos;
 
-pub use bug_bundle::{
-    BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
-    BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, PRE_STATE_INTERVAL_TICKS,
-    extract_state_from_bundle, is_bug_bundle,
-};
+pub use bug_bundle::*;
 pub use input_ring::{INPUT_RING_CAPACITY, InputRing};
+pub use moments::{CapturedMoment, GoBackError, MomentBlocker};
 pub use prepared::EnginePrep;
 pub use savestate::{COMPRESSED_STATE_MAGIC, StateRestoreError, StateRestoreReport};
+pub use test_start::TestStart;
 
 /// Simulation ticks each autotile animation frame is shown for.
 pub const TICKS_PER_AUTOTILE_FRAME: u32 = 16;
@@ -573,14 +578,14 @@ pub struct EngineHost {
     /// The map being played.
     pub map: WolfMap,
     /// The tile set of the map.
-    pub tileset: WolfTileSet,
+    tileset: WolfTileSet,
     /// The base tile set image.
-    pub base_texture: Texture,
+    base_texture: Texture,
     /// Autotile images by autotile number - 1.
-    pub autotile_textures: Vec<Option<Texture>>,
+    autotile_textures: Vec<Option<Texture>>,
     /// Animation frame drawn for every autotile: advances once every
     /// [`TICKS_PER_AUTOTILE_FRAME`] ticks of [`EngineHost::tick_count`].
-    pub autotile_frame: u32,
+    autotile_frame: u32,
     /// Simulation ticks run by [`EngineHost::step`], wrapping on overflow.
     pub tick_count: u64,
     /// A load on the first tick is fading in: frames are drawn blank until the fade ends and the
@@ -600,13 +605,13 @@ pub struct EngineHost {
     /// variable 28 counts.
     clock: Option<Rc<dyn MonotonicClock>>,
     /// The hero's sheet; `None` while the hero has no graphic.
-    pub player_texture: Option<Texture>,
+    player_texture: Option<Texture>,
     /// The party leader's sprite file the player texture was loaded from
     /// (command 270); empty until events set one.
     leader_sprite: String,
     /// How the leader's sheet is laid out, from the name of its file
     /// ([`SheetLayout::from_path`]).
-    pub leader_layout: SheetLayout,
+    leader_layout: SheetLayout,
     /// The leader's sheet is in the game's archive and not fetched yet: it is
     /// asked for again every frame until it is here.
     leader_waiting: bool,
@@ -614,14 +619,14 @@ pub struct EngineHost {
     /// loaded from (command 270); empty for an unused slot.
     follower_sprites: [String; FOLLOWER_COUNT],
     /// As [`Self::leader_layout`], by party slot - 1.
-    pub follower_layouts: [SheetLayout; FOLLOWER_COUNT],
+    follower_layouts: [SheetLayout; FOLLOWER_COUNT],
     /// As [`Self::leader_waiting`], by party slot - 1.
     follower_waiting: [bool; FOLLOWER_COUNT],
     /// The followers' sheets by party slot - 1; `None` for an unused slot
     /// or a sprite that could not be loaded.
     follower_textures: [Option<Texture>; FOLLOWER_COUNT],
     /// Character sheets of the map's events, by page `graphic_name`.
-    pub event_textures: HashMap<String, Texture>,
+    event_textures: HashMap<String, Texture>,
     /// Character sheet names (page graphics, route command 44's sheets)
     /// whose files are in the game's archive and not fetched yet.
     waiting_sheets: Vec<String>,
@@ -629,16 +634,16 @@ pub struct EngineHost {
     missing_sprites: HashSet<String>,
     /// Shadow images by shadow number (`SysDataBase` type 9), empty when
     /// the game casts no shadows (Game.dat settings byte 5).
-    pub shadow_textures: Vec<Option<Texture>>,
+    shadow_textures: Vec<Option<Texture>>,
     /// The camera that follows the hero over the map.
-    pub camera: Camera2D,
+    camera: Camera2D,
     /// The map's panorama (遠景画像) and its image, drawn beneath the
     /// tilemap; a map may keep the previous one.
-    pub panorama_spec: Option<MapPanoramaSpec>,
+    panorama_spec: Option<MapPanoramaSpec>,
     /// The panorama's image, `None` when the map has none or it did not load.
-    pub panorama_texture: Option<Texture>,
+    panorama_texture: Option<Texture>,
     /// The panorama's auto-scroll so far, in pixels.
-    pub panorama_accum: (f32, f32),
+    panorama_accum: (f32, f32),
     /// The value of system variable 66 (panorama number) last applied: a
     /// script's write that differs from it switches the panorama
     /// ([`Self::update_panorama`]).
@@ -646,26 +651,26 @@ pub struct EngineHost {
     /// The fog layer (system variables 61 to 65): its scroll state and its
     /// image, drawn over the whole map scene. Not part of a save: the
     /// variables are, and the fog loads again from variable 61.
-    pub fog: FogLayer,
+    fog: FogLayer,
     /// The fog layer's image, `None` when no fog is set or it did not load.
-    pub fog_texture: Option<Texture>,
+    fog_texture: Option<Texture>,
     /// The frame at the game's logical resolution.
     pub framebuffer: FrameBuffer,
     /// The shape (width over height) of the screen the frame is shown on, while the player has
-    /// "Extend Map" on: the map is then drawn past the game's own frame ([`Self::extended_frame`]).
+    /// "Extend Map" on: the map is then drawn past the game's own frame ([`Self::shown_frame`]).
     /// `None` draws nothing extra.
     extend_aspect: Option<f32>,
     /// The map scene drawn for [`Self::extend_aspect`], at the game's resolution; `None` when the
     /// last frame had no use for it.
     extended_scene: Option<FrameBuffer>,
-    /// [`Self::extended_frame`]'s frame, kept to reuse its allocation.
+    /// The composed frame of an extended map, kept to reuse its allocation.
     extended_output: FrameBuffer,
     /// Input applied on the next [`EngineHost::step`].
     pub input: InputSnapshot,
     /// The edge of one map tile, in pixels.
-    pub tile_size: u32,
+    tile_size: u32,
     /// The color the frame is cleared to before the scene is drawn.
-    pub clear_color: Color,
+    clear_color: Color,
     /// Map events started by the player, and the one running.
     pub events: EventRunner,
     /// The `Data` folder maps and images are loaded from as the game runs;
@@ -682,11 +687,11 @@ pub struct EngineHost {
     pub audio: Box<dyn AudioEngine>,
     /// Times music fades, background sounds and delayed sound effects
     /// (command 140, map music) for [`Self::audio`].
-    pub mixer: AudioMixer,
+    mixer: AudioMixer,
     /// The voice installed with [`EngineHost::set_speech_engine`].
     speech: SpeechSlot,
     /// Images of the pictures shown so far, by file name.
-    pub picture_textures: HashMap<String, Texture>,
+    picture_textures: HashMap<String, Texture>,
     /// The images the screen mask's writes (command 290 target 3 types 5 / 6) read, by file
     /// name; `None` for one not found.
     pub(crate) mask_textures: HashMap<String, Option<Texture>>,
@@ -731,7 +736,7 @@ pub struct EngineHost {
     /// The Ogg Theora videos playing as pictures.
     videos: Videos,
     /// The message and choice windows' images (`SysDataBase` type 10).
-    pub window_skin: WindowSkin,
+    window_skin: WindowSkin,
     /// The choice cursor's pulse, stepped every tick.
     cursor_pulse: CursorPulse,
     /// The choice window's fade, stepped every tick.
@@ -749,20 +754,20 @@ pub struct EngineHost {
     legacy_choice_window: bool,
     /// Where pictures are drawn against the scene and the windows; the game's
     /// own order ([`SystemInfo::legacy_windows`]), a host may override it.
-    pub picture_order: PictureOrder,
+    picture_order: PictureOrder,
     /// Icon (`\i[n]`) and inline (`\img[path]`) images of the texts shown
     /// so far.
-    pub inline_images: InlineImages,
+    inline_images: InlineImages,
     /// Icons and images that failed to load, so they are tried once.
     missing_images: HashSet<InlineImage>,
     /// Every command events skipped, in the order first met; each is also
     /// warned of once.
-    pub skipped: Vec<UnsupportedCommand>,
+    skipped: Vec<UnsupportedCommand>,
     /// The behavior anomalies counted since the last [`Self::take_anomalies`].
     anomalies: AnomalyCounters,
     /// Every defect met so far, in the order recorded
     /// ([`Self::record_fault`]).
-    pub faults: Vec<EngineFault>,
+    faults: Vec<EngineFault>,
     /// The developer trace ring and the handle it was attached with
     /// ([`Self::set_trace_ring_enabled`]); `None` while off.
     trace_ring: Option<(Rc<RefCell<TraceRingSink>>, wolf_core::TraceHandle)>,
@@ -791,9 +796,9 @@ pub struct EngineHost {
     /// What a keyboard input (command 122 source 3) gets without the input
     /// box ([`Self::interactive_text_input`] off, as in headless runs): this
     /// text, or a cancel when `None` (the default).
-    pub text_input_answer: Option<String>,
+    text_input_answer: Option<String>,
     /// Whether keyboard inputs open [`Self::text_entry`] and wait for the
-    /// player (the windowed host) instead of [`Self::text_input_answer`].
+    /// player (the windowed host) instead of `text_input_answer`.
     pub interactive_text_input: bool,
     /// The input box while a keyboard input waits on the player.
     pub text_entry: Option<TextEntry>,
@@ -802,11 +807,15 @@ pub struct EngineHost {
     /// Why the engine stopped the game on its own, if it did: the game read
     /// protected data that is not a font. [`Self::should_exit`] is set with it,
     /// and the shell tells the player the refusal.
-    pub halted_by: Option<Refusal>,
+    halted_by: Option<Refusal>,
+    /// The hash of the files read at the start, once a moment needed it.
+    game_hash: std::cell::OnceCell<u64>,
+    /// What the player was told since the game was opened.
+    history: MessageHistory,
     /// The guard on the game's files, to learn whether a read met protected data.
     protection_guard: Option<Arc<ProtectionGuard>>,
     /// The read-ahead cache below the guard: the files a map refers to are read on worker threads
-    /// when it is entered ([`Self::prefetch_scene`]).
+    /// when it is entered (`prefetch_scene`).
     warm_files: Option<Arc<crate::WarmFiles>>,
     /// How many times the game has gone back to its title (command 174), so
     /// that a shell can tell a restart from a game still running.
@@ -909,7 +918,7 @@ pub struct EngineHost {
     last_tap_walk: Option<((i32, i32), u64)>,
     /// The pulse on the tile the last tap sent the hero to; it lasts
     /// [`wolf_render::tap_ring::RING_FRAMES`] ticks, and a new tap replaces it.
-    pub tap_ring: Option<TapRing>,
+    tap_ring: Option<TapRing>,
     /// The left button was down on the previous tick, to find a new press.
     mouse_was_down: bool,
     /// The main event was running on the previous tick, to find one that
@@ -935,15 +944,15 @@ pub struct EngineHost {
     /// "Margin Tap to Advance" setting), an `EasyWolf` host option. On by default.
     pub margin_taps: bool,
     /// Draw the blocked tiles over the map (the developer "Show Collision" setting).
-    pub show_collision: bool,
+    show_collision: bool,
     /// Draw each map event's ID over it (the developer "Show Event IDs" setting).
-    pub show_event_ids: bool,
+    show_event_ids: bool,
     /// Presses the assist made, which the next tick reads as Confirm and
     /// Cancel: `(confirm, cancel)`.
     assist_pulse: (bool, bool),
     /// Touch navigation, an `EasyWolf` host option and not Game.exe's
     /// behaviour: while a script screen waits for the basic keys
-    /// ([`Self::script_ui_active`]), a drag ([`Self::assist_swipes`]) is
+    /// ([`Self::script_ui_active`]), a drag (`assist_swipes`) is
     /// direction presses and a tap ([`Self::assist_tap`]) is a Confirm press.
     /// Off here; the touch front ends turn it on. Not persisted yet: the
     /// player settings will make it a saved setting.
@@ -982,7 +991,7 @@ pub struct EngineHost {
     probe_replay: Option<ProbeReplay>,
     /// Ticks one call of [`Self::step`] may run while those presses are made
     /// ([`REPLAY_TICKS_PER_STEP`]); 1 makes them one tick a call, at the pace of a held pad.
-    pub replay_ticks_per_step: u32,
+    replay_ticks_per_step: u32,
     /// The sound effects played since the replay began, so none plays twice.
     replay_sounds: Vec<wolf_core::audio::SoundEffect>,
     /// The map of the script screen last dragged on, being built or built.
@@ -1101,7 +1110,7 @@ impl EngineHost {
         Self::build(loaded, prep, Box::new(NullAudio))
     }
 
-    /// [`Self::new`] and [`Self::from_prepared`]: the engine of `loaded` with the skin, fonts and
+    /// [`Self::new`] and `from_prepared`: the engine of `loaded` with the skin, fonts and
     /// shadows `prep` read.
     #[allow(
         clippy::too_many_lines,
@@ -1224,6 +1233,8 @@ impl EngineHost {
             text_entry: None,
             should_exit: false,
             halted_by: None,
+            game_hash: std::cell::OnceCell::new(),
+            history: MessageHistory::default(),
             title_returns: 0,
             game_step_unit: loaded.system_info.step_unit(),
             frozen_frame: None,
@@ -1394,7 +1405,7 @@ impl EngineHost {
     /// then camera.
     ///
     /// While the presses of a tap-select or a drag path are being made on a script screen
-    /// ([`Self::is_probe_replaying`]) the call runs up to [`Self::replay_ticks_per_step`] ticks,
+    /// ([`Self::is_probe_replaying`]) the call runs up to `replay_ticks_per_step` ticks,
     /// so the cursor jumps to its item within a frame or two instead of walking there at the
     /// pace of the presses. The front end draws once, after the call. An `EasyWolf` host rule,
     /// not Game.exe behaviour; see `Self::tick_once` and [`REPLAY_TICKS_PER_STEP`].
@@ -1437,6 +1448,7 @@ impl EngineHost {
             ticks += 1;
         }
         self.input.mouse = mouse;
+        self.collect_history();
         if let Some(arguments) = self.pending_restart.take() {
             self.restart_with_arguments(&arguments);
         }
@@ -1457,47 +1469,6 @@ impl EngineHost {
         self.halted_by.is_some()
     }
 
-    /// Keeps [`Self::boot_veil`]: on for the tick of a load on the first tick, then until the fade
-    /// has ended and the game has put up its own screen, at most [`BOOT_VEIL_MAX_TICKS`] ticks in.
-    ///
-    /// An autorun event still running on the first tick over an empty picture list (a title built
-    /// by the map's own autorun) also raises it, and lowers it as soon as the game shows a
-    /// picture, opens a message, choice or input box, transfers, or the autorun ends.
-    fn update_boot_veil(&mut self, boot_load: bool, transferred: bool) {
-        let ui_open = self.events.shown_message().is_some()
-            || self.events.interpreter.choices().is_some()
-            || self.text_entry.is_some();
-        if boot_load {
-            self.boot_veil = true;
-            self.boot_veil_autorun = false;
-            self.boot_veil_pictures = None;
-            return;
-        }
-        if self.tick_count == 1
-            && !transferred
-            && self.events.is_busy()
-            && self.events.world.pictures.is_empty()
-            && !ui_open
-        {
-            self.boot_veil = true;
-            self.boot_veil_autorun = true;
-            self.boot_veil_pictures = None;
-        }
-        if !self.boot_veil {
-            return;
-        }
-        let pictures = self.events.world.pictures.len();
-        let settled = *self.boot_veil_pictures.get_or_insert(pictures);
-        let ended = !self.events.world.screen_transition.is_running();
-        let autorun_done =
-            self.boot_veil_autorun && (ui_open || transferred || !self.events.is_busy());
-        if self.tick_count > BOOT_VEIL_MAX_TICKS || (ended && (pictures > settled || autorun_done))
-        {
-            self.boot_veil = false;
-            self.boot_veil_autorun = false;
-        }
-    }
-
     /// Copies system variable 8 to the picture metrics, which measure text at that size.
     fn sync_metrics_base_font_size(&self) {
         let size = u32::try_from(self.system_var(SYSTEM_BASE_FONT_SIZE)).unwrap_or(0);
@@ -1510,7 +1481,7 @@ impl EngineHost {
     /// textures), and only the drawing is left to the front end.
     ///
     /// While a replay is under way ([`Self::probe_replay`]) and batched
-    /// ([`Self::replay_ticks_per_step`] over 1), a sound effect already played since the replay
+    /// (`replay_ticks_per_step` over 1), a sound effect already played since the replay
     /// began is not played again: the cursor moving along the rows gives one sound, not one per
     /// press, though the replay goes on over several frames. Another effect plays once. The
     /// cursor sound is not named anywhere: it is the effect the presses repeat.
@@ -1530,6 +1501,7 @@ impl EngineHost {
         self.record_developer_tick();
         self.advance_clocks();
         let (input, swipe) = self.tick_input();
+        self.record_start_input(&input);
         self.update_tap_to_walk(&input);
         self.events.set_walk_key(self.tap_walk_step_key());
         self.events.world.choice_hit = self.choice_hit_layout();
@@ -1687,6 +1659,7 @@ impl EngineHost {
                 masked_characters,
                 panorama,
             } => {
+                self.record_loaded_game();
                 self.transfer_waiting(
                     map_id,
                     hero_half_tile.unwrap_or_else(|| HalfPoint::of_tile(x, y)),
@@ -1707,7 +1680,7 @@ impl EngineHost {
             }
             // Command 174: back to the title.
             InterpreterSignal::ReturnToTitle => {
-                self.return_to_title();
+                self.go_to_title();
                 self.record_reset(RESET_BY_TITLE_COMMAND);
             }
             // Command 1000 [6]: the game starts again, after this tick.
@@ -1782,12 +1755,6 @@ impl EngineHost {
     /// 4..=6. Japanese until a front end sets it.
     pub fn set_system_language(&mut self, language: wolf_core::SystemLanguage) {
         self.events.world.variables.system_language = language;
-    }
-
-    /// The Windows host the engine stands for ([`wolf_core::HostLocale`]); Japanese until a front
-    /// end sets it.
-    pub fn host_locale(&self) -> wolf_core::HostLocale {
-        self.events.compat.host_locale
     }
 
     /// Sets the Windows host the engine stands for ([`Self::host_locale`]). The fonts are looked

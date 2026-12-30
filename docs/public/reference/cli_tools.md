@@ -249,7 +249,7 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `[GAME]` | `EASYWOLF_DATA_DIR` | Directory or archive path | Probed local `Data/` | Game source folder or archive. |
 | `--present-mode MODE` | `EASYWOLF_PRESENT_MODE` | `auto-vsync`, `fifo`, `fifo-relaxed`<br>`mailbox`, `immediate`, `auto-no-vsync` | `auto-vsync` | Presentation mode on the display surface. |
 | `--frame-latency N` | `EASYWOLF_FRAME_LATENCY` | `1`, `2`, `3` | `1` | Swapchain frame queue depth (desired maximum frame latency). |
-| `--tick-source SOURCE` | `EASYWOLF_TICK_SOURCE` | `auto`, `timer`, `vsync` | `auto` | `auto` locks simulation ticks to presented frames when VSync blocks at an integer multiple of the game's frame rate and falls back to the timer (or low-latency Mailbox presentation when offered); `timer` uses a free-running monotonic clock; `vsync` locks to every $k$-th presented vblank frame with a notice on fallback. |
+| `--tick-source SOURCE` | `EASYWOLF_TICK_SOURCE` | `auto`, `timer`, `vsync` | `auto` | `auto` locks simulation ticks to presented frames when VSync blocks at an integer multiple of the game's frame rate (leaving them to the timer while nothing on screen moves) and falls back to the timer (or low-latency Mailbox presentation when offered); `timer` uses a free-running monotonic clock; `vsync` locks to every $k$-th presented vblank frame with a notice on fallback. |
 | `--timer MODE` | `EASYWOLF_TIMER` | `default`, `precise` | `default` | Standard OS timer vs 1 ms precision timer with spin wait. When neither `--timer` nor `--spin-ms` is given, `--tick-source auto` enables `precise` automatically when running on the timer. |
 | `--spin-ms N` | `EASYWOLF_SPIN_MS` | `0..16` | `0` (`1` with `--timer precise` or `--tick-source auto` on the timer) | Lead time in milliseconds before tick deadline to busy-spin. When it is above 0, the margin widens to twice the lateness the timer was seen to wake with (a moving average over about 8 wake-ups), up to 4 ms. |
 | `--scale-filter FILTER` | `EASYWOLF_SCALE_FILTER` | `nearest`, `linear` | `nearest` | Frame sampling algorithm when upscaling into the window. |
@@ -273,9 +273,12 @@ Where `[GAME]` is an optional path to a game directory, or an archive file (`.zi
 | `--config PATH` | `EASYWOLF_PACK_CONFIG` | Path to an `easywolf.toml` manifest | Auto-discovers `<game>/easywolf.toml` if present | With `--pack`: commercial distribution manifest configuring presets, locked/default settings, opt-in visible Settings rows, Quick Bar, Dev HUD, `[platform.desktop.window]` startup options, and `[controls]` (control mode, WASD movement, key remaps, semantic labels, on-screen `pad_buttons`, and `quick_bar_keys`). Bundled into Desktop, macOS, Android (`assets/easywolf.toml`), and Web (`game.zip`). |
 | `--preset PRESET` | `EASYWOLF_PACK_PRESET` | `full`, `commercial`, `minimal`, `kiosk` | Manifest's `preset`, or unpackaged `full` | With `--pack`: selects or overrides the distribution preset for the bundled `easywolf.toml`. |
 | `--embed-config` | `EASYWOLF_PACK_EMBED_CONFIG` | Flag (`1`/`true` in env) | `false` | With `--pack`: embeds `easywolf.toml` inside the Windows PE `RCDATA` resource or Linux ELF footer trailer (CRC32-verified) instead of writing a loose file; takes precedence over loose `easywolf.toml` at runtime. macOS always keeps `Contents/Resources/easywolf.toml` for codesign compatibility. |
+| `--soundfont SF2` | `EASYWOLF_PACK_SOUNDFONT` | Path to `.sf2` | None | With `--pack`: a SoundFont for the MIDI music of a game whose folder holds none. |
+| `--include-saves` | `EASYWOLF_PACK_INCLUDE_SAVES` | Flag (`1`/`true` in env) | `false` | With `--pack`: packs the save (`.sav`) files, which are otherwise left out and listed. Android and Web builds take only those inside `Data/`. |
 | *(None)* | `EASYWOLF_SOUNDFONT` | Path to `.sf2` | Embedded `microGM` | Absolute path to custom SoundFont 2 bank for MIDI synthesis. |
 | *(None)* | `EASYWOLF_AUDIO_BUFFER` | Buffer frames (e.g. `512`, `1024`) | `1024` | Primary low-latency CPAL output buffer frame count. |
 | *(None)* | `EASYWOLF_LOG` / `RUST_LOG` | Directives (`vm,var,xfer`, `trace`, ...) | `none` | Engine telemetry and trace logging filter. |
+| *(None)* | `EASYWOLF_PRESENT_ALL` | `1` | off | For developers, to find faults: the software renderer puts every frame on the window, also one identical to the frame shown. |
 | *(None)* | `EASYWOLF_WHOLE_TILE_STEP` | `0`, `1` | `0` | Debug override: move full tiles instead of half tiles. |
 
 ### Archive Key File (`keys.toml`)
@@ -402,7 +405,7 @@ python3 tools/range_server.py [OPTIONS]
 
 ## `tools/docker_pack.py`
 
-Containerized packaging wrapper executed inside Docker to build cross-platform game bundles without local toolchain dependencies.
+The entry point of the [packager image](../guides/packaging_and_compression.md#headless-docker-packaging). `web` and `linux` compile the engine; `android` runs `wolf-desktop --pack` on the released app, with no Android SDK.
 
 ### Usage
 ```bash
@@ -415,7 +418,10 @@ python3 tools/docker_pack.py --target <TARGET> [OPTIONS]
 | `--target <TARGET>` | Choice | *Required* | Target format: `web`, `linux`, or `android`. *(Note: `windows` and `macos` are rejected with guidance to use `package_desktop.py` on their native toolchains).* |
 | `--game <DIR>` | Path | `/game` | Game root directory mounted inside the container. |
 | `--output <DIR>` | Path | `dist/` | Destination folder relative to the game root. |
-| `--soundfont <PATH>` | Path | None | Path to a `.sf2` SoundFont to bundle (for `android` target). |
+| `--soundfont <PATH>` | Path | None | `android`: a `.sf2` for a game whose folder holds none. |
+| `--android-key <PEM>` | Path | A key kept in `signing-key/` in the game's folder | `android`: the ECDSA P-256 PEM key the APK is signed with. |
+| `--release-tag <TAG>` | Tag | `v` and the packager's version | `android`: the release the app is downloaded from; another version than the packager's is said. |
+| `--template-dir <DIR>` | Path | None | `android`: a folder holding `easywolf-android.apk`, instead of downloading. |
 
 ## `tools/build_docs.py`
 

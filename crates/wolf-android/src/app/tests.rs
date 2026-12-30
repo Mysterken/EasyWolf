@@ -1,9 +1,9 @@
-use super::launcher::is_project_link;
 use super::*;
 use pretty_assertions::assert_eq;
 use std::cell::Cell;
 use std::rc::Rc;
 use wolf_core::{InputSnapshot, TextInputRequest};
+use wolf_host::update_check::is_project_link;
 use wolf_host::{AssetLoader, CameraSmoothing, PortraitPosition, ScaleMode, TextEntry};
 use wolf_host_ui::LauncherSpot;
 
@@ -47,23 +47,23 @@ fn a_trim_memory_event_drops_the_pictures_the_game_is_not_showing() {
     let cache = |app: &mut MobileApp| {
         let texture = wolf_render::Texture::from_rgba(1, 1, vec![wolf_render::Color::WHITE]);
         app.host
-            .picture_textures
+            .picture_textures_mut()
             .insert("Picture/A.png".to_owned(), texture.unwrap());
     };
     cache(&mut app);
     // A level that asks for nothing leaves the cache alone.
     app.on_trim_memory(0);
     app.on_trim_memory(16);
-    assert_eq!(app.host.picture_textures.len(), 1);
+    assert_eq!(app.host.picture_textures().len(), 1);
     app.on_trim_memory(15);
-    assert!(app.host.picture_textures.is_empty(), "critical");
+    assert!(app.host.picture_textures().is_empty(), "critical");
     cache(&mut app);
     app.on_trim_memory(20);
-    assert!(app.host.picture_textures.is_empty(), "hidden");
+    assert!(app.host.picture_textures().is_empty(), "hidden");
     cache(&mut app);
     // Moderate drops what was never shown, too.
     app.on_trim_memory(5);
-    assert!(app.host.picture_textures.is_empty(), "moderate");
+    assert!(app.host.picture_textures().is_empty(), "moderate");
 }
 
 #[test]
@@ -84,15 +84,15 @@ fn the_system_bars_are_hidden_again_on_focus_gain_and_a_new_screen_size() {
 fn a_tap_on_the_top_row_of_the_whole_screen_reaches_the_game() {
     // With the bars hidden the window is the display: its first pixel row is the game's.
     let mut app = rendered();
-    let top = app.map_point(1200.0, 0.0).expect("on the screen");
+    let top = app.map_point(900.0, 0.0).expect("on the screen");
     assert!(top.inside);
     assert_eq!(top.position.1, 0);
     let bottom = app
-        .map_point(1200.0, f64::from(H) - 1.0)
+        .map_point(900.0, f64::from(H) - 1.0)
         .expect("on the screen");
     assert!(bottom.inside);
     assert_eq!(bottom.position.1, app.host().framebuffer.height as i32 - 1);
-    app.on_touch(1, TouchPhase::Started, 1200.0, 0.0);
+    app.on_touch(1, TouchPhase::Started, 900.0, 0.0);
     hold(&mut app);
     assert!(app.host().input.mouse.left);
     assert_eq!(app.host().input.mouse.y, 0);
@@ -110,6 +110,9 @@ fn a_window_that_grew_without_a_resize_event_is_found() {
         Some(screen)
     );
 }
+
+mod identities;
+mod shortcuts;
 
 /// Runs the one tick that is next due.
 fn tick(app: &mut MobileApp) -> TickReport {
@@ -182,6 +185,7 @@ fn game_view(app: &MobileApp) -> Viewport {
         app.screen.0,
         app.screen.1,
     )
+    .below(app.game_top(), app.screen.0, app.screen.1)
 }
 
 /// The screen position of logical game pixel `(x, y)`'s centre, under the
@@ -399,14 +403,14 @@ fn a_finger_on_a_control_of_the_gamepad_is_not_the_mouse() {
     let mut app = rendered();
     app.on_resize(PhysicalSize::new(1280, 720));
     let dpad = app.tracker().layout().dpad;
-    let (x, y) = (dpad.x, dpad.y - dpad.radius * 0.5);
+    let (x, y) = (dpad.x + dpad.radius * 0.5, dpad.y);
     assert!(
         app.map_point(x, y).is_some_and(|at| at.inside),
         "over the game"
     );
     app.on_touch(1, TouchPhase::Started, x, y);
     hold(&mut app);
-    assert!(app.host().input.up);
+    assert!(app.host().input.right);
     assert!(!app.host().input.mouse.left);
     // Sliding onto the rest of the game does not make it one.
     let (gx, gy) = screen_of(&app, GAME);
@@ -1448,10 +1452,18 @@ fn a_game_in_portrait_is_drawn_whole_and_clear_of_the_gamepad() {
         .iter()
         .map(|c| c.y - c.radius)
         .fold(f64::MAX, f64::min);
+        // Under a camera hole, where the game starts lowest.
+        let mut app = app();
+        app.on_resize(PhysicalSize::new(w, h));
+        app.session.set_safe_top(100);
         // A 4:3 and a 16:9 game.
         for (fw, fh) in [(640, 480), (1280, 720)] {
             for portrait in [PortraitPosition::Top, PortraitPosition::Center] {
-                let view = Viewport::for_mode(ScaleMode::AspectFit, portrait, fw, fh, w, h);
+                let view = Viewport::for_mode(ScaleMode::AspectFit, portrait, fw, fh, w, h).below(
+                    app.game_top(),
+                    w,
+                    h,
+                );
                 assert!(
                     view.x + view.width <= w && view.y + view.height <= h,
                     "{w}x{h}"
@@ -1464,6 +1476,32 @@ fn a_game_in_portrait_is_drawn_whole_and_clear_of_the_gamepad() {
             }
         }
     }
+}
+
+#[test]
+fn an_upright_game_starts_below_the_camera_hole_and_the_closed_handle() {
+    let mut app = rendered();
+    for (w, h) in PORTRAIT {
+        app.on_resize(PhysicalSize::new(w, h));
+        for hole in [0, 100] {
+            app.session.set_safe_top(hole);
+            let handle = app.session.quick_bar_layout(w, h).bounds;
+            assert!(
+                handle.height > hole,
+                "the closed handle reaches below the hole"
+            );
+            let view = app.game_viewport();
+            assert!(
+                view.y >= handle.height,
+                "{w}x{h}, hole {hole}: the game starts at {}, under the handle to {}",
+                view.y,
+                handle.height
+            );
+        }
+    }
+    // Sideways the game fills the height and stays where it is.
+    app.on_resize(PhysicalSize::new(W, H));
+    assert_eq!(app.game_viewport().y, 0);
 }
 
 #[test]
@@ -1621,6 +1659,7 @@ impl GameLibrary for FakeLibrary {
             fps: 30,
             audio: Box::new(NoAudioHandle),
             soundfont: None,
+            saves: None,
         })
     }
 
@@ -1718,6 +1757,8 @@ fn hold_card(app: &mut MobileApp, index: usize) -> (f64, f64) {
 fn ask_remove(app: &mut MobileApp, index: usize) {
     let at = hold_card(app, index);
     app.on_touch(1, TouchPhase::Ended, at.0, at.1);
+    // On a phone, removing is on the sheet's Details tab.
+    tap_spot(app, LauncherSpot::Tab(2));
     tap_spot(app, LauncherSpot::RemoveRow);
 }
 
@@ -1828,6 +1869,20 @@ fn text_typed_while_the_search_is_not_focused_goes_nowhere() {
         false,
     );
     assert_eq!(app.scene().unwrap().shown_games(), [0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn a_destroyed_activity_ends_the_loop_whatever_shows() {
+    let destroyed = Rc::new(Cell::new(false));
+    let mut app = app();
+    assert!(!app.ends_with_activity(), "nothing tells of the activity");
+    let seen = destroyed.clone();
+    app.set_activity_ending(move || seen.get());
+    assert!(!app.ends_with_activity());
+    // A destroyed activity has no window: the check does not wait for one.
+    app.suspend();
+    destroyed.set(true);
+    assert!(app.ends_with_activity());
 }
 
 #[test]
@@ -2890,6 +2945,7 @@ fn a_long_press_then_remove_deletes_the_game_and_keeps_its_saves() {
         rig.app.is_launcher(),
         "holding is not tapping: nothing started"
     );
+    tap_spot(&mut rig.app, LauncherSpot::Tab(2));
     tap_spot(&mut rig.app, LauncherSpot::RemoveRow);
     assert!(
         rig.removed.borrow().is_empty(),
@@ -2900,7 +2956,7 @@ fn a_long_press_then_remove_deletes_the_game_and_keeps_its_saves() {
     assert_eq!(rig.app.scene().unwrap().games().len(), 2);
     assert_eq!(
         rig.app.scene().unwrap().message(),
-        Some("Removed Game 2. Its saves are kept.")
+        Some("Removed Game 2. Its saves and their earlier copies are kept.")
     );
     assert!(rig.scans.get() >= 2);
 }
@@ -3085,6 +3141,18 @@ fn tap_modal(app: &mut MobileApp, which: wolf_host_ui::ModalSpot) {
     tap_at(app, at);
 }
 
+/// Turns the wheel over the open modal until `spot` is well inside the window.
+fn scroll_to(app: &mut MobileApp, spot: wolf_host_ui::ModalSpot) {
+    // The modal may stand as a drawer at one side: the wheel must turn over the modal itself.
+    app.pointer_at = (modal_spot(app, spot).0, f64::from(app.screen.1) / 2.0);
+    for _ in 0..40 {
+        if modal_spot(app, spot).1 < f64::from(app.screen.1) * 0.7 {
+            break;
+        }
+        app.on_wheel(winit::event::MouseScrollDelta::LineDelta(0.0, -2.0));
+    }
+}
+
 /// Opens the settings of a running game with the system Back button.
 fn tap_gear_of(app: &mut MobileApp) {
     let back = Key::Named(NamedKey::BrowserBack);
@@ -3125,6 +3193,7 @@ fn game_settings_of_the_action_sheet_are_kept_for_that_game_alone() {
     open_game_settings(&mut rig.app);
     assert_eq!(rig.app.session.context(), &game_zero_context());
     assert!(!rig.app.session.settings().left_handed);
+    scroll_to(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     assert!(rig.app.session.settings().left_handed);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Close);
@@ -3192,6 +3261,7 @@ fn a_game_runs_with_its_overrides_and_the_library_goes_back_to_the_systems() {
     // The gear of the game edits the game's file, and its button returns to the library.
     tap_gear_of(&mut rig.app);
     assert!(rig.app.session.is_open());
+    scroll_to(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::LeftHanded);
     assert!(!rig.app.session.settings().left_handed);
     tap_modal(&mut rig.app, wolf_host_ui::ModalSpot::Return);
@@ -4199,6 +4269,69 @@ mod about {
         );
     }
 
+    fn line(app: &MobileApp) -> Option<String> {
+        match &app.mode {
+            Mode::Launcher(scene) => scene.update_line(),
+            Mode::Game => None,
+        }
+    }
+
+    const LINE: &str = "EasyWolf 99.0.0 is available";
+
+    #[test]
+    fn the_library_names_a_newer_version_and_opens_its_page_or_dismisses_it_for_good() {
+        let (mut app, picker, home) = web_app(Some(NEWER));
+        assert_eq!(line(&app), None);
+        app.auto_check_for_updates_at(1_700_000_000);
+        tick_until(&mut app, |app| line(app).is_some());
+        assert_eq!(line(&app).as_deref(), Some(LINE));
+        app.on_resize(PhysicalSize::new(1080, 2376));
+        tick(&mut app);
+        tap_spot(&mut app, LauncherSpot::UpdateView);
+        assert_eq!(
+            *picker.urls.lock().unwrap(),
+            ["https://github.com/mysterken/EasyWolf/releases/tag/v99.0.0"]
+        );
+        tap_spot(&mut app, LauncherSpot::UpdateDismiss);
+        assert_eq!(line(&app), None);
+        let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+        assert_eq!(kept.dismissed_update_tag, "v99.0.0");
+
+        // Saving the settings keeps the dismissal.
+        app.save_settings(false);
+        let kept = wolf_host::settings::Settings::load(&home.0.join("internal/settings.ini"));
+        assert_eq!(kept.dismissed_update_tag, "v99.0.0");
+    }
+
+    #[test]
+    fn an_automatic_check_that_fails_says_nothing_and_a_pressed_one_says_so() {
+        let (mut app, picker, _home) = web_app(None);
+        app.auto_check_for_updates_at(1_700_000_000);
+        tick_until(&mut app, |app| status(app) != UpdateStatus::Checking);
+        assert_eq!(status(&app), UpdateStatus::Unknown);
+        assert_eq!(line(&app), None);
+        assert_eq!(picker.fetches.load(Ordering::Relaxed), 1);
+        assert_eq!(checked(&mut app), UpdateStatus::Failed);
+    }
+
+    #[test]
+    fn the_next_start_names_the_version_it_learned_before() {
+        let (mut app, _picker, home) = web_app(Some(NEWER));
+        app.auto_check_for_updates_at(1_700_000_000);
+        tick_until(&mut app, |app| line(app).is_some());
+        let picker = Arc::new(FakePicker::default());
+        picker.web.store(true, Ordering::Relaxed);
+        let mut again = rig(1, Some(picker.clone()), None).app;
+        again.set_settings(
+            home.0.join("internal/settings.ini"),
+            home.0.join("Soundfonts"),
+        );
+        again.auto_check_for_updates_at(1_700_000_005);
+        tick(&mut again);
+        assert_eq!(line(&again).as_deref(), Some(LINE));
+        assert_eq!(picker.fetches.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn a_link_off_the_repository_is_never_opened() {
         assert!(is_project_link("https://github.com/mysterken/EasyWolf"));
@@ -4265,17 +4398,12 @@ impl PatchRig {
         self.app.scene().unwrap()
     }
 
-    /// Opens the first game's action sheet and taps Patch Manager. The patches open inside the
-    /// sheet and a second tap on the header would fold them up again, so a sheet that already
-    /// shows them is left as it is.
+    /// Opens the first game's sheet (unless it is up) on its Patches tab.
     fn open_patches(&mut self) {
-        if self.scene().patches_game().is_some() {
-            return;
-        }
         if !self.scene().has_dialog() {
             tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
         }
-        tap_spot(&mut self.app, LauncherSpot::PatchesRow);
+        tap_spot(&mut self.app, LauncherSpot::Tab(1));
     }
 
     /// Adds a patch of `files` by way of the picker, a folder named `name`.
@@ -4404,7 +4532,8 @@ fn turning_a_patch_off_moving_it_and_removing_it_change_what_the_game_starts_wit
     rig.open_patches();
 
     // Move Newer down: Older wins.
-    tap_spot(&mut rig.app, LauncherSpot::PatchDown(0));
+    tap_spot(&mut rig.app, LauncherSpot::PatchMenu(0));
+    tap_spot(&mut rig.app, LauncherSpot::MoveDown(0));
     assert_eq!(
         rig.rows(),
         [("Older".to_owned(), true), ("Newer".to_owned(), true)]
@@ -4419,7 +4548,8 @@ fn turning_a_patch_off_moving_it_and_removing_it_change_what_the_game_starts_wit
     rig.open_patches();
 
     // Remove Newer after the question: the base shows.
-    tap_spot(&mut rig.app, LauncherSpot::PatchRemove(1));
+    tap_spot(&mut rig.app, LauncherSpot::PatchMenu(1));
+    tap_spot(&mut rig.app, LauncherSpot::RemovePatch(1));
     assert_eq!(rig.rows().len(), 2, "not before it is confirmed");
     tap_spot(&mut rig.app, LauncherSpot::ConfirmRemovePatch);
     assert_eq!(rig.rows(), [("Older".to_owned(), false)]);
@@ -4643,7 +4773,7 @@ fn a_removal_shows_a_progress_strip_without_cancel_and_ends_with_a_notice() {
     assert!(scene.is_notice());
     assert_eq!(
         scene.message(),
-        Some("Removed EasyWolf Blank Project. Its saves are kept.")
+        Some("Removed EasyWolf Blank Project. Its saves and their earlier copies are kept.")
     );
     assert!(scene.games().is_empty(), "the library was scanned again");
     assert!(!rig.root.0.join("Games/Fixture Game").exists());
@@ -4680,15 +4810,12 @@ impl PatchRig {
         std::fs::read(file).ok()
     }
 
-    /// Opens the first game's action sheet (unless it is up) and taps Saves Manager.
+    /// Opens the first game's sheet (unless it is up) on its Saves tab.
     fn open_saves(&mut self) {
-        if self.scene().saves_game().is_some() {
-            return;
-        }
         if !self.scene().has_dialog() {
             tap_spot(&mut self.app, LauncherSpot::CardMenu(0));
         }
-        tap_spot(&mut self.app, LauncherSpot::SavesRow);
+        tap_spot(&mut self.app, LauncherSpot::Tab(0));
     }
 
     /// Ticks until no work shows and a message is there that was not before.
@@ -4738,12 +4865,51 @@ fn a_library_that_keeps_no_saves_offers_none() {
     assert!(rig.scene().saves_available());
 }
 
+/// The sheet's saves come with the frame that opens it: left for the next touch, they were
+/// filled in under that tap.
+#[test]
+fn a_sheet_opened_by_a_long_press_has_its_saves_before_the_next_touch() {
+    let mut rig = PatchRig::new();
+    hold_card(&mut rig.app, 0);
+    tick(&mut rig.app);
+    assert_eq!(rig.scene().saves_game(), Some(0));
+}
+
+#[test]
+fn a_change_of_language_rewords_the_saves_of_the_open_sheet() {
+    use wolf_text::{Language, set_language_on_this_thread};
+    set_language_on_this_thread(Some(Language::English));
+    let mut rig = PatchRig::new();
+    hold_card(&mut rig.app, 0);
+    tick(&mut rig.app);
+    let Mode::Launcher(scene) = &mut rig.app.mode else {
+        panic!("the library is up");
+    };
+    scene.set_saves_view(crate::launcher_scene::SavesView {
+        current: vec![wolf_host::save_history::CurrentSave {
+            file: "Save/SaveData01.sav".to_owned(),
+            saved_millis: 0,
+        }],
+        ..SavesView::default()
+    });
+    let english = rig.scene().save_rows_text();
+    rig.app
+        .set_locale(|| set_language_on_this_thread(Some(Language::Japanese)));
+
+    rig.app.on_configuration_changed();
+
+    let japanese = rig.scene().save_rows_text();
+    set_language_on_this_thread(Some(Language::English));
+    assert_ne!(english[0].0, japanese[0].0, "the row's name");
+    assert_ne!(english[0].1, japanese[0].1, "when it was saved");
+}
+
 #[test]
 fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     let mut rig = PatchRig::new();
     rig.open_saves();
     assert_eq!(rig.scene().saves_game(), Some(0));
-    assert_eq!(rig.scene().saves_view().summary, "No saves yet");
+    assert!(rig.scene().saves_view().current.is_empty());
     assert!(!rig.scene().saves_view().can_undo);
     rig.app.on_key(&back(), None, ElementState::Pressed, false);
     rig.app.on_key(&back(), None, ElementState::Released, false);
@@ -4752,8 +4918,15 @@ fn the_saves_screen_opens_on_the_summary_and_goes_back() {
     rig.write_save("SaveData01.sav", b"one");
     rig.write_save("System.sav", b"sys");
     rig.open_saves();
-    let summary = rig.scene().saves_view().summary.clone();
-    assert!(summary.starts_with("1 save, newest 20"), "{summary}");
+    let mut files: Vec<String> = rig
+        .scene()
+        .saves_view()
+        .current
+        .iter()
+        .map(|save| save.file.clone())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["Save/SaveData01.sav", "Save/System.sav"]);
 }
 
 #[test]
@@ -4814,7 +4987,12 @@ fn with_no_saves_the_dialog_is_not_even_opened() {
     let mut rig = PatchRig::new();
     rig.open_saves();
     let out = rig.root.0.join("never.zip");
+    // The sheet offers no Export: a tap where it would be asks for nothing.
     let picker = rig.export_to(picked(PickedKind::File, "never.zip"), &out);
+    assert_eq!(rig.scene().message(), None);
+    assert!(picker.shown.lock().unwrap().is_empty());
+    // And the app refuses it, however it is asked.
+    rig.app.ask_saves_export();
     assert_eq!(
         rig.scene().message(),
         Some("There are no saves to export yet.")
@@ -4917,7 +5095,6 @@ fn the_cards_count_the_saves_after_an_import_an_undo_and_a_game() {
     assert_eq!(rig.scene().save_counts(), [0, 0]);
 
     tap_spot(&mut rig.app, LauncherSpot::CardMenu(1));
-    tap_spot(&mut rig.app, LauncherSpot::SavesRow);
     rig.pick_saves(
         "Backup",
         &[
@@ -5736,11 +5913,11 @@ mod automatic_control {
     fn the_pad_follows_the_directions_of_the_game() {
         let mut app = app();
         app.apply_settings();
-        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker.options().style, DpadStyle::Automatic);
         moves_in(&mut app, 8);
         assert_eq!(app.tracker.options().style, DpadStyle::Octagon8Way);
         moves_in(&mut app, 4);
-        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker.options().style, DpadStyle::Automatic);
     }
 
     #[test]
@@ -5751,7 +5928,7 @@ mod automatic_control {
         app.on_touch(1, TouchPhase::Started, dpad.x + dpad.radius * 0.6, dpad.y);
         assert!(app.tracker.holds_dpad());
         moves_in(&mut app, 8);
-        assert_eq!(app.tracker.options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker.options().style, DpadStyle::Automatic);
         app.on_touch(1, TouchPhase::Ended, dpad.x, dpad.y);
         app.apply_settings();
         assert_eq!(app.tracker.options().style, DpadStyle::Octagon8Way);
@@ -5976,8 +6153,9 @@ mod settings_wiring {
     fn the_directional_style_follows_the_settings() {
         use wolf_host::DpadStyle;
         let (app, _kept) = app_with(None);
-        assert_eq!(app.tracker().options().style, DpadStyle::Cross4Way);
+        assert_eq!(app.tracker().options().style, DpadStyle::Automatic);
         for (text, style) in [
+            ("cross_4way", DpadStyle::Cross4Way),
             ("octagon_8way", DpadStyle::Octagon8Way),
             ("8way", DpadStyle::Octagon8Way),
             ("joystick", DpadStyle::Joystick),
@@ -6148,6 +6326,7 @@ mod settings_wiring {
     fn a_finger_that_slides_off_a_switch_edits_nothing_and_a_tap_flips_it_once() {
         let (mut app, _kept) = app_with(None);
         tap_gear(&mut app, 1);
+        scroll_to(&mut app, ModalSpot::LeftHanded);
         let (x, y) = spot(&mut app, ModalSpot::LeftHanded);
         // Pressed on the switch, the finger slides away and lifts elsewhere on the card.
         app.on_touch(2, TouchPhase::Started, x, y);
@@ -6172,6 +6351,7 @@ mod settings_wiring {
     fn a_finger_dragged_along_a_slider_sets_it_and_a_press_does_not_repeat() {
         let (mut app, _kept) = app_with(None);
         tap_gear(&mut app, 1);
+        scroll_to(&mut app, ModalSpot::OpacityLeft);
         let (left, y) = spot(&mut app, ModalSpot::OpacityLeft);
         let (right, _) = spot(&mut app, ModalSpot::OpacityRight);
         app.on_touch(2, TouchPhase::Started, left, y);
@@ -6740,12 +6920,12 @@ fn middle_of(bounds: wolf_render::overlay::HudBounds) -> (f64, f64) {
     )
 }
 
-/// Where the Quick Actions pill's handle is.
+/// Where the quick bar island's handle is.
 fn quick_handle(app: &MobileApp) -> (f64, f64) {
     middle_of(app.session.quick_bar_layout(W, H).handle)
 }
 
-/// Where `button` of the open Quick Actions strip is.
+/// Where `button` of the open quick bar island is.
 fn quick_button(app: &MobileApp, button: wolf_host_ui::QuickButton) -> (f64, f64) {
     let layout = app.session.quick_bar_layout(W, H);
     let (_, at) = layout
@@ -6766,20 +6946,29 @@ fn with_quick_strip() -> MobileApp {
 }
 
 #[test]
+fn the_quick_actions_strip_is_on_by_default_beside_the_on_screen_gamepad() {
+    let app = rendered();
+    let settings = app.session.settings();
+    assert_eq!(settings.pad_layout, wolf_host::PadLayout::Classic);
+    assert!(settings.quick_bar);
+    assert!(app.session.quick_bar_shown());
+}
+
+#[test]
 fn a_tap_on_the_quick_handle_opens_the_strip_and_never_reaches_the_game() {
     let mut app = rendered();
-    assert!(app.session.quick_bar_shown(), "a game shows the pill");
+    assert!(app.session.quick_bar_shown(), "a game shows the island");
     assert!(!app.session.quick_bar().is_expanded());
     let handle = quick_handle(&app);
     app.on_touch(1, TouchPhase::Started, handle.0, handle.1);
-    assert!(app.session.quick_bar().is_expanded());
     assert!(app.game_fingers.is_empty(), "the game saw no finger land");
     tick(&mut app);
     assert!(!app.host().input.mouse.left, "and no click");
-    app.on_touch(1, TouchPhase::Moved, handle.0 - 300.0, handle.1);
-    app.on_touch(1, TouchPhase::Ended, handle.0 - 300.0, handle.1);
+    app.on_touch(1, TouchPhase::Ended, handle.0, handle.1);
+    assert!(app.session.quick_bar().is_expanded());
     assert!(app.pointer.take_tap().is_none(), "nor its lift");
-    // A second tap closes it.
+    // A second tap, on the handle where it is now, closes it.
+    let handle = quick_handle(&app);
     app.on_touch(2, TouchPhase::Started, handle.0, handle.1);
     app.on_touch(2, TouchPhase::Ended, handle.0, handle.1);
     assert!(!app.session.quick_bar().is_expanded());
@@ -6790,11 +6979,14 @@ fn the_quick_set_button_opens_the_settings_drawer() {
     let mut app = with_quick_strip();
     let set = quick_button(&app, wolf_host_ui::QuickButton::Settings);
     app.on_touch(2, TouchPhase::Started, set.0, set.1);
-    assert!(app.session.is_open());
-    assert!(!app.session.quick_bar_shown(), "the drawer covers the pill");
-    // Its lift is the pill's still: it presses nothing on the drawer.
+    assert!(!app.session.is_open(), "it acts on the lift");
     app.on_touch(2, TouchPhase::Ended, set.0, set.1);
     assert!(app.session.is_open());
+    assert!(
+        !app.session.quick_bar_shown(),
+        "the drawer covers the island"
+    );
+    assert!(!app.session.quick_bar().is_expanded());
 }
 
 #[test]
@@ -6861,7 +7053,7 @@ fn a_key_the_game_was_found_to_read_gets_a_quick_button() {
     assert!(app.input().keys.is_held(A));
     app.on_touch(2, TouchPhase::Ended, key.0, key.1);
     assert!(!app.input().keys.is_held(A));
-    // A game not scanned yet offers only the pill's own buttons.
+    // A game not scanned yet offers only the island's own buttons.
     app.begin_controls("other", None, None);
     assert!(app.session.quick_bar().game_keys().is_empty());
 }
@@ -6876,7 +7068,7 @@ fn the_pill_hides_for_the_input_box_and_lets_go_when_the_focus_goes() {
     assert!(!app.input().keys.is_held(wolf_core::key_input::DIK_LCONTROL));
     app.on_focus(true);
 
-    // A tick that opened the input box hides the pill, and one that closed it shows it again.
+    // A tick that opened the input box hides the island, and one that closed it shows it again.
     open_input_box(&mut app, true);
     assert_eq!(app.follow_text_entry(false), Some(true));
     assert!(
@@ -6887,7 +7079,7 @@ fn the_pill_hides_for_the_input_box_and_lets_go_when_the_focus_goes() {
     app.on_touch(5, TouchPhase::Started, handle.0, handle.1);
     assert!(
         app.quick_fingers.is_empty(),
-        "the pill takes no finger meanwhile"
+        "the island takes no finger meanwhile"
     );
     app.on_touch(5, TouchPhase::Ended, handle.0, handle.1);
     app.host.text_entry = None;
@@ -6953,14 +7145,7 @@ mod custom_controls {
 
     /// Scrolls the Controls tab until `spot` is on the screen and presses it.
     fn tap_scrolled(app: &mut MobileApp, spot: wolf_host_ui::ModalSpot) {
-        // The modal may stand as a drawer at one side: the wheel must turn over the modal itself.
-        app.pointer_at = (modal_spot(app, spot).0, f64::from(app.screen.1) / 2.0);
-        for _ in 0..40 {
-            if modal_spot(app, spot).1 < f64::from(app.screen.1) * 0.8 {
-                break;
-            }
-            app.on_wheel(winit::event::MouseScrollDelta::LineDelta(0.0, -2.0));
-        }
+        scroll_to(app, spot);
         tap_modal(app, spot);
     }
 
@@ -7003,6 +7188,22 @@ mod custom_controls {
         rig.app.show_library();
         assert!(rig.app.session.gamepad_bindings().is_empty());
         assert!(!rig.app.hardware_keys.any());
+    }
+
+    #[test]
+    fn the_tap_to_walk_preset_walks_by_tapping_with_the_setting_off() {
+        let (home, games) = (Dest::new(), Dest::new());
+        let mut rig = settings_rig(None, &home, &games);
+        let file = controls_file(&games);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(games.0.join("GameSettings/game-0.ini"), "tap_to_walk=0\n").unwrap();
+        let mut profile = CustomControlsProfile::new();
+        profile.preset = wolf_host::custom_controls::TouchPreset::TapToWalk;
+        save_profile(&file, &profile).unwrap();
+        rig.app.start_game(0);
+        assert!(!rig.app.player_settings().tap_to_walk);
+        assert!(rig.app.host.tap_to_walk);
+        assert!(!rig.app.tracker.shows_dpad());
     }
 
     #[test]
@@ -7306,4 +7507,90 @@ fn a_still_game_asks_for_no_frame_between_ticks_and_keeps_no_frame_time() {
     assert!(app.draw_game_frame());
     assert_eq!(app.last_render, None, "the pause is not a frame interval");
     assert!(!app.draws_between_ticks());
+}
+
+#[test]
+fn an_earlier_copy_of_a_save_is_restored_after_asking() {
+    use wolf_core::SaveFiles;
+    let mut rig = PatchRig::new();
+    let saves = saves_of(&rig).save_dir("fixture-game").unwrap();
+    {
+        let game = wolf_host::DiskGameFolder::new(&saves).keeping_history(
+            wolf_host::save_history::SaveHistory::of_saves_folder(&saves),
+        );
+        assert!(game.write("Save/SaveData01.sav", b"first"));
+        assert!(game.write("Save/SaveData01.sav", b"second"));
+    }
+    rig.open_saves();
+    assert_eq!(rig.scene().saves_view().copies.len(), 1);
+    tap_spot(&mut rig.app, LauncherSpot::RestoreCopy(0));
+    assert_eq!(
+        rig.read_save("SaveData01.sav").unwrap(),
+        b"second",
+        "asked first"
+    );
+    tap_spot(&mut rig.app, LauncherSpot::ConfirmRestoreCopy);
+    assert_eq!(rig.read_save("SaveData01.sav").unwrap(), b"first");
+    assert_eq!(rig.scene().saves_view().copies.len(), 2);
+}
+
+#[test]
+fn a_panel_opened_without_a_change_is_drawn_with_the_time_of_now() {
+    let mut app = app();
+    assert_eq!(app.session.moment_time(), (0, 0), "nothing has told it yet");
+    // As the quick bar opens it: no setting is touched.
+    assert!(app.session.open_panel(PlayPanelKind::Messages));
+    app.redraw_game();
+    assert!(app.session.moment_time().0 > 0);
+}
+
+#[test]
+fn a_change_of_language_is_read_while_the_app_runs() {
+    // Undeclared, Android restarts the activity for it instead, and nothing changes.
+    let manifest = include_str!("../../Cargo.toml");
+    let declared = manifest
+        .lines()
+        .find(|line| line.starts_with("config_changes"))
+        .expect("the activity's config_changes");
+    for kind in ["locale", "layoutDirection"] {
+        assert!(
+            declared.split(['"', '|']).any(|named| named == kind),
+            "{kind}"
+        );
+    }
+
+    let mut app = app();
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    app.set_locale(move || counted.set(counted.get() + 1));
+    app.on_configuration_changed();
+    assert_eq!(reads.get(), 1);
+    assert!(app.overlay_dirty);
+}
+
+#[test]
+fn a_controller_opens_the_panels_and_back_closes_them() {
+    let pad_key = |code| Key::Unidentified(NativeKey::Android(code));
+    let mut app = app();
+    app.on_key(&pad_key(pad::SELECT), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), Some(PlayPanelKind::Messages));
+    app.on_key(&pad_key(pad::SELECT), None, ElementState::Released, false);
+    app.on_key(&back(), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), None);
+    assert!(!app.session.is_open(), "Back opens no settings behind it");
+
+    // B closes it and is still down: its repeats are not the game's cancel.
+    app.on_key(&pad_key(pad::SELECT), None, ElementState::Pressed, false);
+    app.on_key(&pad_key(pad::B), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), None);
+    app.on_key(&pad_key(pad::B), None, ElementState::Pressed, true);
+    assert!(!app.hardware_keys.snapshot().cancel);
+
+    // This game keeps no moments: the right stick's button stays the game's.
+    app.on_key(&pad_key(pad::THUMBR), None, ElementState::Pressed, false);
+    assert_eq!(app.session.panel(), None);
+    assert_eq!(
+        app.hardware_keys.snapshot().pad_buttons & (1 << 11),
+        1 << 11
+    );
 }

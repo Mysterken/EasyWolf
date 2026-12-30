@@ -17,12 +17,14 @@ pub(super) struct PendingDuplicate {
 }
 
 use super::*;
+use wolf_host::own_saves::OwnSaves;
+use wolf_host::sideload::GameDescriptor;
+use wolf_text::tr;
 /// The bytes of the image `picked` names, for an icon: at most
 /// [`wolf_host::game_metadata::MAX_ICON_BYTES`] of them.
 pub(super) fn read_picked_image(picker: &dyn Picker, picked: &Picked) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let unreadable =
-        |error: &dyn std::fmt::Display| format!("{} could not be read: {error}", picked.name);
+    let unreadable = |error: &dyn std::fmt::Display| tr::messages_not_read(&picked.name, error);
     let max = wolf_host::game_metadata::MAX_ICON_BYTES;
     let source = picker.open_source(picked)?;
     let reader = source.open(0).map_err(|error| unreadable(&error))?;
@@ -32,7 +34,7 @@ pub(super) fn read_picked_image(picker: &dyn Picker, picked: &Picked) -> Result<
         .read_to_end(&mut bytes)
         .map_err(|error| unreadable(&error))?;
     if bytes.len() > max {
-        return Err(format!("{} is too large for an icon.", picked.name));
+        return Err(tr::messages_name_is_too_large_for(&picked.name));
     }
     Ok(bytes)
 }
@@ -121,23 +123,21 @@ pub(super) fn percent_of(progress: &wolf_host::import::Progress, by_bytes: bool)
 pub(super) fn import_status(progress: &wolf_host::import::Progress) -> String {
     if progress.bytes_total > 0 {
         const MB: f64 = 1024.0 * 1024.0;
-        format!(
-            "{}% \u{2022} {:.1} MB / {:.1} MB ({}/{} files)",
+        tr::messages_copy_progress(
             percent_of(progress, true),
-            progress.bytes_done as f64 / MB,
-            progress.bytes_total as f64 / MB,
+            format!("{:.1}", progress.bytes_done as f64 / MB),
+            format!("{:.1}", progress.bytes_total as f64 / MB),
             progress.files_done,
             progress.files_total,
         )
     } else {
-        format!("Extracting files ({} files)...", progress.files_done)
+        tr::messages_extracting(progress.files_done)
     }
 }
 
 /// The line under the title of the notification of a removal under way.
 pub(super) fn removal_status(progress: &wolf_host::import::Progress) -> String {
-    format!(
-        "{}% \u{2022} Deleting files ({}/{})",
+    tr::messages_removal_progress(
         percent_of(progress, false),
         progress.files_done,
         progress.files_total,
@@ -169,11 +169,6 @@ pub(super) fn unix_now() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// "1 file", "12 files".
-pub(super) fn files_text(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "file" } else { "files" })
 }
 
 /// The rows of the patches screen for the patches of game `slug`: the store's list, top first.
@@ -244,6 +239,7 @@ impl MobileApp {
             scene.set_patch_rows(patch_rows(&store, &game.slug));
         }
         self.sync_patches();
+        self.counts_changed();
     }
 
     /// Carries out `change` on patch `at` of the screen.
@@ -266,10 +262,10 @@ impl MobileApp {
         };
         match (done, change) {
             (Err(error), _) => {
-                scene.set_message(Some(format!("The patch could not be changed: {error}")));
+                scene.set_message(Some(tr::messages_the_patch_could_not_be(&error)));
             }
             (Ok(()), PatchChange::Remove) => {
-                scene.set_notice(format!("Removed patch {}.", entry.name));
+                scene.set_notice(tr::messages_removed_patch_name(&entry.name));
             }
             (Ok(()), _) => {}
         }
@@ -286,13 +282,8 @@ impl MobileApp {
             return;
         };
         match done {
-            Ok(_) => scene.set_notice(format!(
-                "{} is back to its original files. The patches are kept.",
-                game.title
-            )),
-            Err(error) => {
-                scene.set_message(Some(format!("The patches could not be reset: {error}")))
-            }
+            Ok(_) => scene.set_notice(tr::messages_title_is_back_to_its(&game.title)),
+            Err(error) => scene.set_message(Some(tr::messages_the_patches_could_not_be(&error))),
         }
     }
 
@@ -306,7 +297,7 @@ impl MobileApp {
             return;
         };
         let Some((store, game)) = target else {
-            scene.set_message(Some("The app cannot keep patches here.".to_owned()));
+            scene.set_message(Some(tr::messages_the_app_cannot_keep_patches().to_owned()));
             return;
         };
         match patch_name_for(&picked) {
@@ -341,7 +332,7 @@ impl MobileApp {
         match outcome {
             Ok(added) => scene.set_notice(added.summary()),
             Err(PatchError::Cancelled) => {
-                scene.set_notice("Adding the patch was cancelled.".to_owned());
+                scene.set_notice(tr::messages_adding_the_patch_was_cancelled().to_owned());
             }
             Err(error) => scene.set_message(Some(error.to_string())),
         }
@@ -349,89 +340,14 @@ impl MobileApp {
 
     // ----- saves -----
 
-    /// Tells the screen whether the library keeps saves it can export and import, and how many
-    /// each game has.
-    pub(super) fn sync_saves(&mut self) {
-        let store = self.library.as_ref().and_then(|library| library.saves());
-        let Mode::Launcher(scene) = &mut self.mode else {
-            return;
-        };
-        scene.set_saves_available(store.is_some());
-        let counts = scene
-            .games()
-            .iter()
-            .map(|game| {
-                store.as_ref().map_or(0, |store| {
-                    u32::try_from(store.summary(&game.slug).files).unwrap_or(u32::MAX)
-                })
-            })
-            .collect();
-        scene.set_save_counts(counts);
-    }
-
-    /// The store of saves and the game whose saves the screen shows; `None` when the library
-    /// keeps none or another screen shows.
-    pub(super) fn saves_target(&self) -> Option<(SaveStore, wolf_host::sideload::GameDescriptor)> {
-        let Mode::Launcher(scene) = &self.mode else {
-            return None;
-        };
-        let game = scene.games().get(scene.saves_game()?)?.clone();
-        Some((self.library.as_ref()?.saves()?, game))
-    }
-
-    /// How far the device's local time is from UTC at `unix`, in seconds east.
-    pub(super) fn utc_offset(&self, unix: i64) -> i32 {
-        self.picker
-            .as_ref()
-            .map_or(0, |picker| picker.utc_offset_seconds(unix))
-    }
-
-    /// What the Saves screen of `slug` shows.
-    pub(super) fn saves_view(&self, store: &SaveStore, slug: &str) -> SavesView {
-        let offset = self.utc_offset(unix_now());
-        SavesView {
-            summary: store.summary(slug).text(offset),
-            can_undo: store.has_backup(slug),
-        }
-    }
-
-    /// Shows the Saves screen of game `index` of the list.
-    pub(super) fn open_saves(&mut self, index: usize) {
-        let Some(store) = self.library.as_ref().and_then(|library| library.saves()) else {
-            self.say("The app cannot keep saves here.");
-            return;
-        };
-        let Mode::Launcher(scene) = &self.mode else {
-            return;
-        };
-        let Some(game) = scene.games().get(index) else {
-            return;
-        };
-        let view = self.saves_view(&store, &game.slug);
-        if let Mode::Launcher(scene) = &mut self.mode {
-            scene.show_saves(index, view);
-        }
-    }
-
-    /// Shows the counts, the summary and the Undo row again, as the saves changed.
-    pub(super) fn refresh_saves(&mut self) {
-        self.sync_saves();
-        if let Some((store, game)) = self.saves_target() {
-            let view = self.saves_view(&store, &game.slug);
-            if let Mode::Launcher(scene) = &mut self.mode {
-                scene.set_saves_view(view);
-            }
-        }
-    }
-
     /// Opens the save-to dialog for an export of the saves the screen shows.
     pub(super) fn ask_saves_export(&mut self) {
         let Some((store, game)) = self.saves_target() else {
-            self.say("The app cannot keep saves here.");
+            self.say(tr::messages_the_app_cannot_keep_saves());
             return;
         };
         let Some(picker) = self.picker.clone() else {
-            self.say("Exporting saves is not possible here.");
+            self.say(tr::messages_exporting_saves_is_not_possible());
             return;
         };
         if !store.has_save_files(&game.slug) {
@@ -461,7 +377,7 @@ impl MobileApp {
         match created.kind {
             PickedKind::Cancelled => {}
             PickedKind::File => self.start_saves_export(picker, created, &slug),
-            _ => self.say("The file to export to could not be created."),
+            _ => self.say(tr::messages_the_file_to_export_to()),
         }
     }
 
@@ -474,7 +390,7 @@ impl MobileApp {
     ) {
         let target = self.saves_target();
         let Some((store, game)) = target.filter(|(_, game)| game.slug == slug) else {
-            self.say("The saves to export are no longer on the screen.");
+            self.say(tr::messages_the_saves_to_export_are());
             return;
         };
         let now = unix_now();
@@ -487,13 +403,13 @@ impl MobileApp {
             now,
         };
         let name = if created.name.is_empty() {
-            "the file".to_owned()
+            tr::messages_the_file().to_owned()
         } else {
             created.name.clone()
         };
         let job = SavesExportJob::start(picker, created, store, details, name);
         if let Mode::Launcher(scene) = &mut self.mode {
-            scene.show_task("Exporting saves".to_owned());
+            scene.show_task(tr::messages_exporting_saves().to_owned());
         }
         self.saves_export = Some(job);
     }
@@ -518,9 +434,9 @@ impl MobileApp {
         };
         scene.end_import();
         match outcome {
-            Ok(done) => scene.set_notice(format!("Saves exported ({}).", files_text(done.files))),
+            Ok(done) => scene.set_notice(tr::messages_exported(done.files)),
             Err(SaveError::Cancelled) => {
-                scene.set_notice("Exporting the saves was cancelled.".to_owned());
+                scene.set_notice(tr::messages_exporting_the_saves_was_cancelled().to_owned());
             }
             Err(error) => scene.set_message(Some(error.to_string())),
         }
@@ -529,11 +445,11 @@ impl MobileApp {
     /// Opens the picker on saves to restore into the game the screen shows.
     pub(super) fn ask_saves_import(&mut self, folder: bool) {
         if self.saves_target().is_none() {
-            self.say("The app cannot keep saves here.");
+            self.say(tr::messages_the_app_cannot_keep_saves());
             return;
         }
         let Some(picker) = &self.picker else {
-            self.say("Importing saves is not possible here.");
+            self.say(tr::messages_importing_saves_is_not_possible());
             return;
         };
         if folder {
@@ -557,12 +473,12 @@ impl MobileApp {
             }
         };
         let Some((_, game)) = self.saves_target() else {
-            self.say("The app cannot keep saves here.");
+            self.say(tr::messages_the_app_cannot_keep_saves());
             return;
         };
         let job = SavesPlanJob::start(picker, picked.clone(), name.clone());
         if let Mode::Launcher(scene) = &mut self.mode {
-            scene.show_task(format!("Reading {name}"));
+            scene.show_task(tr::messages_reading_name(&name));
         }
         self.saves_pending = Some(PendingSaves {
             picked,
@@ -598,7 +514,7 @@ impl MobileApp {
             (Ok(files), Some(name)) => scene.ask_import_saves(files, &name),
             (Err(SaveError::Cancelled), _) => {
                 self.saves_pending = None;
-                scene.set_notice("Nothing was changed.".to_owned());
+                scene.set_notice(tr::messages_nothing_was_changed().to_owned());
             }
             (Err(error), _) => {
                 self.saves_pending = None;
@@ -618,14 +534,50 @@ impl MobileApp {
         };
         let target = self.saves_target();
         let Some((store, game)) = target.filter(|(_, game)| game.slug == pending.slug) else {
-            self.say("The saves to replace are no longer on the screen.");
+            self.say(tr::messages_the_saves_to_replace_are());
             return;
         };
         let job = SavesImportJob::start(picker, pending.picked, store, game.slug, pending.name);
         if let Mode::Launcher(scene) = &mut self.mode {
-            scene.show_task("Restoring saves".to_owned());
+            scene.show_task(tr::messages_restoring_saves().to_owned());
         }
         self.saves_import = Some(job);
+    }
+
+    /// Copies the saves the game `slug` came with, then starts it.
+    pub(super) fn import_own_saves(&mut self, slug: String, found: OwnSaves) {
+        let store = self.library.as_ref().and_then(|library| library.saves());
+        let (Some(picker), Some(store)) = (self.picker.clone(), store) else {
+            self.say(tr::messages_the_app_cannot_keep_saves());
+            return;
+        };
+        let name = tr::messages_the_game_s_saves().to_owned();
+        let job = SavesImportJob::start_from(picker, found.source, store, slug.clone(), name);
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.show_task(tr::messages_importing_saves().to_owned());
+        }
+        self.saves_import = Some(job);
+        self.own_saves_start = Some(slug);
+    }
+
+    /// Remembers the answer for the game `slug` and starts it.
+    pub(super) fn decline_own_saves(&mut self, slug: &str) {
+        let game = self.listed_game(slug);
+        if let (Some((_, game)), Some(library)) = (&game, &self.library) {
+            library.decline_own_saves(game);
+        }
+        if let Some((index, _)) = game {
+            self.start_game(index);
+        }
+    }
+
+    /// The card of the game `slug` on the screen.
+    fn listed_game(&self, slug: &str) -> Option<(usize, GameDescriptor)> {
+        let Mode::Launcher(scene) = &self.mode else {
+            return None;
+        };
+        let index = scene.games().iter().position(|game| game.slug == slug)?;
+        Some((index, scene.games()[index].clone()))
     }
 
     /// Follows the restoring of the saves: the progress bar, then its end.
@@ -643,31 +595,34 @@ impl MobileApp {
         };
         self.saves_import = None;
         self.refresh_saves();
+        let start = self.own_saves_start.take().filter(|_| outcome.is_ok());
+        let start = start.and_then(|slug| self.listed_game(&slug));
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
         scene.end_import();
         match outcome {
             Ok(done) => scene.set_notice(done.summary()),
-            Err(SaveError::Cancelled) => scene
-                .set_notice("Restoring the saves was cancelled. Nothing was changed.".to_owned()),
+            Err(SaveError::Cancelled) => {
+                scene.set_notice(tr::messages_restoring_the_saves_was_cancelled().to_owned())
+            }
             Err(error) => scene.set_message(Some(error.to_string())),
+        }
+        if let Some((index, _)) = start {
+            self.start_game(index);
         }
     }
 
     /// Brings back the saves the last import replaced.
     pub(super) fn undo_saves(&mut self) {
         let Some((store, game)) = self.saves_target() else {
-            self.say("The app cannot keep saves here.");
+            self.say(tr::messages_the_app_cannot_keep_saves());
             return;
         };
         let outcome = store.undo(&game.slug);
         self.refresh_saves();
         match outcome {
-            Ok(files) => self.tell(format!(
-                "Your previous saves are back ({}).",
-                files_text(files)
-            )),
+            Ok(files) => self.tell(tr::messages_back(files)),
             Err(error) => self.say(error.to_string()),
         }
     }
@@ -694,7 +649,9 @@ impl MobileApp {
             return;
         }
         let Some(picker) = self.picker.clone() else {
-            scene.set_message(Some("Installing games is not possible here.".to_owned()));
+            scene.set_message(Some(
+                tr::messages_installing_games_is_not_possible().to_owned(),
+            ));
             return;
         };
         let name = game
@@ -742,14 +699,13 @@ impl MobileApp {
             return;
         }
         let (Some(picker), Some(dest)) = (self.picker.clone(), dest) else {
-            scene.set_message(Some("Extracting games is not possible here.".to_owned()));
+            scene.set_message(Some(
+                tr::messages_extracting_games_is_not_possible().to_owned(),
+            ));
             return;
         };
         if dest.join(&game.slug).exists() {
-            scene.set_message(Some(format!(
-                "A folder named '{}' is in the library already. Remove it first.",
-                game.slug
-            )));
+            scene.set_message(Some(tr::messages_a_folder_named_slug_is(&game.slug)));
             return;
         }
         let name = game
@@ -781,14 +737,14 @@ impl MobileApp {
         };
         let result = match &mut self.library {
             Some(library) => library.delete_archive_file(&archive),
-            None => Err("This archive cannot be deleted.".to_owned()),
+            None => Err(tr::messages_this_archive_cannot_be_deleted().to_owned()),
         };
         self.refresh_games();
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
         match result {
-            Ok(()) => scene.set_notice("Deleted the original archive.".to_owned()),
+            Ok(()) => scene.set_notice(tr::messages_deleted_the_original_archive().to_owned()),
             Err(why) => scene.set_message(Some(why)),
         }
     }
@@ -821,7 +777,7 @@ impl MobileApp {
             return false;
         }
         let Some(dest) = dest else {
-            scene.set_message(Some("The app has no folder to keep games in.".to_owned()));
+            scene.set_message(Some(tr::messages_the_app_has_no_folder().to_owned()));
             return false;
         };
         match plan_for(&picked, &dest) {
@@ -845,7 +801,7 @@ impl MobileApp {
                 self.import_replacing = matches!(placement.choice, DuplicateChoice::Replace(_));
                 let job = ImportJob::start_placed(picker.clone(), picked, dest, plan, placement);
                 scene.show_import(job.name());
-                let title = format!("Importing {}...", job.name());
+                let title = tr::messages_importing_name(job.name());
                 self.import = Some(job);
                 self.import_notice.reset();
                 // A notice of an earlier import is replaced by this one's.
@@ -911,23 +867,23 @@ impl MobileApp {
         if outcome.is_ok() && !replacing && extracted.is_none() {
             self.mark_new_game(slug.as_deref());
         }
-        let verb = if extracted.is_some() {
-            "Extracted"
+        let added: fn(&str) -> String = if extracted.is_some() {
+            |title| tr::messages_extracted(title)
         } else if replacing {
-            "Updated"
+            |title| tr::messages_updated(title)
         } else {
-            "Added"
+            |title| tr::messages_added(title)
         };
         let (done_title, done_status) = match &outcome {
-            Ok(_) => ("Import complete".to_owned(), format!("{verb} {title}")),
+            Ok(_) => (tr::messages_import_complete().to_owned(), added(&title)),
             Err(ImportError::Cancelled) => (
-                "Import cancelled".to_owned(),
-                format!("{name} import cancelled"),
+                tr::messages_import_cancelled().to_owned(),
+                tr::messages_name_import_cancelled(&name),
             ),
-            Err(error) => ("Import failed".to_owned(), error.to_string()),
+            Err(error) => (tr::messages_import_failed().to_owned(), error.to_string()),
         };
         self.notify_import_end((&done_title, &done_status), outcome.is_ok(), slug);
-        self.show_import_end(outcome, &format!("{verb} {title}"), (&title, archive));
+        self.show_import_end(outcome, &added(&title), (&title, archive));
     }
 
     /// The import's progress notification, as often as the notice allows.
@@ -944,7 +900,7 @@ impl MobileApp {
             let percent = percent_of(progress, true);
             picker.show_job_notification(
                 NOTIFICATION_IMPORT,
-                &format!("Importing {name}..."),
+                &tr::messages_importing_name(name),
                 &status,
                 percent,
                 max,
@@ -1056,7 +1012,7 @@ impl MobileApp {
                 }
             }
             Err(ImportError::Cancelled) => {
-                scene.set_notice("Adding the game was cancelled.".to_owned());
+                scene.set_notice(tr::messages_adding_the_game_was_cancelled().to_owned());
             }
             Err(error) => scene.set_message(Some(error.to_string())),
         }
@@ -1076,7 +1032,7 @@ impl MobileApp {
                 DuplicateChoice::Replace(pending.found.existing_slug.clone())
             }
             _ => {
-                self.tell("Nothing was added.");
+                self.tell(tr::messages_nothing_was_added());
                 return;
             }
         };
@@ -1165,7 +1121,7 @@ impl MobileApp {
                 | E::UseDefaultGamesFolder
         );
         if blocked && self.modal_job_running() {
-            self.say("Wait for the current task to finish before launching or modifying files.");
+            self.say(tr::messages_wait_for_the_current_task());
             return true;
         }
         // A game being removed cannot be starred or edited.
@@ -1176,7 +1132,7 @@ impl MobileApp {
                 .and_then(|scene| scene.games().get(at))
                 .is_some_and(|game| game.slug == *removing)
         {
-            self.say("This game is being removed.");
+            self.say(tr::messages_this_game_is_being_removed());
             return true;
         }
         false
@@ -1211,7 +1167,7 @@ impl MobileApp {
         self.sync_wake_lock();
         let result = match (outcome, &mut self.library) {
             (Ok(prepared), Some(library)) => library.finish_start(&game, prepared),
-            (Ok(_), None) => Err("The game library is gone.".to_owned()),
+            (Ok(_), None) => Err(tr::messages_the_game_library_is_gone().to_owned()),
             (Err(message), _) => Err(message),
         };
         if let Mode::Launcher(scene) = &mut self.mode {
@@ -1219,6 +1175,7 @@ impl MobileApp {
         }
         match result {
             Ok((session, scan_files)) => {
+                self.running_game = Some((game.slug.clone(), game.title.clone()));
                 self.note_launched(&game.slug);
                 self.begin(session, scope);
                 self.begin_controls(&game.slug, known, scan_files);
@@ -1249,7 +1206,7 @@ impl MobileApp {
         match library.removal(&game) {
             Some(Ok(job)) => {
                 scene.show_removal(job.name());
-                let title = format!("Removing {}...", job.name());
+                let title = tr::messages_removing_name(job.name());
                 self.active_remove_slug = Some(game.slug.clone());
                 self.remove_job = Some(job);
                 self.remove_notice.reset();
@@ -1326,7 +1283,7 @@ impl MobileApp {
                 let max = if progress.files_total > 0 { 100 } else { 0 };
                 picker.show_job_notification(
                     NOTIFICATION_REMOVE,
-                    &format!("Removing {title}..."),
+                    &tr::messages_removing_title(&title),
                     &status,
                     percent_of(&progress, false),
                     max,
@@ -1348,10 +1305,10 @@ impl MobileApp {
             if let Some(picker) = &self.picker {
                 let (done_title, done_status) = match &outcome {
                     Ok(()) => (
-                        "Removal complete".to_owned(),
-                        format!("Removed {title}. Saves preserved."),
+                        tr::messages_removal_complete().to_owned(),
+                        tr::messages_removed_title_saves_preserved(&title),
                     ),
-                    Err(why) => ("Removal failed".to_owned(), why.clone()),
+                    Err(why) => (tr::messages_removal_failed().to_owned(), why.clone()),
                 };
                 picker.show_job_notification(
                     NOTIFICATION_REMOVE,
@@ -1378,11 +1335,14 @@ impl MobileApp {
             self.forget_import_notification(slug);
         }
         self.refresh_games();
+        if removed.is_ok() {
+            self.drop_shortcut(slug);
+        }
         let Mode::Launcher(scene) = &mut self.mode else {
             return;
         };
         match removed {
-            Ok(()) => scene.set_notice(format!("Removed {title}. Its saves are kept.")),
+            Ok(()) => scene.set_notice(tr::messages_removed_title_its_saves_and(title)),
             Err(why) => scene.set_message(Some(why)),
         }
     }

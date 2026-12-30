@@ -62,10 +62,10 @@ fn no_offset_and_a_diamond_is_the_layout_the_gamepad_always_had() {
         );
         assert_eq!(layout_of(TouchLayoutConfig::default(), left_handed), plain);
     }
-    // The diamond, as before: Confirm below the middle, Sub above it, Cancel left, Dash right.
+    // The diamond of a controller: Confirm below, Dash above, Sub left, Cancel right.
     let l = HudLayout::new(W, H);
     assert!(l.confirm.y > l.cancel.y && l.cancel.y > l.sub.y);
-    assert!(l.cancel.x < l.confirm.x && l.confirm.x < l.dash.x);
+    assert!(l.dash.x < l.confirm.x && l.confirm.x < l.cancel.x);
     near(l.cancel.y, l.dash.y);
 }
 
@@ -220,11 +220,11 @@ fn a_row_runs_inward_along_the_bottom_edge_from_the_corner() {
     // On the bottom edge: a margin from it.
     near(
         f64::from(H) - (l.confirm.y + l.confirm.radius),
-        UNIT * MARGIN,
+        UNIT * 11.0 / 390.0,
     );
     near(
         f64::from(W) - (l.confirm.x + l.confirm.radius),
-        UNIT * MARGIN,
+        UNIT * 11.0 / 390.0,
     );
 }
 
@@ -232,10 +232,10 @@ fn a_row_runs_inward_along_the_bottom_edge_from_the_corner() {
 fn an_arc_curves_up_and_inward_from_the_bottom_right_corner() {
     let l = layout_of(arranged(ButtonArrangement::Arc), false);
     // Cancel is lowest and farthest inward, Dash highest and nearest the right edge.
-    assert!(l.cancel.y > l.confirm.y && l.confirm.y > l.sub.y && l.sub.y > l.dash.y);
-    assert!(l.cancel.x < l.confirm.x && l.confirm.x < l.sub.x && l.sub.x < l.dash.x);
+    assert!(l.cancel.y > l.confirm.y && l.confirm.y > l.dash.y && l.dash.y > l.sub.y);
+    assert!(l.cancel.x < l.confirm.x && l.confirm.x < l.dash.x && l.dash.x < l.sub.x);
     // All four at the same distance from the pivot the arc hangs from.
-    let inset = UNIT * MARGIN + l.confirm.radius;
+    let inset = UNIT * 11.0 / 390.0 + l.confirm.radius;
     let pivot = (f64::from(W) - inset, f64::from(H) - inset);
     let arm = |c: Circle| (c.x - pivot.0).hypot(c.y - pivot.1);
     for b in buttons(&l) {

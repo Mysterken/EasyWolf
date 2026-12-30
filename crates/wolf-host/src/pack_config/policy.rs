@@ -40,6 +40,7 @@ const COMMERCIAL_TOUCH: &[&str] = &[
     "pad_opacity",
     "pad_scale",
     "left_handed",
+    "button_layout",
     "haptics",
     "tap_to_walk",
     "tap_to_interact",
@@ -66,6 +67,8 @@ const MINIMAL_TOUCH: &[&str] = &["pad_layout", "master_volume", "bgm_volume", "s
 struct UiFlags {
     settings_menu: bool,
     quick_bar: bool,
+    save_anywhere: bool,
+    message_history: bool,
     dev_hud: bool,
     show_return_to_library: bool,
     show_update_check: bool,
@@ -79,6 +82,8 @@ impl UiFlags {
         Self {
             settings_menu: with_menu,
             quick_bar: full || (with_menu && platform != TargetPlatform::Desktop),
+            save_anywhere: full,
+            message_history: with_menu,
             dev_hud: full,
             show_return_to_library: full,
             show_update_check: full,
@@ -91,6 +96,8 @@ impl UiFlags {
         for (flag, said) in [
             (&mut self.settings_menu, ui.settings_menu),
             (&mut self.quick_bar, ui.quick_bar),
+            (&mut self.save_anywhere, ui.save_anywhere),
+            (&mut self.message_history, ui.message_history),
             (&mut self.dev_hud, ui.dev_hud),
             (&mut self.show_return_to_library, ui.show_return_to_library),
             (&mut self.show_update_check, ui.show_update_check),
@@ -291,10 +298,20 @@ impl SettingsPolicy {
         self.flags.settings_menu
     }
 
-    /// Whether the Quick Actions edge pill exists: `[ui] quick_bar` is on and no lock turns the
+    /// Whether the quick bar island exists: `[ui] quick_bar` is on and no lock turns the
     /// setting off.
     pub fn quick_bar_enabled(&self) -> bool {
         self.flags.quick_bar && self.locked.get("quick_bar") != Some("0")
+    }
+
+    /// Whether "Save anywhere" exists: by default only in the `full` preset.
+    pub fn save_anywhere_enabled(&self) -> bool {
+        self.flags.save_anywhere
+    }
+
+    /// Whether the message history exists: by default in every preset but `kiosk`.
+    pub fn message_history_enabled(&self) -> bool {
+        self.flags.message_history
     }
 
     /// Whether the diagnostic HUD, `F3` and the Diagnostic Panel exist.
@@ -373,6 +390,8 @@ impl SettingsPolicy {
             "hud_mode" | "hud_corner" => self.flags.dev_hud,
             "soundfont" => self.flags.show_soundfont_picker,
             "auto_check_updates" => self.flags.show_update_check,
+            // Windows, Linux and macOS draw no buttons on the screen.
+            "button_layout" => self.platform != TargetPlatform::Desktop,
             _ => true,
         };
         self.flags.settings_menu

@@ -34,14 +34,43 @@ thread_local! {
     static NEW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 
+/// Puts a component's words in the language of the moment; `true` when they were in another, and
+/// what the host wrote into it has to be written again. A global is per component.
+pub(crate) fn follow_language(words: &wolf_ui::Tr<'_>) -> bool {
+    let japanese = wolf_text::is_japanese();
+    let changed = words.get_japanese() != japanese;
+    if changed {
+        words.set_japanese(japanese);
+    }
+    changed
+}
+
 /// Has a new component draw the text the menu face lacks letters for (a path or a title in
 /// Japanese, say) with the system's fonts. Every component needs it: a global is per component.
 pub(crate) fn use_system_fonts_where_needed(typeface: &wolf_ui::Typeface<'_>) {
     typeface.on_family_for(|text| wolf_ui::family_for(&text));
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// The time of a thread whose test drives its own clock ([`hold_clock`]).
+    static HELD_CLOCK: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stops this thread's clock: from now on only [`advance_clock`] moves it, so that what a test
+/// sees of an animation does not depend on how fast the machine is.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn hold_clock() {
+    let now = current_time();
+    HELD_CLOCK.set(Some(now));
+}
+
 /// The time Slint sees.
 fn current_time() -> Duration {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if let Some(held) = HELD_CLOCK.get() {
+        return held;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let start = START_INSTANT.get_or_init(std::time::Instant::now);
@@ -63,6 +92,8 @@ pub(crate) fn now() -> Duration {
 pub(crate) fn advance_clock(step: Duration) {
     #[cfg(target_arch = "wasm32")]
     CLOCK.with(|clock| clock.set(clock.get().saturating_add(step)));
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    HELD_CLOCK.set(HELD_CLOCK.get().map(|held| held.saturating_add(step)));
     #[cfg(not(target_arch = "wasm32"))]
     let _ = step;
 }

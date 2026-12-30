@@ -20,9 +20,11 @@
 
 * **Auto-Boot Hook:** A repacked page can add `<meta name="easywolf-autoboot" content="game.zip">` to its `<head>` to stream that archive on any static host (itch.io, GitHub Pages, Netlify) with no `?stream=` query string. `?stream=` takes precedence; an absent or empty tag keeps the normal drag-and-drop player.
 
-* **Touch & Virtual Controls:** Built-in mobile browser support featuring responsive touch D-pad, dynamic joystick, and action buttons.
+* **Touch & Virtual Controls:** Built-in mobile browser support featuring a responsive round direction pad, dynamic joystick, controller-placed action buttons, and the quick bar at the top edge.
 
 * **Browser Save Persistence:** Game saves automatically persist to `localStorage` across play sessions.
+
+* **Save Anywhere & Message History:** `Page Down` / `Page Up`, a controller's right stick press / `Select`, or the mouse's side buttons. Moments stay in the browser's cache, one for each game.
 
 * **PWA & Offline Capability:** Progressive Web App support with service worker asset caching for offline play.
 
@@ -35,6 +37,7 @@
 | [`audio.rs`](src/audio.rs), [`speech.rs`](src/speech.rs) | Web Audio API sound synthesis and Web Speech API synthesis |
 | [`input.rs`](src/input.rs), [`listeners.rs`](src/listeners.rs) | DOM keyboard, mouse, touch, IME, and Gamepad API event listeners |
 | [`folder.rs`](src/folder.rs), [`js_bytes.rs`](src/js_bytes.rs), [`sideload.rs`](src/sideload.rs), [`pack.rs`](src/pack.rs) | Drag-and-drop file ingestion, JS-heap `ByteSource` backing, `localStorage` save store, and bundled `easywolf.toml` support |
+| [`moments.rs`](src/moments.rs) | The moments of "Save anywhere", held in memory and kept by the Cache API |
 | [`streaming/`](src/streaming/) | HTTP Range request reader for streaming remote game archives |
 
 ## Building & Local Development
@@ -63,4 +66,7 @@ just web-stream 8080 path/to/game/Data
 ```bash
 # Type-check for the wasm32 target
 cargo check -p wolf-web --target wasm32-unknown-unknown
+
+# Load the built player in a headless Chrome (Node 22 or newer)
+just web-check
 ```

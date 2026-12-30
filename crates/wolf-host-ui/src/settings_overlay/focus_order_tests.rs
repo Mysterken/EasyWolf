@@ -32,7 +32,10 @@ const PAGES: [(SettingsTab, &str); 5] = [
     ),
     (
         SettingsTab::System,
-        include_str!("../../../wolf-ui/ui/settings/system_tab.slint"),
+        concat!(
+            include_str!("../../../wolf-ui/ui/settings/language_section.slint"),
+            include_str!("../../../wolf-ui/ui/settings/system_tab.slint"),
+        ),
     ),
 ];
 
@@ -45,9 +48,29 @@ fn row_of(line: &str) -> Option<usize> {
         .ok()
 }
 
+/// `source` with each property of `Tr` written as the English text it holds.
+fn spelled(source: &str) -> String {
+    let english = wolf_text::Table::parse(wolf_text::ENGLISH).expect("the English table");
+    let mut parts = source.split("Tr.");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(part.len());
+        let (key, rest) = part.split_at(end);
+        match english.get(key) {
+            Some(text) if !rest.starts_with('(') => out.extend(["\"", text, "\""]),
+            _ => out.extend(["Tr.", key]),
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// The frames of a page in the order the source draws them, which is top to bottom.
 fn frames(source: &str) -> Vec<Framed> {
     let mut found = Vec::new();
+    let source = spelled(source);
     let mut lines = source.lines().peekable();
     while let Some(line) = lines.next() {
         if !line.trim_end().ends_with("FocusFrame {") {
@@ -78,6 +101,7 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
         SettingsTab::Controls => vec![
             (PadLayout, "Layout"),
             (DpadStyle, "Control Type"),
+            (ButtonLayout, "Button layout"),
             (LeftHanded, "Left-Handed"),
             (PadOpacity, "Pad Opacity"),
             (PadScale, "Pad Size"),
@@ -103,6 +127,7 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
             (ExtendMap, "Extend Map (Widescreen)"),
             (ScaleMode, "Scale Mode"),
             (TextureFilter, "Texture Filter"),
+            (ThemeMode, "Theme Mode"),
             (UiSize, "UI Size"),
             (DiagnosticHud, "Diagnostic HUD"),
             (HudCorner, "HUD Corner"),
@@ -115,6 +140,7 @@ fn drawn(tab: SettingsTab) -> Vec<(Setting, &'static str)> {
             (SoundFont, "SoundFont"),
         ],
         SettingsTab::System => vec![
+            (MenuLanguage, "Language"),
             (DeveloperOptions, "Developer Mode"),
             (DiagnosticPanel, "Diagnostic Panel"),
             (NoClip, "No-Clip Mode"),
@@ -153,7 +179,8 @@ fn every_page_numbers_its_rows_top_to_bottom_as_the_list_walks_them() {
 
 #[test]
 fn a_walk_down_a_page_visits_the_rows_in_the_order_they_are_drawn() {
-    let policy = SettingsPolicy::unpackaged(TargetPlatform::Desktop);
+    // A phone, which shows every row.
+    let policy = SettingsPolicy::unpackaged(TargetPlatform::Android);
     let pages = Pages::of(&policy);
     for (tab, source) in PAGES {
         let drawn = frames(source);
@@ -189,7 +216,9 @@ fn the_ring_is_drawn_by_the_control_of_each_row_not_by_the_row() {
 
 #[test]
 fn the_controls_page_draws_touch_then_controller_then_keyboard() {
-    let source = include_str!("../../../wolf-ui/ui/settings/controls_tab.slint");
+    let source = spelled(include_str!(
+        "../../../wolf-ui/ui/settings/controls_tab.slint"
+    ));
     let at = |needle: &str| {
         source
             .find(needle)
@@ -218,4 +247,23 @@ fn the_controls_page_draws_touch_then_controller_then_keyboard() {
     let mut sorted = places.clone();
     sorted.sort_unstable();
     assert_eq!(places, sorted, "the page draws {order:?} top to bottom");
+}
+
+/// A player with only a controller can change the theme and the menus' language.
+#[test]
+fn a_controller_reaches_the_theme_and_the_language_and_changes_them() {
+    let mut overlay = SettingsOverlay::new();
+    let mut settings = PlayerSettings {
+        theme_mode: ThemeMode::Dark,
+        ..PlayerSettings::default()
+    };
+    for (tab, downs) in [(SettingsTab::Display, 3), (SettingsTab::System, 0)] {
+        overlay.open(tab);
+        for _ in 0..downs {
+            overlay.handle_nav(SettingsNav::Down, &mut settings, &[]);
+        }
+        overlay.handle_nav(SettingsNav::Right, &mut settings, &[]);
+    }
+    assert_eq!(settings.theme_mode, ThemeMode::Light);
+    assert_eq!(settings.menu_language, MenuLanguage::English);
 }

@@ -1,18 +1,31 @@
 [package]
 name = "wolf-ui"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 publish = false
 
 [dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "renderer-software"] }
+# Lines of Japanese break between characters, not only at spaces: a feature `slint` does not
+# pass on. The version is the one `slint` asks for.
+i-slint-core = { version = "1.19", default-features = false, features = ["unicode"] }
 
 # The Material 3 style is chosen in `build.rs`, not by a `slint` feature.
 [build-dependencies]
-slint-build = "1.19"
+slint-build = { version = "1.19", features = ["sdf-fonts"] }
 # Reads the menu font, to check the glyphs a build embeds.
 skrifa = "0.50"
+wolf-text = { path = "../wolf-text", features = ["table"] }
+
+[dev-dependencies]
+# Measures the menu font (`tests/japanese_fit.rs`).
+wolf-text = { path = "../wolf-text", features = ["table"] }
+skrifa = "0.50"
+
+# `i-slint-core` is only there to switch on its `unicode` feature.
+[package.metadata.cargo-machete]
+ignored = ["i-slint-core"]
 
 [lints]
 workspace = true

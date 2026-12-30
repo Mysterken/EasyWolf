@@ -25,9 +25,9 @@ use crate::sevenz_source::SevenZSource;
 use crate::zip_source::{ReadAt, ZipSource};
 use wolf_core::save::executable_save_magic;
 use wolf_parsers::ByteSource;
-use wolf_parsers::extract_pe_icon;
 use wolf_parsers::pe_version::{EXE_VERSION_RECORD, ExeVersion, read_exe_version};
 use wolf_parsers::protection::is_font_file_name;
+use wolf_parsers::{extract_pe_icon, extract_pe_icon_from};
 
 mod data_root;
 pub use self::data_root::*;

@@ -201,6 +201,8 @@ function Get-ProcessGpuSample {
     return @{ VramMiB = $vramMiB; GpuPct = $gpuPct }
 }
 
+. (Join-Path $PSScriptRoot "paced_sampler.ps1")
+
 function Send-KeyPulse {
     param([uint16]$Vk, [uint16]$Scan, [int]$HoldMs = 80, [bool]$Extended = $false)
     [WinBenchApi]::SendKey($Vk, $Scan, $false, $Extended)
@@ -383,11 +385,12 @@ for ($i = 0; $i -lt $Iterations; $i++) {
             $proc.Refresh()
             $acpu0 = $proc.TotalProcessorTime.TotalMilliseconds
             $activeStartMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 0)
+            # Graphics card use and video memory, once a second through the whole script. The
+            # counters take about a second to read, so they are read beside the input replay.
+            $gpuSampler = Start-PacedSampler -Read ${function:Get-ProcessGpuSample} -ReadArgs @($proc.Id) -IntervalMs 1000
             $at0 = [System.Diagnostics.Stopwatch]::StartNew()
             $activeDeadlineMs = [int]($ActiveSeconds * 1000)
 
-            $vramSamples = @()
-            $gpuSamples = @()
             $wsSamples = @()
 
             if ($activeScript -and $activeScript.events -and $activeScript.events.Count -gt 0) {
@@ -467,9 +470,14 @@ for ($i = 0; $i -lt $Iterations; $i++) {
 
             $at0.Stop()
             $activeEndMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 0)
+            $acpu1 = 0
             if (-not $proc.HasExited) {
                 $proc.Refresh()
                 $acpu1 = $proc.TotalProcessorTime.TotalMilliseconds
+            }
+            $gpuReadings = Stop-PacedSampler $gpuSampler
+            if (-not $proc.HasExited) {
+                $proc.Refresh()
                 $awallMs = [math]::Max(1.0, $at0.Elapsed.TotalMilliseconds)
                 $activeCpuPct = [math]::Round((($acpu1 - $acpu0) / $awallMs) * 100.0, 2)
                 if ($wsSamples.Count -gt 0) {
@@ -481,9 +489,8 @@ for ($i = 0; $i -lt $Iterations; $i++) {
                 $peakWs = [math]::Round($proc.PeakWorkingSet64 / 1MB, 2)
                 $activeGdi = [int][WinBenchApi]::GetGuiResources($proc.Handle, 0)
                 $activeUser = [int][WinBenchApi]::GetGuiResources($proc.Handle, 1)
-                $gs = Get-ProcessGpuSample -ProcessId $proc.Id
-                if ($null -ne $gs.VramMiB) { $vramSamples += $gs.VramMiB }
-                if ($null -ne $gs.GpuPct) { $gpuSamples += $gs.GpuPct }
+                $vramSamples = @($gpuReadings | ForEach-Object { $_.VramMiB } | Where-Object { $null -ne $_ })
+                $gpuSamples = @($gpuReadings | ForEach-Object { $_.GpuPct } | Where-Object { $null -ne $_ })
                 if ($vramSamples.Count -gt 0) {
                     $activeVram = [math]::Round(($vramSamples | Measure-Object -Maximum).Maximum, 2)
                 }

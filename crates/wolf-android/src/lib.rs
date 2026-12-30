@@ -104,6 +104,7 @@ pub mod platform;
 pub mod preferences;
 pub mod presenter;
 pub mod reopen;
+pub mod shortcuts;
 pub mod soundfonts;
 pub mod speech;
 pub mod system_ui;
@@ -128,7 +129,7 @@ mod entry {
     };
     use crate::jni_picker::JniPicker;
     use crate::jni_speech::JniSpeech;
-    use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, scan_dirs, start_session};
+    use crate::library::{DiskLibrary, LibraryPaths, SessionSetup, holds_a_game, start_session};
     use crate::location::{AppFolders, LibraryLocation};
     use crate::midi::{AppAsset, SoundFontPlan};
     use crate::picker::Picker;
@@ -169,6 +170,7 @@ mod entry {
         mobile.set_audio_control(session.audio);
         // Before the settings are read (`configure_mobile`): they are read under the policy.
         mobile.set_policy(policy);
+        mobile.keep_moments(session.saves.as_deref());
         Ok(mobile)
     }
 
@@ -202,6 +204,9 @@ mod entry {
     pub fn run(app: AndroidApp, registry: ContainerRegistry) -> Result<(), Box<dyn Error>> {
         let external = app.external_data_path();
         let internal = app.internal_data_path();
+        if let Some(internal) = &internal {
+            crate::gpu::set_pipeline_folder(internal.join("pipelines"));
+        }
         let key_file = load_keys(&registry, external.as_deref(), internal.as_deref());
         let registry = Rc::new(registry);
         #[cfg(feature = "all-files")]
@@ -223,17 +228,14 @@ mod entry {
         let legacy = find_sideloaded_data(external.as_deref());
         let bundled = ApkFiles::open(app.asset_manager());
         // The legacy folder only boots directly when no game is installed.
-        let installed = if bundled.is_none() && legacy.is_some() {
-            scan_dirs(&location.game_dirs(), &[]).len()
-        } else {
-            0
-        };
-        // The engine's own SoundFont is an asset of the APK; the player's choice is a copy in the
-        // app's files folder, named in the settings.
-        let soundfonts = SoundFontPlan::from_environment(
-            settings_file(internal.as_deref()),
-            soundfonts_dir(external.as_deref(), internal.as_deref()),
-            Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
+        // Asked without listing the library, which the start must not wait for.
+        let installed =
+            bundled.is_none() && legacy.is_some() && holds_a_game(&location.game_dirs());
+        let platform = android_platform(
+            &app,
+            picker.as_deref(),
+            external.as_deref(),
+            internal.as_deref(),
         );
         let launcher = |location: Box<dyn LibraryLocation>, legacy| {
             log::info!(
@@ -252,15 +254,12 @@ mod entry {
                 }),
                 with_audio: true,
                 registry: registry.clone(),
-                platform: Rc::new(
-                    AndroidPlatform::new(soundfonts.clone())
-                        .with_locale(app.config().language().as_deref()),
-                ),
+                platform: platform.clone(),
                 patches: patches_dir(external.as_deref(), internal.as_deref())
                     .map(wolf_host::PatchStore::new),
             }))
         };
-        let boot = decide_boot(bundled.is_some(), legacy.clone(), installed);
+        let boot = decide_boot(bundled.is_some(), legacy.clone(), usize::from(installed));
         let single = match boot {
             Boot::Bundled => {
                 log::info!("Game data: APK assets");
@@ -301,9 +300,38 @@ mod entry {
             mobile.set_picker(picker);
         }
         configure_mobile(&mut mobile, &app, external.as_deref(), internal.as_deref());
+        let (locale, spoken) = (app.clone(), platform.clone());
+        mobile.set_locale(move || spoken.follow_locale(locale.config().language().as_deref()));
         let event_loop = EventLoop::builder().with_android_app(app).build()?;
         event_loop.run_app(&mut mobile)?;
         Ok(())
+    }
+
+    /// What the games started here take from the device: the `SoundFont` to play, the time zone
+    /// and the language.
+    fn android_platform(
+        app: &AndroidApp,
+        picker: Option<&JniPicker>,
+        external: Option<&Path>,
+        internal: Option<&Path>,
+    ) -> Rc<AndroidPlatform> {
+        // The engine's own SoundFont is an asset of the APK; the player's choice is a copy in the
+        // app's files folder, named in the settings.
+        let soundfonts = SoundFontPlan::from_environment(
+            settings_file(internal),
+            soundfonts_dir(external, internal),
+            Some(AppAsset::new(std::sync::Arc::new(app.asset_manager()))),
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let utc_offset = picker.map_or(0, |picker| picker.utc_offset_seconds(now));
+        Rc::new(AndroidPlatform {
+            utc_offset,
+            ..AndroidPlatform::new(soundfonts).with_locale(app.config().language().as_deref())
+        })
     }
 
     /// Makes the folder an added game is copied to, so that it can be found from a file
@@ -374,6 +402,8 @@ mod entry {
         }
         let bars = app.clone();
         mobile.set_system_ui(move || crate::system_ui::apply(&bars));
+        let cutout = app.clone();
+        mobile.set_safe_top(move || crate::system_ui::safe_inset_top(&cutout));
         let screen = app.clone();
         mobile.set_keep_screen_on(move |on| crate::system_ui::set_keep_screen_on(&screen, on));
         let buzzer = app.clone();
@@ -388,6 +418,11 @@ mod entry {
             Err(e) => log::warn!("No synthetic voice, spoken text stays unspoken: {e}"),
         }
         mobile.set_ui_font(wolf_host::FontLibrary::system_ui_font());
+        match JniPicker::new(app) {
+            Ok(activity) => mobile.set_activity_ending(move || activity.activity_ending()),
+            // The process is then ended by the Java side's limit, unsaved.
+            Err(e) => log::warn!("The app will not hear that its activity ends: {e}"),
+        }
         if mobile.is_launcher() {
             // Indexing the device's fonts takes seconds on a phone: it runs while the library is
             // on screen, and a game started at once finds it done or joins it
@@ -450,8 +485,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if let Err(e) = run(app, wolf_plugin::container_registry()) {
         log::error!("EasyWolf stopped: {e}");
     }
-    // Returning leaves the process alive on a dead activity glue, and the next launch reuses it
-    // and never shows: end the process so that the next start is a fresh one.
+    // One event loop can be built per process, so a later activity could not run here, and the
+    // main thread may be waiting in `onDestroy` for this one: end the process, so that the next
+    // start is a fresh one.
     log::logger().flush();
     std::process::exit(0);
 }

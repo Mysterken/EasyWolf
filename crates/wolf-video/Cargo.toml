@@ -1,0 +1,44 @@
+[package]
+name = "wolf-video"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Pure-Rust video decoders of the EasyWolf engine: Ogg Theora, H.264 MP4 and AVI"
+
+[features]
+# `fixtures`: videos built in code, for the tests of the crates that play them.
+test-support = ["dep:rusty_h264-encoder", "dep:rusty_h264-common"]
+
+[dependencies]
+wolf-render = { path = "../wolf-render" }
+# Sample slices reinterpreted without copying.
+bytemuck = "1.25.2"
+# Ogg page and packet demuxing for `.ogv` video pictures (the Theora decoder is first-party); pure Rust.
+ogg = "0.9"
+# `.mp4` video pictures: the H.264 frames are decoded by `rusty_h264-decoder` (pure Rust,
+# forbids unsafe code); the ISO-BMFF demuxer for them is first-party. The optional AAC track goes
+# through symphonia's `isomp4` + `aac`, also pure Rust (wasm32 included). Default features are
+# off: they install the codec's own allocator as the process-wide `#[global_allocator]`, which
+# costs every title memory and binary size and hides allocations from memory profilers. The
+# SIMD kernels (`asm`) are enabled in the native section below.
+rusty_h264-decoder = { version = "1.0", default-features = false, features = ["std"] }
+symphonia = { version = "0.6", default-features = false, features = ["isomp4", "aac"] }
+# Synthetic H.264 streams for the `fixtures` (feature `test-support`).
+rusty_h264-encoder = { version = "1.0", default-features = false, features = ["std", "asm"], optional = true }
+rusty_h264-common = { version = "1.0", default-features = false, features = ["std"], optional = true }
+
+# The decoder's vendored SIMD kernels (x86-64; an empty crate on other native targets). They are
+# kept off wasm32, which has no native assembly.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusty_h264-decoder = { version = "1.0", default-features = false, features = ["std", "asm"] }
+
+[dev-dependencies]
+# Default features stay off here too, so the test binaries run on the system allocator like the
+# shipped engine does.
+rusty_h264-encoder = { version = "1.0", default-features = false, features = ["std", "asm"] }
+rusty_h264-common = { version = "1.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

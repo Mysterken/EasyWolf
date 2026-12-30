@@ -164,7 +164,7 @@ lint-strict:
             -W clippy::dbg_macro -W clippy::todo -W clippy::unimplemented \
             -W clippy::print_stdout -W clippy::print_stderr \
             $complexity
-        {{slot}}cargo clippy -p wolf-render -p wolf-host -p wolf-host-ui -p wolf-desktop -p wolf-web -p wolf-packer \
+        {{slot}}cargo clippy -p wolf-render -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-native -p wolf-desktop -p wolf-web -p wolf-packer \
             -p wolf-android --lib --bins --message-format json -- $complexity
     } | python3 tools/clippy_strict_report.py
 
@@ -253,8 +253,15 @@ test-fixtures:
 [group('check')]
 [doc('Check the core, host, host-ui and web crates for wasm32')]
 wasm-check:
-    {{slot}}cargo check -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
-    {{slot}}cargo clippy -p wolf-core -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+    {{slot}}cargo check -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown
+    {{slot}}cargo clippy -p wolf-core -p wolf-video -p wolf-host -p wolf-host-ui -p wolf-web --target wasm32-unknown-unknown -- -D warnings
+
+# CI's android-check job: clippy for aarch64 Android, then wolf-android's tests. Needs an NDK under
+# ANDROID_HOME; the pre-push hook runs it when the pushed commits can change what it sees.
+[group('check')]
+[doc('Run the CI Android check (needs the Android NDK)')]
+android-check:
+    {{slot}}python3 tools/android_check.py
 
 # --- desktop ------------------------------------------------------------------------------------
 
@@ -337,6 +344,13 @@ web-stream PORT="8080" GAME=game:
     fi
     echo "Streaming the game on http://127.0.0.1:{{PORT}}/index.html?stream=game.zip (Ctrl+C stops)"
     exec python3 tools/range_server.py --bind 127.0.0.1 --port {{PORT}} --directory target/web-stream
+
+# Loads the built player in a headless Chrome and checks its copying, repainting and fetching.
+[group('web')]
+[doc('Check the built browser client in a headless browser')]
+web-check:
+    crates/wolf-web/build.sh
+    node tools/web_check.mjs
 
 # --- packaging ----------------------------------------------------------------------------------
 
@@ -493,7 +507,7 @@ fuzz-smoke:
     dummy=$(mktemp)
     trap 'rm -f "$dummy"' EXIT
     head -c 512 /dev/zero > "$dummy"
-    for target in fuzz_map fuzz_save fuzz_dx_archive; do
+    for target in fuzz_map fuzz_save fuzz_dx_archive fuzz_savestate; do
         echo "fuzz-smoke: $target"
         "fuzz/target/debug/$target" -runs=1 "$dummy" >/dev/null
     done
@@ -507,13 +521,13 @@ fuzz-smoke:
 #
 # Seeds and dictionary: a target with a folder fuzz/seeds/<target> reads it as a second, read-only
 # corpus (libFuzzer writes only to fuzz/corpus/<target>), and one with fuzz/dictionaries/<target>.dict
-# gets it as -dict. All three targets have both: without a valid header (map), a keyed envelope (save)
+# gets it as -dict. The three parser targets have both: without a valid header (map), a keyed envelope (save)
 # or a valid container (archive) to start from, the fuzzer stays at the first checks (fuzz_map: 42
 # edges in 20 s without, about 1,700 with). The seeds are written by tests, not by hand, from the
 # builders the unit tests use: `just t wolf-parsers --run-ignored only -E 'test(regenerate_the_fuzz_seeds)'`
 # (the archive target keeps one unencrypted seed here; the others are kept in the private repository).
 [group('audit')]
-[doc('Run one libFuzzer target for SECONDS (fuzz_map, fuzz_save, fuzz_dx_archive; needs nightly)')]
+[doc('Run one libFuzzer target for SECONDS (fuzz_map, fuzz_save, fuzz_dx_archive, fuzz_savestate; needs nightly)')]
 fuzz-parsers TARGET SECONDS="60":
     #!/usr/bin/env bash
     set -euo pipefail

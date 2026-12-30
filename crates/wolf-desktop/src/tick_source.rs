@@ -128,6 +128,13 @@ pub struct VsyncWatchdog {
 }
 
 impl VsyncWatchdog {
+    /// Drops the measurement under way but keeps the count of those over the limit: the
+    /// ticks left the display for a while.
+    pub fn interrupt(&mut self) {
+        self.since = None;
+        self.ticks = 0;
+    }
+
     /// Forgets what was measured: the tick source was settled again, or the game stood still.
     pub fn reset(&mut self) {
         *self = Self::default();

@@ -41,6 +41,7 @@ use card::{CARD_RADIUS, DrawerSlide};
 use card::{DRAWER_MAX_WIDTH, DRAWER_SHARE};
 pub use gamepad::{GamepadPickerView, GamepadRemapRow};
 
+use crate::PlayPanelKind;
 use crate::settings_overlay::pages::Pages;
 use crate::settings_overlay::{Setting, SettingsTab, locked_keys};
 use crate::slint_platform;
@@ -48,9 +49,9 @@ use crate::slint_ui::{Glide, Pal, SettingsModal, Spot};
 use wolf_host::overlay_layer::LayerSlide;
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 use wolf_host::settings::{
-    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings,
-    PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode, ThemeMode, UiSize, VsyncMode,
-    is_plain_file_name,
+    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, MenuLanguage,
+    PadLayout, PlayerSettings, PortraitPosition, ScaleMode, SoundFontChoice, TapDashMode,
+    ThemeMode, UiSize, VsyncMode, is_plain_file_name,
 };
 use wolf_host::ui_feedback::{CueQueue, UiCue};
 
@@ -118,6 +119,19 @@ pub fn ui_preset() -> UiPreset {
 /// [`UiPreset`]: see `scale_with`.
 pub fn scale_for(width: u32, height: u32, ui_scale: f32) -> f32 {
     scale_with(ui_preset(), width, height, ui_scale)
+}
+
+/// The scale of the island: the design's 390 logical pixels across a phone's screen, else
+/// [`scale_for`].
+pub fn island_scale(width: u32, height: u32, ui_scale: f32) -> f32 {
+    let preset = ui_preset();
+    // Pixel counts are far below f32's exact range.
+    #[allow(clippy::cast_precision_loss)]
+    let (short, long) = (width.min(height) as f32, width.max(height) as f32);
+    if preset != UiPreset::Desktop && short >= 600.0 && long / short >= PHONE_ASPECT {
+        return short / 390.0 * UiSize::from_scale(ui_scale).scale();
+    }
+    scale_with(preset, width, height, ui_scale)
 }
 
 /// [`scale_for`] under `preset`: a base that gives each form factor (a phone, a foldable or
@@ -211,6 +225,8 @@ pub enum SlintEvent {
     ViewRelease,
     /// The System tab's "Export Logs" button.
     ExportLogs,
+    /// "Open" of one of the running game's panels on the System tab.
+    OpenPanel(PlayPanelKind),
     /// One of the creator's links of the System tab (`[[branding.links]]`): the address, which the
     /// manifest checked to be `http(s)`.
     OpenUrl(String),
@@ -288,6 +304,7 @@ struct Values {
     pad_opacity: f32,
     pad_scale: f32,
     left_handed: bool,
+    button_layout: i32,
     haptics: bool,
     tap_assist: bool,
     tap_to_walk: bool,
@@ -306,6 +323,7 @@ struct Values {
     hud_corner: i32,
     ui_size: i32,
     theme_mode: i32,
+    menu_language: i32,
     portrait_position: i32,
     vsync_mode: i32,
     frame_interpolation: bool,
@@ -364,6 +382,8 @@ fn gamepad_layout(swap_confirm_cancel: bool) -> i32 {
     }
 }
 
+/// In the order of the component's two `button-layout` tiles.
+const BUTTON_LAYOUTS: [ButtonLayout; 2] = [ButtonLayout::Standard, ButtonLayout::ConfirmRight];
 const PAD_LAYOUTS: [PadLayout; 2] = [PadLayout::Classic, PadLayout::Off];
 /// In the order of the component's `dpad-style` chips: Automatic, 4-Way, 8-Way, Joystick, Dynamic
 /// Joystick.
@@ -388,6 +408,11 @@ const FILTERS: [FilterMode; 5] = [
     FilterMode::LcdGrid,
 ];
 const THEME_MODES: [ThemeMode; 3] = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+const MENU_LANGUAGES: [MenuLanguage; 3] = [
+    MenuLanguage::Auto,
+    MenuLanguage::English,
+    MenuLanguage::Japanese,
+];
 const HUD_MODES: [HudMode; 4] = [
     HudMode::Off,
     HudMode::Minimal,
@@ -468,6 +493,7 @@ impl Values {
             pad_opacity: slider(Setting::PadOpacity),
             pad_scale: slider(Setting::PadScale),
             left_handed: settings.left_handed,
+            button_layout: place(&settings.button_layout, &BUTTON_LAYOUTS),
             haptics: settings.haptics,
             tap_assist: settings.tap_assist,
             tap_to_walk: settings.tap_to_walk,
@@ -486,6 +512,7 @@ impl Values {
             hud_corner: place(&settings.hud_corner, &HUD_CORNERS),
             ui_size: place(&UiSize::from_scale(settings.ui_scale), &UiSize::ALL),
             theme_mode: place(&settings.theme_mode, &THEME_MODES),
+            menu_language: place(&settings.menu_language, &MENU_LANGUAGES),
             portrait_position: place(&settings.portrait_position, &PORTRAIT_POSITIONS),
             vsync_mode: place(&settings.vsync_mode, &VSYNC_MODES),
             frame_interpolation: settings.frame_interpolation,
@@ -520,6 +547,7 @@ impl Values {
             pad_opacity: ui.get_pad_opacity(),
             pad_scale: ui.get_pad_scale(),
             left_handed: ui.get_left_handed(),
+            button_layout: ui.get_button_layout(),
             haptics: ui.get_haptics(),
             tap_assist: ui.get_tap_assist(),
             tap_to_walk: ui.get_tap_to_walk(),
@@ -538,6 +566,7 @@ impl Values {
             hud_corner: ui.get_hud_corner(),
             ui_size: ui.get_ui_size(),
             theme_mode: ui.get_theme_mode(),
+            menu_language: ui.get_menu_language(),
             portrait_position: ui.get_portrait_position(),
             vsync_mode: ui.get_vsync_mode(),
             frame_interpolation: ui.get_frame_interpolation(),
@@ -584,6 +613,7 @@ impl Values {
         put!(pad_opacity, set_pad_opacity);
         put!(pad_scale, set_pad_scale);
         put!(left_handed, set_left_handed);
+        put!(button_layout, set_button_layout);
         put!(haptics, set_haptics);
         put!(tap_assist, set_tap_assist);
         put!(tap_to_walk, set_tap_to_walk);
@@ -602,6 +632,7 @@ impl Values {
         put!(hud_corner, set_hud_corner);
         put!(ui_size, set_ui_size);
         put!(theme_mode, set_theme_mode);
+        put!(menu_language, set_menu_language);
         put!(portrait_position, set_portrait_position);
         put!(vsync_mode, set_vsync_mode);
         put!(frame_interpolation, set_frame_interpolation);
@@ -674,6 +705,7 @@ impl Values {
         slider!(pad_opacity, Setting::PadOpacity);
         slider!(pad_scale, Setting::PadScale);
         flag!(left_handed, Setting::LeftHanded);
+        choice!(button_layout, BUTTON_LAYOUTS, settings.button_layout);
         flag!(haptics, Setting::Haptics);
         flag!(tap_assist, Setting::TapAssist);
         flag!(tap_to_walk, Setting::TapToWalk);
@@ -696,6 +728,7 @@ impl Values {
             settings.ui_scale = size.scale();
         }
         choice!(theme_mode, THEME_MODES, settings.theme_mode);
+        choice!(menu_language, MENU_LANGUAGES, settings.menu_language);
         choice!(
             portrait_position,
             PORTRAIT_POSITIONS,
@@ -877,9 +910,14 @@ impl SlintOverlay {
         ui.on_reset_tab_clicked(on(SlintEvent::ResetTab));
         ui.on_open_diagnostic_panel_clicked(on(SlintEvent::OpenDiagnostic));
         ui.on_open_repository_clicked(on(SlintEvent::OpenRepository));
+        ui.on_open_correction_clicked(on(SlintEvent::OpenUrl(
+            wolf_host::update_check::TRANSLATION_FORM_URL.to_owned(),
+        )));
         ui.on_check_updates_clicked(on(SlintEvent::CheckForUpdates));
         ui.on_view_release_clicked(on(SlintEvent::ViewRelease));
         ui.on_export_logs_clicked(on(SlintEvent::ExportLogs));
+        ui.on_open_save_anywhere_clicked(on(SlintEvent::OpenPanel(PlayPanelKind::SaveAnywhere)));
+        ui.on_open_messages_clicked(on(SlintEvent::OpenPanel(PlayPanelKind::Messages)));
         ui.on_change_games_folder_clicked(on(SlintEvent::ChangeGamesFolder));
         ui.on_use_default_games_folder_clicked(on(SlintEvent::UseDefaultGamesFolder));
         let gamepad = gamepad::GamepadList::wire(&ui, &events);
@@ -1085,6 +1123,19 @@ impl SlintOverlay {
     pub fn set_system_light(&mut self, light: Option<bool>) {
         self.system_light = light;
         self.apply_theme();
+    }
+
+    /// Gives back the frame, a window's worth of pixels, for a modal that is put aside. The
+    /// component stays; the next [`Self::resize`] makes the frame again and draws it in full.
+    pub(crate) fn release_frame(&mut self) {
+        self.buffer = Vec::new();
+        self.dirty.clear();
+    }
+
+    /// The pixels of the frame the modal holds.
+    #[cfg(test)]
+    pub(crate) fn frame_len(&self) -> usize {
+        self.buffer.capacity()
     }
 
     /// Takes `ui_scale` as the player's interface size and, if the window has a size and the
@@ -1430,8 +1481,14 @@ pub enum ModalSpot {
     CheckUpdates,
     /// The System tab's "View Release" button.
     ViewRelease,
+    /// The middle of the bottom edge of the System tab's language picker.
+    Language,
     /// The System tab's "Export Logs" button.
     ExportLogs,
+    /// The System tab's "Save anywhere" button.
+    SaveAnywhere,
+    /// The System tab's "Messages" button.
+    Messages,
     /// The System tab's "Change Games Folder" button.
     ChangeFolder,
     /// The System tab's "Use Default Games Folder" button.
@@ -1468,7 +1525,10 @@ impl SlintOverlay {
             ModalSpot::Repository => self.ui.get_repository_spot(),
             ModalSpot::CheckUpdates => self.ui.get_check_spot(),
             ModalSpot::ViewRelease => self.ui.get_view_release_spot(),
+            ModalSpot::Language => self.ui.get_language_spot(),
             ModalSpot::ExportLogs => self.ui.get_export_spot(),
+            ModalSpot::SaveAnywhere => self.ui.get_save_anywhere_spot(),
+            ModalSpot::Messages => self.ui.get_messages_spot(),
             ModalSpot::Link(at) => self
                 .link_spots
                 .borrow()

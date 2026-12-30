@@ -7,6 +7,7 @@
 //! the next export (the page that crashed cannot be asked anything).
 
 use std::sync::Arc;
+use wolf_text::tr;
 
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, BlobPropertyBag, Document, HtmlAnchorElement, Url};
@@ -104,8 +105,8 @@ pub fn download_as(document: &Document, name: &str, text: &str) -> Result<(), Js
 /// What "Export Logs" does on the page: downloads the log and returns the line the settings show.
 pub fn export_logs(document: &Document, game: Option<String>) -> String {
     match download(document, &export_text(game)) {
-        Ok(()) => format!("Downloaded {LOG_FILE}"),
-        Err(_) => "Could not start the download".to_owned(),
+        Ok(()) => tr::messages_downloaded(LOG_FILE),
+        Err(_) => tr::messages_could_not_start_the_download().to_owned(),
     }
 }
 

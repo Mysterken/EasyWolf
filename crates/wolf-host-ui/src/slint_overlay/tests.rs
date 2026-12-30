@@ -1196,7 +1196,8 @@ fn the_selected_row_gets_a_ring_that_moves_nothing() {
 
     // Row 3 of the Controls tab is Pad Opacity.
     overlay.show(&settings, SettingsTab::Controls, Some(3));
-    assert_eq!(overlay.ui.get_focused_row(), 3);
+    // The frames number the rows with the hidden one counted.
+    assert_eq!(overlay.ui.get_focused_row(), 4);
     let ringed = frame(&mut overlay);
     let (left, top, right, bottom) = changed_box(&plain, &ringed).expect("a ring is drawn");
     // Around the opacity slider and nothing else: the row above and the one below are not touched.
@@ -1316,14 +1317,14 @@ fn a_finger_on_the_modal_takes_the_ring_away() {
     let settings = PlayerSettings::default();
     let mut overlay = overlay(&settings);
     overlay.show(&settings, SettingsTab::Controls, Some(2));
-    assert_eq!(overlay.ui.get_focused_row(), 2);
+    assert_eq!(overlay.ui.get_focused_row(), 3);
     overlay.set_focused_row(None);
     assert_eq!(overlay.ui.get_focused_row(), -1);
     // A settle (a tap's release) keeps what the host last said.
     overlay.show(&settings, SettingsTab::Controls, Some(3));
     let mut edited = settings.clone();
     overlay.store(&mut edited, true);
-    assert_eq!(overlay.ui.get_focused_row(), 3);
+    assert_eq!(overlay.ui.get_focused_row(), 4);
 }
 
 #[test]
@@ -1889,4 +1890,30 @@ fn the_picker_shows_the_query_that_is_typed() {
     overlay.set_gamepad_picker(Some(&view));
     assert_eq!(overlay.ui.get_gamepad_picker_query(), "ctrl");
     assert_eq!(overlay.ui.get_gamepad_picker_tabs().row_count(), 0);
+}
+
+#[test]
+fn the_language_list_opens_and_a_choice_is_stored() {
+    wolf_text::set_language_on_this_thread(Some(wolf_text::Language::English));
+    let mut settings = PlayerSettings::default();
+    // The rows of the list, from its top: Automatic (52 px), English (44 px), Japanese (44 px).
+    for (below, chosen) in [
+        (75.0, MenuLanguage::English),
+        (120.0, MenuLanguage::Japanese),
+    ] {
+        let mut overlay = SlintOverlay::new(&settings, &[], SettingsTab::System);
+        overlay.resize(SIZE.0, SIZE.1);
+        overlay.refresh();
+        let (x, y) = overlay.spot(ModalSpot::Language);
+        #[allow(clippy::cast_precision_loss)]
+        let (x, y) = (x as f32, y as f32);
+        let scale = overlay.scale;
+        for y in [y - 16.0 * scale, y + below * scale] {
+            overlay.dispatch_pointer(x, y, PointerPhase::Press);
+            overlay.dispatch_pointer(x, y, PointerPhase::Release);
+            overlay.refresh();
+        }
+        overlay.store(&mut settings, true);
+        assert_eq!(settings.menu_language, chosen);
+    }
 }

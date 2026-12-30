@@ -12,7 +12,9 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
 use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
-use web_sys::{Cache, CacheStorage, Headers, Request, RequestInit, Response, Storage};
+use web_sys::{
+    Cache, CacheStorage, Headers, Request, RequestCache, RequestInit, Response, Storage,
+};
 use wolf_core::{SceneDependencies, extract_scene_dependencies};
 use wolf_host::ContainerRegistry;
 use wolf_host::GameFiles;
@@ -142,6 +144,11 @@ pub async fn fetch_range_with_priority(
     headers.set("Range", &range_header(start, end))?;
     let init = RequestInit::new();
     init.set_headers(&headers);
+    // The browser's HTTP cache keeps one entry for the whole archive, which every range of it
+    // shares; on a large archive Chrome can give a range up there
+    // (`ERR_CACHE_OPERATION_NOT_SUPPORTED`), and the game does not start. What is fetched is kept
+    // by [`PersistentCache`] anyway.
+    init.set_cache(RequestCache::NoStore);
     if priority == FetchPriority::Low {
         // web-sys has no binding for the Fetch Priority option yet; a
         // browser without it ignores the property.

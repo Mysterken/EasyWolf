@@ -64,6 +64,13 @@ impl SlintOverlay {
         self.fresh = true;
     }
 
+    /// Which of the running game's panels the System tab offers to open.
+    pub fn set_panel_rows(&mut self, save_anywhere: bool, messages: bool) {
+        self.ui.set_show_save_anywhere(save_anywhere);
+        self.ui.set_show_messages(messages);
+        self.fresh = true;
+    }
+
     /// Tells the Diagnostics card how the last export went (empty for the standing hint).
     pub fn set_export_status(&mut self, status: &str) {
         if self.ui.get_export_status() == status {

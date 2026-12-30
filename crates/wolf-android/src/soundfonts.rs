@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use wolf_text::tr;
 
 use wolf_host::import::Progress;
 use wolf_host::settings::is_plain_file_name;
@@ -122,15 +123,13 @@ pub enum SoundFontError {
 impl std::fmt::Display for SoundFontError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotSoundFont => f.write_str("That file is not a SoundFont (.sf2)."),
-            Self::NoSpace { needed, free } => write!(
-                f,
-                "Not enough free space: the SoundFont needs {} and {} is free.",
+            Self::NotSoundFont => f.write_str(tr::messages_not_soundfont()),
+            Self::NoSpace { needed, free } => f.write_str(&tr::messages_soundfont_no_space(
                 size_text(*needed),
-                size_text(*free)
-            ),
-            Self::Cancelled => f.write_str("Cancelled."),
-            Self::Failed(why) => write!(f, "The SoundFont could not be set: {why}"),
+                size_text(*free),
+            )),
+            Self::Cancelled => f.write_str(tr::messages_cancelled()),
+            Self::Failed(why) => f.write_str(&tr::messages_soundfont_not_set(why)),
         }
     }
 }
@@ -260,9 +259,9 @@ impl Work<'_> {
             .first()
             .map(|entry| entry.size)
             .ok_or_else(|| failed("the file is empty"))?;
-        let mut input = source.open(0).map_err(|error| {
-            failed(format!("{} could not be opened: {error}", self.picked.name))
-        })?;
+        let mut input = source
+            .open(0)
+            .map_err(|error| failed(tr::messages_not_opened(&self.picked.name, &error)))?;
         // The check comes first: a file that is no SoundFont is turned down before a byte of it
         // is kept.
         let mut head = [0u8; 12];

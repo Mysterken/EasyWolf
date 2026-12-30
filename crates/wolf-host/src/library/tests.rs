@@ -1,5 +1,5 @@
 use super::*;
-use crate::library::test_support::FixedDirs;
+use crate::library::test_support::{FixedDirs, NAMESAKES, namesakes};
 use crate::sideload::test_support::zip;
 use pretty_assertions::assert_eq;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -59,6 +59,7 @@ fn library() -> TempDir {
     temp.write("Games/Empty/readme.txt", b"no game");
     temp.write("Games/.hidden/BasicData/Game.dat", &game_dat());
     temp.write("Games/broken.zip", b"not a zip");
+    namesakes(&temp.0.join("Games"));
     temp
 }
 
@@ -76,6 +77,8 @@ fn folders_and_zips_with_a_game_are_listed_by_title() {
             ("EasyWolf Blank Project", "fixture-game", false),
             ("EasyWolf Blank Project", "sample", true),
             ("Packed Game", "packed-game", false),
+            (NAMESAKES[0], "game", false),
+            (NAMESAKES[1], "game", false),
         ]
     );
     assert_eq!(games[0].source_path, temp.0.join("Games/Fixture Game"));
@@ -121,7 +124,7 @@ fn an_archive_beside_its_extracted_folder_is_not_listed() {
     temp.write("Games/Sample.7z", b"7z");
     let games = scan_dirs(&[temp.0.join("Games")], &[]);
     assert!(games.iter().all(|game| !game.is_installable), "{games:?}");
-    assert_eq!(games.len(), 3);
+    assert_eq!(games.len(), 5);
 }
 
 #[test]
@@ -169,6 +172,17 @@ fn a_missing_or_empty_library_lists_nothing() {
 }
 
 #[test]
+fn a_folder_holds_a_game_when_the_scan_would_list_one() {
+    let temp = TempDir::new();
+    let games = temp.0.join("Games");
+    assert!(!holds_a_game(std::slice::from_ref(&games)));
+    std::fs::create_dir_all(games.join("Not a game")).unwrap();
+    assert!(!holds_a_game(std::slice::from_ref(&games)));
+    let listed = library();
+    assert!(holds_a_game(&[games, listed.0.join("Games")]));
+}
+
+#[test]
 fn a_game_reached_twice_is_listed_once() {
     let temp = library();
     let games_dir = temp.0.join("Games");
@@ -176,7 +190,7 @@ fn a_game_reached_twice_is_listed_once() {
         &[games_dir.clone(), games_dir.join("../Games")],
         &[games_dir.join("Fixture Game")],
     );
-    assert_eq!(again.len(), 3);
+    assert_eq!(again.len(), 5);
 }
 
 #[test]
@@ -185,7 +199,7 @@ fn the_legacy_data_folder_is_listed_beside_the_library() {
     temp.write("Legacy/Data/BasicData/Game.dat", &game_dat());
     let legacy = temp.0.join("Legacy/Data");
     let games = scan_dirs(&[temp.0.join("Games")], std::slice::from_ref(&legacy));
-    assert_eq!(games.len(), 4);
+    assert_eq!(games.len(), 6);
     assert!(games.iter().any(|game| game.source_path == legacy));
 }
 
@@ -273,6 +287,32 @@ fn a_picked_game_starts_with_its_own_title_and_save_folder() {
 }
 
 #[test]
+fn a_save_folder_inside_a_game_folder_is_not_what_the_game_reads() {
+    let temp = library();
+    let shipped = temp.0.join("Games/Fixture Game/Save");
+    std::fs::create_dir_all(&shipped).unwrap();
+    std::fs::write(shipped.join("SaveData01.sav"), b"from a computer").unwrap();
+    let mut library = DiskLibrary {
+        location: Box::new(AppFolders::new(Some(temp.0.clone()))),
+        legacy: None,
+        key_file: None,
+        paths: Some(LibraryPaths::in_root(&temp.0.join("internal"))),
+        with_audio: false,
+        registry: Rc::default(),
+        platform: Rc::new(SilentPlatform),
+        patches: None,
+    };
+    let games = library.scan();
+    let game = games
+        .iter()
+        .find(|game| game.slug == "fixture-game")
+        .unwrap();
+    let session = library.start(game).unwrap();
+    let strings = &session.host.events.world.strings;
+    assert!(strings.read_file("Save/SaveData01.sav").is_none());
+}
+
+#[test]
 fn a_game_that_vanished_is_an_error_for_the_player() {
     let temp = library();
     let mut library = DiskLibrary {
@@ -337,7 +377,7 @@ fn a_game_is_removed_and_its_saves_stay() {
             .join("internal/Saves/fixture-game/Save/SaveData01.sav")
             .is_file()
     );
-    assert_eq!(library.scan().len(), 1);
+    assert_eq!(library.scan().len(), 3);
 }
 
 fn disk_library(temp: &TempDir) -> DiskLibrary {
@@ -353,6 +393,188 @@ fn disk_library(temp: &TempDir) -> DiskLibrary {
     }
 }
 
+/// The app's folders, with the list of the games used where they are.
+struct Linking(AppFolders, PathBuf);
+
+impl LibraryLocation for Linking {
+    fn game_dirs(&self) -> Vec<PathBuf> {
+        self.0.game_dirs()
+    }
+    fn media_marker_root(&self) -> Option<PathBuf> {
+        None
+    }
+    fn soundfont_dirs(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    fn describe(&self) -> String {
+        String::new()
+    }
+    fn linked_games(&self) -> Option<LinkedGames> {
+        Some(LinkedGames::new(self.1.clone()))
+    }
+}
+
+/// Every file and folder below `root`, with what each file holds and when it was written.
+fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, std::time::SystemTime)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = meta.is_file().then(|| std::fs::read(&path).unwrap());
+            if meta.is_dir() {
+                folders.push(path.clone());
+            }
+            found.push((path, bytes, meta.modified().unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The player's own folder, with a game, a save and an archive, beside the app's.
+fn players_own(temp: &TempDir) -> PathBuf {
+    temp.write("Mine/My Game/Data/BasicData/Game.dat", &game_dat());
+    temp.write("Mine/My Game/Save/SaveData01.sav", b"save");
+    temp.write(
+        "Mine/Packed.zip",
+        &zip(&[(b"P/Data/BasicData/Game.dat", &game_dat(), true)]),
+    );
+    temp.write("Mine/Kept.7z", b"7z");
+    temp.0.join("Mine")
+}
+
+fn linking_library(temp: &TempDir) -> DiskLibrary {
+    let mut library = disk_library(temp);
+    library.location = Box::new(Linking(
+        AppFolders::new(Some(temp.0.clone())),
+        temp.0.join("internal/linked_games.txt"),
+    ));
+    library
+}
+
+#[test]
+fn a_game_added_where_it_is_is_listed_and_not_copied() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let mut library = linking_library(&temp);
+    let before = snapshot(&mine);
+    let listed = library.link_game(&mine.join("My Game")).unwrap();
+    library.link_game(&mine.join("Packed.zip")).unwrap();
+    library.link_game(&mine.join("Kept.7z")).unwrap();
+    let games = library.scan();
+    assert!(games.iter().any(|game| game.source_path == listed));
+    assert!(
+        games
+            .iter()
+            .all(|game| !game.is_installable || !library.is_linked(&game.source_path))
+    );
+    assert!(!temp.0.join("Games/My Game").exists());
+    assert_eq!(snapshot(&mine), before);
+    assert!(
+        library.link_game(&mine.join("My Game")).is_err(),
+        "it is there already"
+    );
+    assert!(
+        library
+            .link_game(&temp.0.join("Games/Fixture Game"))
+            .is_err()
+    );
+    assert!(library.link_game(&temp.0.join("Games/Empty")).is_err());
+}
+
+/// The safety rule: nothing outside the app's `Games` folder is ever deleted, moved or changed.
+#[test]
+fn removing_a_game_used_where_it_is_only_forgets_it() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let mut library = linking_library(&temp);
+    for name in ["My Game", "Packed.zip", "Kept.7z"] {
+        library.link_game(&mine.join(name)).unwrap();
+    }
+    let before = snapshot(&mine);
+    let games = snapshot(&temp.0.join("Games"));
+    let linked: Vec<GameDescriptor> = library
+        .scan()
+        .into_iter()
+        .filter(|game| game.source_path.starts_with(&mine))
+        .collect();
+    assert_eq!(linked.len(), 3);
+    for game in &linked {
+        assert!(
+            library.removal(game).is_none(),
+            "no deleting job is offered"
+        );
+        assert!(library.delete_archive_file(&game.source_path).is_err());
+        library.remove(game).unwrap();
+        // A second removal of a game already forgotten deletes nothing either.
+        assert!(library.remove(game).is_err());
+    }
+    assert_eq!(snapshot(&mine), before);
+    assert_eq!(snapshot(&temp.0.join("Games")), games);
+    assert!(
+        library
+            .scan()
+            .iter()
+            .all(|game| !game.source_path.starts_with(&mine))
+    );
+}
+
+#[test]
+fn a_moved_game_stays_listed_as_not_found_and_can_be_forgotten() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let mut library = linking_library(&temp);
+    library.link_game(&mine.join("My Game")).unwrap();
+    let title = library
+        .scan()
+        .into_iter()
+        .find(|game| game.slug == "my-game")
+        .unwrap()
+        .title;
+    std::fs::rename(mine.join("My Game"), mine.join("Renamed")).unwrap();
+    let gone = library
+        .scan()
+        .into_iter()
+        .find(|game| game.slug == "my-game")
+        .unwrap();
+    assert_eq!(gone.engine_version, not_found_label());
+    assert_eq!(gone.title, title);
+    library.remove(&gone).unwrap();
+    assert!(mine.join("Renamed/Save/SaveData01.sav").is_file());
+}
+
+/// A link put into `Games` by hand is removed as a link: what it points at stays.
+#[test]
+fn removing_a_link_in_the_games_folder_keeps_what_it_points_at() {
+    let temp = library();
+    let mine = players_own(&temp);
+    let link = temp.0.join("Games/Linked Folder");
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(mine.join("My Game"))
+        .output()
+        .unwrap()
+        .status
+        .success();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(mine.join("My Game"), &link).is_ok();
+    assert!(made, "the link is made");
+    let mut library = disk_library(&temp);
+    let before = snapshot(&mine);
+    let game = library
+        .scan()
+        .into_iter()
+        .find(|game| game.source_path == link)
+        .unwrap();
+    library.remove(&game).unwrap();
+    assert!(!link.exists());
+    assert_eq!(snapshot(&mine), before);
+}
+
 #[test]
 fn the_original_archive_is_deleted_and_the_installed_game_stays() {
     let temp = library();
@@ -363,7 +585,7 @@ fn the_original_archive_is_deleted_and_the_installed_game_stays() {
     library.delete_archive_file(&rar).unwrap();
     assert!(!seven.exists() && !rar.exists());
     assert!(temp.0.join("Games/Fixture Game/Game.exe").is_file());
-    assert_eq!(library.scan().len(), 3, "the games are all still listed");
+    assert_eq!(library.scan().len(), 5, "the games are all still listed");
 }
 
 #[test]
@@ -1102,7 +1324,10 @@ fn a_zip_beside_the_folder_it_was_extracted_to_is_listed_once() {
     let zipped = zip(&[(b"Data/BasicData/Game.dat", &game_dat(), true)]);
     temp.write("Games/Fixture Game.zip", &zipped);
     let games = scan_dirs(&[temp.0.join("Games")], &[]);
-    assert_eq!(listed(&games), ["fixture-game", "packed-game", "sample"]);
+    assert_eq!(
+        listed(&games),
+        ["fixture-game", "game", "game", "packed-game", "sample"]
+    );
     assert!(
         games
             .iter()
@@ -1250,4 +1475,147 @@ fn the_game_folder_is_the_folder_around_the_data_or_the_one_holding_the_archive(
         std::fs::write(data.join("MapData.wolf"), b"").unwrap();
         assert_eq!(game_folder(&data), Some(game.as_path()), "{name}");
     }
+}
+
+/// The identities of the two [`NAMESAKES`], in their order.
+fn namesake_slugs(library: &mut DiskLibrary) -> [String; 2] {
+    let games = library.scan();
+    NAMESAKES.map(|name| {
+        games
+            .iter()
+            .find(|game| game.source_path.ends_with(name))
+            .unwrap()
+            .slug
+            .clone()
+    })
+}
+
+#[test]
+fn two_games_never_share_what_is_kept_by_game() {
+    let temp = library();
+    temp.write("internal/Saves/game/Save/SaveData01.sav", b"shared");
+    temp.write("internal/GameSettings/game.ini", b"volume=3");
+    let mut library = disk_library(&temp);
+    let [star, moon] = namesake_slugs(&mut library);
+    assert_ne!(star, moon);
+    for slug in [&star, &moon] {
+        let game = library
+            .scan()
+            .into_iter()
+            .find(|game| game.slug == *slug)
+            .unwrap();
+        let saves = library.save_folder(&game).unwrap();
+        assert!(saves.join("Save/SaveData01.sav").is_file());
+        let settings = library.settings_file(&game).unwrap();
+        assert_eq!(std::fs::read(settings).unwrap(), b"volume=3");
+        assert!(library.saves().unwrap().has_save_files(slug));
+    }
+    let splits = library.split_games();
+    assert_eq!(splits.len(), 2);
+    library.split_games_carried(&splits);
+    assert_eq!(library.split_games(), []);
+    assert_eq!(namesake_slugs(&mut library), [star, moon]);
+}
+
+#[test]
+fn removing_a_game_leaves_the_others_files_and_name() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    library.patches = Some(PatchStore::new(temp.0.join("internal/Patches")));
+    let [star, moon] = namesake_slugs(&mut library);
+    temp.write(&format!("internal/Patches/{star}/one/a"), b"a");
+    temp.write(&format!("internal/Patches/{moon}/one/a"), b"a");
+    let games = library.scan();
+    let removed = games.iter().find(|game| game.slug == star).unwrap();
+    library.remove(removed).unwrap();
+    assert!(!temp.0.join("internal/Patches").join(&star).exists());
+    assert!(temp.0.join("internal/Patches").join(&moon).is_dir());
+    let left = library.scan();
+    assert!(left.iter().any(|game| game.slug == moon));
+}
+
+#[test]
+fn a_linked_game_does_not_take_the_name_of_a_game_that_was_forgotten() {
+    let temp = library();
+    for name in NAMESAKES {
+        temp.write(&format!("Mine/{name}/Data.wolf"), name.as_bytes());
+    }
+    let mut library = linking_library(&temp);
+    std::fs::remove_dir_all(temp.0.join("Games")).unwrap();
+    let slug_of = |library: &mut DiskLibrary, path: &Path| {
+        library
+            .scan()
+            .into_iter()
+            .find(|game| game.source_path == path)
+            .unwrap()
+            .slug
+    };
+    let first = library
+        .link_game(&temp.0.join("Mine").join(NAMESAKES[0]))
+        .unwrap();
+    let first_slug = slug_of(&mut library, &first);
+    let game = library.scan().remove(0);
+    library.remove(&game).unwrap();
+    let second = library
+        .link_game(&temp.0.join("Mine").join(NAMESAKES[1]))
+        .unwrap();
+    assert_ne!(slug_of(&mut library, &second), first_slug);
+    library.link_game(&first).unwrap();
+    assert_eq!(slug_of(&mut library, &first), first_slug);
+}
+
+#[test]
+fn a_game_with_saves_of_its_own_is_offered_them_once() {
+    let temp = library();
+    let mut library = disk_library(&temp);
+    let dir = "Games/Fixture Game";
+    temp.write(&format!("{dir}/Save/System.sav"), b"system");
+    temp.write(&format!("{dir}/Save/SaveData09.sav"), b"");
+    let fixture = |library: &mut DiskLibrary| {
+        library
+            .scan()
+            .into_iter()
+            .find(|game| game.slug == "fixture-game")
+            .unwrap()
+    };
+    let game = fixture(&mut library);
+    assert!(library.own_saves(&game).is_none(), "nothing to play");
+    temp.write(&format!("{dir}/Save/SaveData01.sav"), b"one");
+    temp.write(&format!("{dir}/save-notes.txt"), b"not a save");
+    let found = library.own_saves(&game).unwrap();
+    assert_eq!(found.files, 1);
+
+    library.decline_own_saves(&game);
+    assert!(library.own_saves(&game).is_none(), "declined");
+
+    std::fs::remove_file(temp.0.join("internal/LibraryState/own_saves_declined.txt")).unwrap();
+    temp.write("internal/Saves/fixture-game/Save/SaveData02.sav", b"mine");
+    assert!(library.own_saves(&game).is_none(), "EasyWolf has saves");
+}
+
+#[test]
+fn a_zipped_game_is_offered_the_saves_in_its_save_folder() {
+    let temp = TempDir::new();
+    temp.write(
+        "Games/Zipped.zip",
+        &zip(&[
+            (b"G/Data/BasicData/Game.dat", &game_dat(), true),
+            (b"G/Save/SaveData01.sav", b"one", true),
+            (b"G/Save/SaveData02.sav", b"two", true),
+        ]),
+    );
+    temp.write(
+        "Games/Loose.zip",
+        &zip(&[
+            (b"Data/BasicData/Game.dat", &game_dat(), true),
+            (b"SaveData01.sav", b"not below Save", true),
+        ]),
+    );
+    let mut library = disk_library(&temp);
+    let offered: Vec<Option<usize>> = library
+        .scan()
+        .iter()
+        .map(|game| library.own_saves(game).map(|found| found.files))
+        .collect();
+    assert_eq!(offered.iter().flatten().collect::<Vec<_>>(), [&2]);
 }

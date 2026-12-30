@@ -52,7 +52,8 @@ Audio rendering executes asynchronously from the main game simulation thread:
 - **Starvation Handling:** Under severe CPU throttling or starvation (`Starved::Silence`), the audio callback outputs 128 frames of silence (`SILENCE_SAMPLES`) per underrun rather than blocking the audio driver thread.
 - **Memory Cache Limits:** Encoded music streams and decoded PCM sound effects are governed by capacity-capped caches (cleared when full):
   - `BGM_CACHE_LIMIT = 4`: Up to 4 active music streams kept in memory.
-  - `SOUND_CACHE_LIMIT = 64`: Up to 64 decoded PCM sound effects kept in memory for low-latency replay.
+  - `SOUND_CACHE_LIMIT = 64`: Up to 64 sound effects kept in memory for low-latency replay, as decoded PCM.
+- **Long Sound Effects (Desktop, Android):** An effect that would decode to more than 1 MiB on desktop, or 512 KiB on Android, is kept as its file plus the first half second decoded, and the rest is decoded as it plays. Android also limits the kept effects to 32 MiB and drops the one used longest ago first. The web player decodes every effect whole.
 
 ## Volume Normalization and Gain Curve
 

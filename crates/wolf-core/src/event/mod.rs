@@ -34,7 +34,7 @@ use crate::interpreter::{
 };
 use crate::key_input::BasicKeyReads;
 use crate::map_edit::ChipOverwrite;
-use crate::map_info::{CharacterInfo, EventInfo, FollowerPlace, MapGrid};
+use crate::map_info::{CharacterInfo, DrawnSheet, EventInfo, FollowerPlace, MapGrid};
 use crate::message::{ShownMessage, Typewriter};
 use crate::native_characters::{LiveEvent, MapEventPages};
 use crate::parallel::{
@@ -55,6 +55,7 @@ use crate::variables::{
     SYSTEM_HERO_MOVING, VarRef, VariableStore,
 };
 
+mod between;
 mod main_event;
 mod map;
 mod occupancy;
@@ -194,8 +195,8 @@ fn event_character_info(
     actor: &EventActor,
     event: &WolfMapEvent,
     collision: &MapCollision<'_>,
-    tile_size: i32,
-    tile_px: f32,
+    (tile_size, tile_px): (i32, f32),
+    eight_directions: bool,
 ) -> CharacterInfo {
     let page = actor.page.and_then(|i| event.pages.get(i));
     let position = actor.position();
@@ -222,6 +223,20 @@ fn event_character_info(
         shadow: page.map_or(0, |_| shadow_info_value(actor.shadow)),
         tile_tag: i32::from(collision.tile_tag(position.x, position.y)),
         solid: page.is_some_and(|p| actor.is_solid(p)) && !actor.is_erased(),
+        shake: actor.effects.offset(),
+        opacity: actor.opacity,
+        opacity_offset: actor.effects.opacity_offset(),
+        sheet: match page {
+            Some(p) if !actor.sprite_name(p).is_empty() => DrawnSheet::Sheet {
+                patterns: actor.body.pattern_count,
+                eight_directions,
+            },
+            Some(p) if p.graphic_tile_id >= 0 => DrawnSheet::Chip,
+            _ => DrawnSheet::None,
+        },
+        full_hitbox: actor.has_option(page_options::HITBOX_1X1),
+        direction_fixed: actor.has_option(page_options::FIXED_DIRECTION),
+        above_characters: actor.has_option(page_options::ABOVE_CHARACTERS),
     }
 }
 

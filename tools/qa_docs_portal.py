@@ -191,14 +191,14 @@ def check_page_layout(page: Any, route: str, viewport_name: str, theme: str, err
 
 
 def verify_interactive_features(page: Any, base_url: str, theme: str, errors: list[str]) -> None:
-    # 1. api/index.html: verify all 11 crates render and return HTTP 200
+    # 1. api/index.html: verify all 13 crates render and return HTTP 200
     page.goto(f"{base_url}/api/index.html", wait_until="domcontentloaded")
     wait_for_mermaid(page)
     crate_hrefs = page.evaluate(
         "() => Array.from(document.querySelectorAll('.crate-card a[href]')).map(a => new URL(a.getAttribute('href'), window.location.href).href)"
     )
-    if len(crate_hrefs) < 11:
-        errors.append(f"[interactive/{theme}] api/index.html expected >= 11 .crate-card items, got {len(crate_hrefs)}")
+    if len(crate_hrefs) < 13:
+        errors.append(f"[interactive/{theme}] api/index.html expected >= 13 .crate-card items, got {len(crate_hrefs)}")
     for href in crate_hrefs:
         try:
             with urllib.request.urlopen(href, timeout=5) as resp:
@@ -207,12 +207,12 @@ def verify_interactive_features(page: Any, base_url: str, theme: str, errors: li
         except Exception as exc:
             errors.append(f"[interactive/{theme}] API crate link {href} failed: {exc}")
 
-    # 2. codebase_internals.html: 11 crates in #crate-matrix-widget and UI & Tooling filter works
+    # 2. codebase_internals.html: 13 crates in #crate-matrix-widget and UI & Tooling filter works
     page.goto(f"{base_url}/codebase_internals.html", wait_until="domcontentloaded")
     page.wait_for_timeout(100)
     crate_count = page.locator("#crate-matrix-widget .crate-interactive-card").count()
-    if crate_count != 11:
-        errors.append(f"[interactive/{theme}] #crate-matrix-widget expected 11 crates, got {crate_count}")
+    if crate_count != 13:
+        errors.append(f"[interactive/{theme}] #crate-matrix-widget expected 13 crates, got {crate_count}")
     page.locator("#crate-matrix-widget .crate-pill-btn", has_text="UI & Tooling").click()
     visible_tooling = page.evaluate(
         "() => Array.from(document.querySelectorAll('#crate-matrix-widget .crate-interactive-card')).filter(el => getComputedStyle(el).display !== 'none').length"

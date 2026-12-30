@@ -12,6 +12,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -140,6 +141,8 @@ pub(crate) struct Presenter {
     /// follows both; the CPU path places the frame as asked and copies the nearest texel.
     scale_mode: ScaleMode,
     portrait_position: PortraitPosition,
+    /// The row the game starts at or below on an upright screen.
+    game_top: u32,
     filter_mode: FilterMode,
     /// How the GPU presents a frame (the player's vsync setting); the CPU path has no choice.
     vsync_mode: VsyncMode,
@@ -153,6 +156,11 @@ pub(crate) struct Presenter {
     presented: bool,
     /// The GPU took no picture of the last frame, so the display still shows an older one.
     skipped: bool,
+    /// The scene renderer of the game being read, built beside it.
+    renderer_ahead: BuiltAhead<GpuRenderer>,
+    /// When to write the pipeline cache: a little after a game started, once its first screens
+    /// compiled what they need.
+    cache_due: Option<Instant>,
 }
 
 impl Presenter {
@@ -166,31 +174,36 @@ impl Presenter {
             gpu_rebuilds: 0,
             scale_mode: ScaleMode::default(),
             portrait_position: PortraitPosition::default(),
+            game_top: 0,
             filter_mode: FilterMode::default(),
             vsync_mode: VsyncMode::default(),
             frame_rate: None,
             scene_stale: true,
             presented: false,
             skipped: false,
+            renderer_ahead: BuiltAhead::default(),
+            cache_due: None,
         };
         presenter.resize(presenter.window.inner_size());
         Ok(presenter)
     }
 
     /// Shows the game's frame placed by `scale` (and, on a portrait screen, by `portrait`) and
-    /// sampled by `filter` from the next frame on (the player's settings). Cheap enough to give
-    /// on every frame.
+    /// sampled by `filter` from the next frame on (the player's settings), starting no higher
+    /// than row `top` where there is room. Cheap enough to give on every frame.
     pub(crate) fn set_display(
         &mut self,
         scale: ScaleMode,
         portrait: PortraitPosition,
         filter: FilterMode,
+        top: u32,
     ) {
+        self.game_top = top;
         self.scale_mode = scale;
         self.portrait_position = portrait;
         self.filter_mode = filter;
         if let Backend::Gpu(gpu) = &mut self.backend {
-            gpu.set_display(scale, portrait, filter);
+            gpu.set_display(scale, portrait, filter, top);
         }
     }
 
@@ -295,16 +308,38 @@ impl Presenter {
     /// backend changed, and for a host that was just put in place. Called before each frame is
     /// drawn. Returns whether it did either: what the host drew before is not the frame to show.
     pub(crate) fn sync_scene_renderer(&mut self, host: &mut EngineHost) -> bool {
+        let ahead = &mut self.renderer_ahead;
         let renderer = match &self.backend {
-            Backend::Gpu(gpu) => Some(|| gpu.scene_renderer()),
+            Backend::Gpu(gpu) => Some(|| ahead.take_or(|| gpu.scene_renderer())),
             Backend::Soft(_) | Backend::Empty => None,
         };
-        sync_scene(&mut self.scene_stale, renderer, host)
+        let attached = sync_scene(&mut self.scene_stale, renderer, host);
+        if attached {
+            self.cache_due = Some(Instant::now() + CACHE_WRITE_AFTER);
+        }
+        attached
+    }
+
+    fn save_pipeline_cache(&mut self) {
+        self.cache_due = None;
+        if let Backend::Gpu(gpu) = &mut self.backend {
+            gpu.save_pipeline_cache();
+        }
+    }
+
+    /// Builds the scene renderer of the game about to start on another thread, while its files
+    /// are read: compiling its shaders takes a phone about a tenth of a second, which the first
+    /// frame would otherwise wait for.
+    pub(crate) fn prepare_scene_renderer(&mut self) {
+        if let Backend::Gpu(gpu) = &self.backend {
+            self.renderer_ahead.start(gpu.scene_renderer_builder());
+        }
     }
 
     /// Gives the GPU up for the CPU path, for the rest of this window's life.
     fn use_cpu(&mut self) {
         self.scene_stale = true;
+        self.renderer_ahead = BuiltAhead::default();
         self.backend = Backend::Empty;
         match SoftPresenter::new(&self.window) {
             Ok(soft) => {
@@ -322,6 +357,7 @@ impl Presenter {
     fn rebuild_gpu(&mut self) {
         // The old surface must go before another is bound to the window.
         self.scene_stale = true;
+        self.renderer_ahead = BuiltAhead::default();
         self.backend = Backend::Empty;
         self.gpu_rebuilds += 1;
         if self.gpu_rebuilds <= MAX_GPU_REBUILDS
@@ -333,7 +369,12 @@ impl Presenter {
                 gpu.summary()
             );
             self.backend = Backend::Gpu(Box::new(gpu));
-            self.set_display(self.scale_mode, self.portrait_position, self.filter_mode);
+            self.set_display(
+                self.scale_mode,
+                self.portrait_position,
+                self.filter_mode,
+                self.game_top,
+            );
             self.set_vsync(self.vsync_mode);
         } else {
             self.use_cpu();
@@ -365,6 +406,9 @@ impl Presenter {
         tracker: &TouchTracker,
         layer: &OverlayLayer,
     ) {
+        if self.cache_due.is_some_and(|due| Instant::now() >= due) {
+            self.save_pipeline_cache();
+        }
         self.presented = false;
         self.skipped = false;
         let scene = host.gpu_frame().and_then(GpuRenderer::output);
@@ -391,12 +435,16 @@ impl Presenter {
                 ),
             },
             Backend::Soft(soft) => {
-                let (scale, portrait, filter) =
-                    (self.scale_mode, self.portrait_position, self.filter_mode);
+                let (scale, portrait, filter, top) = (
+                    self.scale_mode,
+                    self.portrait_position,
+                    self.filter_mode,
+                    self.game_top,
+                );
                 soft.present_with(&self.window, self.size, |buffer, width, height| {
                     let frame = host.shown_frame();
                     let viewport =
-                        blit_framebuffer_mode(scale, portrait, frame, buffer, width, height);
+                        blit_framebuffer_mode(scale, portrait, top, frame, buffer, width, height);
                     apply_filter_effect(
                         filter,
                         (frame.width, frame.height),
@@ -430,6 +478,9 @@ impl Presenter {
         scene: &mut LauncherScene,
         layer: Option<&OverlayLayer>,
     ) {
+        if self.cache_due.is_some() {
+            self.save_pipeline_cache();
+        }
         self.skipped = false;
         let outcome = match &mut self.backend {
             Backend::Gpu(gpu) => gpu.present_launcher(scene, layer),
@@ -453,6 +504,44 @@ impl Presenter {
         };
         self.skipped = !matches!(outcome, Outcome::Presented);
         self.after_gpu(outcome);
+    }
+}
+
+/// How long after a game started its pipelines are written ([`Presenter::sync_scene_renderer`]).
+const CACHE_WRITE_AFTER: Duration = Duration::from_secs(5);
+
+/// Something built on a thread of its own before it is needed.
+struct BuiltAhead<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T> Default for BuiltAhead<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Send + 'static> BuiltAhead<T> {
+    /// Starts `build`, unless one is already waiting to be taken. A thread that cannot start
+    /// leaves the work to [`Self::take_or`].
+    fn start(&mut self, build: impl FnOnce() -> T + Send + 'static) {
+        if self.0.is_some() {
+            return;
+        }
+        match std::thread::Builder::new()
+            .name("scene-renderer".to_owned())
+            .spawn(build)
+        {
+            Ok(thread) => self.0 = Some(thread),
+            Err(error) => log::warn!("the scene renderer is built when the game starts: {error}"),
+        }
+    }
+
+    /// What was built ahead, waiting for it if it is not ready; `build` when nothing was
+    /// started, or the thread building it died.
+    fn take_or(&mut self, build: impl FnOnce() -> T) -> T {
+        self.0
+            .take()
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_else(build)
     }
 }
 
@@ -508,6 +597,23 @@ mod tests {
         let mut third = new_host();
         sync_scene(&mut changed, None::<fn() -> GpuRenderer>, &mut third);
         assert!(!third.has_gpu_renderer());
+    }
+
+    #[test]
+    fn what_was_built_ahead_is_taken_instead_of_building_again() {
+        let mut ahead = BuiltAhead::default();
+        ahead.start(|| 1);
+        // A second start before the first is taken is not one more build.
+        ahead.start(|| 2);
+        assert_eq!(ahead.take_or(|| 3), 1);
+        assert_eq!(ahead.take_or(|| 3), 3, "taken once");
+    }
+
+    #[test]
+    fn a_build_ahead_that_died_is_built_again() {
+        let mut ahead = BuiltAhead::default();
+        ahead.start(|| panic!("the build ahead fails"));
+        assert_eq!(ahead.take_or(|| 3), 3);
     }
 
     #[test]

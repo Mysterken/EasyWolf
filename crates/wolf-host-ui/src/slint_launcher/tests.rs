@@ -1,6 +1,11 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+mod faces;
+mod sheet;
+mod text_size;
+mod titles;
+
 /// The folded and the unfolded screen of the Honor Magic V2, and a landscape window.
 const SIZES: [(u32, u32); 3] = [(1060, 2376), (2156, 2344), (960, 540)];
 
@@ -35,6 +40,37 @@ fn launcher(count: usize, size: (u32, u32)) -> SlintLauncher {
     launcher.resize(size.0, size.1);
     launcher.refresh();
     launcher
+}
+
+/// One save with one earlier copy, as a host lists it.
+fn one_save() -> SavesShown {
+    SavesShown {
+        rows: vec![SaveRowData {
+            name: "Save 1".to_owned(),
+            when: "Today 03:18".to_owned(),
+            newest: true,
+            copies: vec![SaveCopyData {
+                when: "Today 02:51".to_owned(),
+                at: 0,
+            }],
+        }],
+        can_export: true,
+    }
+}
+
+impl SlintLauncher {
+    /// What the player asked for: the events without the sheet's own requests for the
+    /// saves and patches of the game it shows.
+    pub(super) fn take_acts(&mut self) -> Vec<LauncherUiEvent> {
+        let mut events = self.take_events();
+        events.retain(|event| {
+            !matches!(
+                event,
+                LauncherUiEvent::OpenSaves(_) | LauncherUiEvent::OpenPatches(_)
+            )
+        });
+        events
+    }
 }
 
 /// Taps `which`. A shelf tile has no dots: its `CardMenu` spot is the tile itself, which is
@@ -148,10 +184,12 @@ fn confirm_starts_the_game_under_the_focus_and_answers_a_sheet_with_its_main_but
     launcher.set_focused_index(0);
     assert!(launcher.open_focused_actions());
     assert!(launcher.has_dialog());
-    assert!(launcher.press_primary());
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
     // While a sheet is up the sheet is answered, not another card started.
     assert!(!launcher.open_focused_actions());
+    assert!(launcher.press_primary());
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::Launch(0)]);
+    // Its Play closes it, by a key as by a finger.
+    assert!(!launcher.has_dialog());
 }
 
 #[test]
@@ -168,6 +206,21 @@ fn select_swaps_the_layout_and_the_shoulders_step_the_order() {
     assert_ne!(next, sort);
     launcher.step_sort(false);
     assert_eq!(launcher.sort_mode(), sort);
+}
+
+#[test]
+fn the_frames_own_bytes_are_the_frame_drawn_into_pixels() {
+    let mut launcher = launcher(3, SIZES[2]);
+    let mut pixels = vec![0u32; 960 * 540];
+    launcher.render(&mut pixels, 960, 540);
+    let from_bytes: Vec<u32> = launcher
+        .frame_bytes(960, 540)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]]))
+        .collect();
+    assert_eq!(from_bytes, pixels);
 }
 
 #[test]
@@ -272,35 +325,21 @@ fn the_empty_library_offers_to_add_a_game() {
 fn the_dots_of_a_card_open_its_actions() {
     let mut launcher = launcher(4, SIZES[1]);
     tap(&mut launcher, LauncherSpot::CardMenu(2));
-    assert!(launcher.take_events().is_empty());
+    assert!(launcher.take_acts().is_empty());
     assert!(launcher.has_dialog());
     dump("actions", &mut launcher);
     tap(&mut launcher, LauncherSpot::Play);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(2)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::Launch(2)]);
     tap(&mut launcher, LauncherSpot::CardMenu(0));
     tap(&mut launcher, LauncherSpot::GameSettings);
-    assert_eq!(
-        launcher.take_events(),
-        [LauncherUiEvent::OpenGameSettings(0)]
-    );
-    tap(&mut launcher, LauncherSpot::CardMenu(1));
-    tap(&mut launcher, LauncherSpot::SavesRow);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSaves(1)]);
-    // The saves open inside the game sheet, which stays up until it is closed.
-    assert!(launcher.has_dialog());
-    assert!(launcher.back());
-    assert!(!launcher.has_dialog());
-    tap(&mut launcher, LauncherSpot::CardMenu(3));
-    tap(&mut launcher, LauncherSpot::PatchesRow);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPatches(3)]);
-    assert!(launcher.has_dialog());
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::OpenGameSettings(0)]);
 }
 
 #[test]
 fn the_saves_and_patches_open_inside_the_game_sheet_and_name_its_game() {
     let mut launcher = launcher(3, SIZES[0]);
     // Straight to the saves, as a front end (or a test) may: the sheet knows whose they are.
-    launcher.show_saves(2, "2 saves", false);
+    launcher.show_saves(2, false);
     launcher.refresh();
     assert!(launcher.has_dialog());
     let item = launcher.ui.get_action_item();
@@ -311,39 +350,12 @@ fn the_saves_and_patches_open_inside_the_game_sheet_and_name_its_game() {
     assert_eq!(launcher.ui.get_action_item().title.text, "Game 1");
     assert_eq!(launcher.saves_game(), Some(2));
     assert_eq!(launcher.patches_game(), Some(1));
-    // Back collapses what is open one section at a time, then the sheet itself.
+    // Back leaves the sheet at once: there is nothing in it to fold first.
     assert!(launcher.back());
     assert_eq!(launcher.saves_game(), None);
-    assert!(launcher.back());
     assert_eq!(launcher.patches_game(), None);
     assert!(!launcher.has_dialog());
     assert!(!launcher.back());
-}
-
-#[test]
-fn a_section_header_opens_and_closes_its_body_in_place() {
-    let mut launcher = launcher(2, SIZES[1]);
-    tap(&mut launcher, LauncherSpot::CardMenu(1));
-    // The host answers the request for the saves by showing them.
-    tap(&mut launcher, LauncherSpot::SavesRow);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenSaves(1)]);
-    launcher.show_saves(1, "1 save", true);
-    launcher.refresh();
-    assert_eq!(launcher.saves_game(), Some(1));
-    // The patches ask next: the saves fold up, the patches are requested.
-    tap(&mut launcher, LauncherSpot::PatchesRow);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::OpenPatches(1)]);
-    assert_eq!(launcher.saves_game(), None);
-    launcher.show_patches(1, &[]);
-    launcher.refresh();
-    assert_eq!(launcher.patches_game(), Some(1));
-    // A second tap on the header folds the body up and leaves the sheet.
-    tap(&mut launcher, LauncherSpot::PatchesRow);
-    assert!(launcher.take_events().is_empty());
-    assert_eq!(launcher.patches_game(), None);
-    assert!(launcher.has_dialog(), "the sheet itself stays");
-    assert!(launcher.back());
-    assert!(!launcher.has_dialog());
 }
 
 #[test]
@@ -374,19 +386,19 @@ fn escape_clears_the_search_and_closes_its_row() {
 fn removing_a_game_asks_first() {
     let mut launcher = launcher(3, SIZES[0]);
     tap(&mut launcher, LauncherSpot::CardMenu(1));
+    // On a phone, removing is on the Details tab.
+    tap(&mut launcher, LauncherSpot::Tab(2));
     tap(&mut launcher, LauncherSpot::RemoveRow);
-    assert!(
-        launcher.take_events().is_empty(),
-        "the question comes first"
-    );
+    assert!(launcher.take_acts().is_empty(), "the question comes first");
     dump("confirm_remove", &mut launcher);
     tap(&mut launcher, LauncherSpot::CancelRemove);
-    assert!(launcher.take_events().is_empty());
+    assert!(launcher.take_acts().is_empty());
     assert!(!launcher.has_dialog());
     tap(&mut launcher, LauncherSpot::CardMenu(1));
+    tap(&mut launcher, LauncherSpot::Tab(2));
     tap(&mut launcher, LauncherSpot::RemoveRow);
     tap(&mut launcher, LauncherSpot::ConfirmRemove);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::Remove(1)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::Remove(1)]);
 }
 
 #[test]
@@ -402,7 +414,7 @@ fn a_long_press_opens_the_actions_and_does_not_launch() {
     launcher.dispatch_pointer(x, y, PointerPhase::Release);
     launcher.refresh();
     assert!(launcher.has_dialog(), "the actions are up");
-    assert!(launcher.take_events().is_empty(), "the release is no tap");
+    assert!(launcher.take_acts().is_empty(), "the release is no tap");
 }
 
 #[test]
@@ -466,25 +478,26 @@ fn a_message_shows_and_is_dismissed() {
 #[test]
 fn the_saves_sheet_exports_imports_and_undoes() {
     let mut launcher = launcher(2, SIZES[0]);
-    launcher.show_saves(1, "3 saves, newest 2026-10-31 18:20", true);
+    launcher.show_saves(1, true);
+    launcher.set_saves(&one_save());
     launcher.refresh();
     assert_eq!(launcher.saves_game(), Some(1));
     dump("saves", &mut launcher);
     tap(&mut launcher, LauncherSpot::ExportSaves);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::ExportSaves]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::ExportSaves]);
     tap(&mut launcher, LauncherSpot::UndoSaves);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::UndoSaves]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::UndoSaves]);
     tap(&mut launcher, LauncherSpot::ImportSaves);
-    assert!(launcher.take_events().is_empty(), "a choice comes first");
+    assert!(launcher.take_acts().is_empty(), "a choice comes first");
     tap(&mut launcher, LauncherSpot::ImportFolder);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::ImportSavesFolder]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::ImportSavesFolder]);
     tap(&mut launcher, LauncherSpot::ImportSaves);
     tap(&mut launcher, LauncherSpot::ImportFile);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::ImportSavesFile]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::ImportSavesFile]);
     // With nothing to undo, the row is greyed and does nothing.
-    launcher.update_saves("No saves yet", false);
+    launcher.update_saves(false);
     tap(&mut launcher, LauncherSpot::UndoSaves);
-    assert!(launcher.take_events().is_empty());
+    assert!(launcher.take_acts().is_empty());
     assert!(launcher.back());
     assert_eq!(launcher.saves_game(), None);
 }
@@ -492,27 +505,18 @@ fn the_saves_sheet_exports_imports_and_undoes() {
 #[test]
 fn the_replace_question_answers_both_ways_and_back_declines() {
     let mut launcher = launcher(2, SIZES[0]);
-    launcher.show_saves(0, "No saves yet", false);
+    launcher.show_saves(0, false);
     launcher.ask_import_saves(3, "backup.zip");
     launcher.refresh();
     dump("ask_saves", &mut launcher);
     tap(&mut launcher, LauncherSpot::ReplaceSaves);
-    assert_eq!(
-        launcher.take_events(),
-        [LauncherUiEvent::ConfirmSavesImport]
-    );
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::ConfirmSavesImport]);
     launcher.ask_import_saves(1, "backup.zip");
     tap(&mut launcher, LauncherSpot::KeepSaves);
-    assert_eq!(
-        launcher.take_events(),
-        [LauncherUiEvent::DeclineSavesImport]
-    );
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::DeclineSavesImport]);
     launcher.ask_import_saves(1, "backup.zip");
     assert!(launcher.back());
-    assert_eq!(
-        launcher.take_events(),
-        [LauncherUiEvent::DeclineSavesImport]
-    );
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::DeclineSavesImport]);
 }
 
 #[test]
@@ -534,27 +538,33 @@ fn the_patches_sheet_lists_and_changes_patches() {
     assert_eq!(launcher.patches().len(), 2);
     dump("patches", &mut launcher);
     tap(&mut launcher, LauncherSpot::PatchSwitch(1));
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::TogglePatch(1)]);
-    tap(&mut launcher, LauncherSpot::PatchDown(0));
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::MovePatchDown(0)]);
-    tap(&mut launcher, LauncherSpot::PatchUp(1));
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::MovePatchUp(1)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::TogglePatch(1)]);
+    tap(&mut launcher, LauncherSpot::PatchMenu(0));
+    tap(&mut launcher, LauncherSpot::MoveDown(0));
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::MovePatchDown(0)]);
+    tap(&mut launcher, LauncherSpot::PatchMenu(1));
+    tap(&mut launcher, LauncherSpot::MoveUp(1));
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::MovePatchUp(1)]);
     // The top patch cannot go up.
-    tap(&mut launcher, LauncherSpot::PatchUp(0));
-    assert!(launcher.take_events().is_empty());
+    tap(&mut launcher, LauncherSpot::PatchMenu(0));
+    tap(&mut launcher, LauncherSpot::MoveUp(0));
+    assert!(launcher.take_acts().is_empty());
+    // Its menu is still up, and Back closes that first.
+    assert!(launcher.back());
     tap(&mut launcher, LauncherSpot::ResetPatches);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::ResetPatches]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::ResetPatches]);
     // Removing asks first.
-    tap(&mut launcher, LauncherSpot::PatchRemove(1));
-    assert!(launcher.take_events().is_empty());
+    tap(&mut launcher, LauncherSpot::PatchMenu(1));
+    tap(&mut launcher, LauncherSpot::RemovePatch(1));
+    assert!(launcher.take_acts().is_empty());
     tap(&mut launcher, LauncherSpot::ConfirmRemovePatch);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::RemovePatch(1)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::RemovePatch(1)]);
     tap(&mut launcher, LauncherSpot::AddPatch);
     tap(&mut launcher, LauncherSpot::AddPatchFolder);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::AddPatchFolder]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::AddPatchFolder]);
     tap(&mut launcher, LauncherSpot::AddPatch);
     tap(&mut launcher, LauncherSpot::AddPatchFile);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::AddPatchFile]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::AddPatchFile]);
     assert!(launcher.back());
     assert_eq!(launcher.patches_game(), None);
 }
@@ -589,14 +599,14 @@ fn an_installable_card_opens_its_sheet_and_installs_instead_of_launching() {
     // The shelf is sorted by title: "Packed" is card 0 and game 1 of the list.
     tap(&mut launcher, LauncherSpot::Card(0));
     assert!(
-        launcher.take_events().is_empty(),
+        launcher.take_acts().is_empty(),
         "a tap does not launch an archive"
     );
     assert!(launcher.has_dialog(), "it opens the sheet");
-    assert_eq!(launcher.play_row_text(), "Install Game");
+    assert_eq!(launcher.play_row_text(), "Install");
     dump("install_sheet", &mut launcher);
     tap(&mut launcher, LauncherSpot::Play);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::InstallGame(1)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::InstallGame(1)]);
     assert!(
         !launcher.has_dialog(),
         "the sheet closes for the progress bar"
@@ -605,7 +615,7 @@ fn an_installable_card_opens_its_sheet_and_installs_instead_of_launching() {
     tap(&mut launcher, LauncherSpot::CardMenu(1));
     assert_eq!(launcher.play_row_text(), "Play");
     tap(&mut launcher, LauncherSpot::Play);
-    assert_eq!(launcher.take_events(), [LauncherUiEvent::Launch(0)]);
+    assert_eq!(launcher.take_acts(), [LauncherUiEvent::Launch(0)]);
 }
 
 #[test]
@@ -618,7 +628,7 @@ fn the_sheet_of_an_installable_card_folds_the_rows_that_need_a_game() {
     launcher.refresh();
     tap(&mut launcher, LauncherSpot::CardMenu(0));
     assert!(launcher.has_dialog());
-    assert_eq!(launcher.sheet_rows_shown(), (false, false, false));
+    assert_eq!(launcher.sheet_parts_shown(), (false, false));
 }
 
 #[test]
@@ -716,10 +726,10 @@ fn a_small_library_has_no_search() {
 #[test]
 fn japanese_titles_are_rasterized_and_ascii_ones_are_left_to_slint() {
     let launcher = launcher(1, SIZES[0]);
-    let ascii = launcher.label("Wolf Game 2", 15.0, TEXT_COLOR);
+    let ascii = launcher.label("Wolf Game 2", 15.0);
     assert!(!ascii.has_art);
     assert_eq!(ascii.text, "Wolf Game 2");
-    let japanese = launcher.label("狼の冒険", 15.0, TEXT_COLOR);
+    let japanese = launcher.label("狼の冒険", 15.0);
     assert!(japanese.has_art, "Slint's glyphs do not cover it");
     assert!(japanese.art.size().width > 0 && japanese.art.size().height > 0);
 }
@@ -782,12 +792,12 @@ fn the_cards_and_their_dots_are_hit_in_both_layouts() {
             for at in 0..3 {
                 tap(&mut launcher, LauncherSpot::Card(at));
                 assert_eq!(
-                    launcher.take_events(),
+                    launcher.take_acts(),
                     [LauncherUiEvent::Launch(at)],
                     "{size:?} {mode:?}"
                 );
                 tap(&mut launcher, LauncherSpot::CardMenu(at));
-                let events = launcher.take_events();
+                let events = launcher.take_acts();
                 assert!(events.is_empty(), "{size:?} {mode:?} {at}: {events:?}");
                 assert!(
                     launcher.has_dialog(),
@@ -795,7 +805,7 @@ fn the_cards_and_their_dots_are_hit_in_both_layouts() {
                 );
                 tap(&mut launcher, LauncherSpot::Play);
                 assert_eq!(
-                    launcher.take_events(),
+                    launcher.take_acts(),
                     [LauncherUiEvent::Launch(at)],
                     "{size:?} {mode:?}"
                 );
@@ -965,9 +975,9 @@ fn the_sheet_names_the_engine_version_of_the_game() {
     list[0].engine_version = String::new();
     launcher.set_games(&list, vec![String::new(); 2]);
     launcher.refresh();
-    launcher.show_saves(1, "", false);
+    launcher.show_saves(1, false);
     assert_eq!(launcher.ui.get_action_item().engine_label, "WOLF RPG v2.10");
-    launcher.show_saves(0, "", false);
+    launcher.show_saves(0, false);
     assert_eq!(launcher.ui.get_action_item().engine_label, "WOLF RPG");
 }
 
@@ -979,14 +989,14 @@ fn the_game_version_is_apart_from_the_engine_version() {
     launcher.set_games(&list, vec![String::new(); 2]);
     launcher.refresh();
 
-    launcher.show_saves(1, "", false);
+    launcher.show_saves(1, false);
     let item = launcher.ui.get_action_item();
     assert_eq!(item.version_label, "v1.05");
     assert_eq!(
         item.engine_label, "WOLF RPG v3.31",
         "the engine is detected, not typed"
     );
-    launcher.show_saves(0, "", false);
+    launcher.show_saves(0, false);
     let item = launcher.ui.get_action_item();
     assert_eq!(item.version_label, "", "a game with no version shows none");
     assert_eq!(item.engine_label, "WOLF RPG v3.31");
@@ -1020,11 +1030,14 @@ fn packaging_library() -> SlintLauncher {
 fn the_package_row_only_shows_where_the_front_end_packages() {
     let mut phone = launcher(2, SIZES[1]);
     tap(&mut phone, LauncherSpot::CardMenu(0));
-    assert!(!phone.ui.get_package_row_shown(), "a phone has no such row");
+    assert!(
+        !phone.ui.get_sheet_package_shown(),
+        "a phone has no such button"
+    );
 
     let mut desktop = packaging_library();
     tap(&mut desktop, LauncherSpot::CardMenu(0));
-    assert!(desktop.ui.get_package_row_shown());
+    assert!(desktop.ui.get_sheet_package_shown());
 }
 
 #[test]
@@ -1389,7 +1402,7 @@ fn the_favorites_first_order_puts_the_starred_games_ahead_each_group_by_title() 
 fn the_game_sheet_stars_and_unstars_and_says_which() {
     let mut launcher = starred_library(&[]);
     tap(&mut launcher, LauncherSpot::CardMenu(0));
-    assert_eq!(launcher.favorite_row_text(), "Favorite");
+    assert!(!launcher.ui.get_action_item().is_favorite);
     tap(&mut launcher, LauncherSpot::FavoriteRow);
     // `Alpha` is the first card and `beta` is place 1 in A-Z; the sheet is of the first card.
     assert_eq!(launcher.take_events(), [LauncherUiEvent::ToggleFavorite(1)]);
@@ -1402,7 +1415,7 @@ fn the_game_sheet_stars_and_unstars_and_says_which() {
     list[1].is_favorite = true;
     launcher.set_games(&list, vec![String::new(); 4]);
     launcher.refresh();
-    assert_eq!(launcher.favorite_row_text(), "Unfavorite");
+    assert!(launcher.ui.get_action_item().is_favorite);
     assert!(launcher.has_dialog());
 }
 
@@ -1629,7 +1642,8 @@ fn the_console_views_are_dumped_for_a_look() {
         tap(&mut launcher, LauncherSpot::CardMenu(0));
         dump(&format!("console_actions_{tag}"), &mut launcher);
         launcher.back();
-        launcher.show_saves(0, "3 saves, newest 2026-10-31 18:20", true);
+        launcher.show_saves(0, true);
+        launcher.set_saves(&one_save());
         launcher.refresh();
         dump(&format!("console_saves_{tag}"), &mut launcher);
         launcher.back();
@@ -1731,26 +1745,81 @@ fn the_cards_are_square_console_tiles_a_row_apart_below_a_roomy_sub_header() {
 }
 
 #[test]
-fn the_empty_patch_note_is_laid_out_from_the_top_of_its_list() {
-    let mut launcher = launcher(2, SIZES[0]);
-    launcher.show_patches(0, &[]);
-    launcher.refresh();
-    assert!(launcher.patch_list_fills());
-    launcher.show_patches(
-        0,
-        &[
-            PatchData {
-                name: "One".to_owned(),
-                enabled: true,
-            },
-            PatchData {
-                name: "Two".to_owned(),
-                enabled: true,
-            },
-        ],
-    );
-    launcher.refresh();
-    assert!(launcher.patch_list_fills());
+fn a_jump_to_the_end_of_a_long_list_draws_the_cards_there_at_once() {
+    // Only the cards near the view are built: a jump lands among cards that were not.
+    for layout in [LayoutMode::Grid, LayoutMode::List] {
+        let mut jumped = launcher(200, SIZES[0]);
+        jumped.set_layout_mode(layout);
+        let (width, height) = jumped.size();
+        let mut frame = vec![0u32; width as usize * height as usize];
+        jumped.render(&mut frame, width, height);
+        jumped.set_focused_index(199);
+        jumped.refresh();
+        jumped.render(&mut frame, width, height);
+        let (x, y) = jumped.spot(LauncherSpot::Card(199));
+        let at = |x: i32, y: i32| frame[y as usize * width as usize + x as usize];
+        let page = at(2, y);
+        assert!(
+            (x - 40..x + 40).any(|x| at(x, y) != page),
+            "{layout:?}: the last card is on the screen"
+        );
+    }
+}
+
+#[test]
+fn the_card_that_lands_under_a_resting_mouse_lights_up_at_once() {
+    // The wheel jumps over several rows: the cards it lands on were not built before it.
+    let mut lit = 0;
+    for layout in [LayoutMode::Grid, LayoutMode::List] {
+        for turns in [-370.0, -1500.0, -20000.0] {
+            let mut shelf = launcher(200, SIZES[2]);
+            shelf.set_desktop("Ctrl+F");
+            shelf.set_layout_mode(layout);
+            let (width, height) = shelf.size();
+            let mut frame = vec![0u32; width as usize * height as usize];
+            shelf.render(&mut frame, width, height);
+            let (x, y) = shelf.spot(LauncherSpot::Card(0));
+            assert!(shelf.scroll(x, y, 0.0, turns));
+            settle(&mut shelf, &mut frame);
+            let resting = frame.clone();
+            #[allow(clippy::cast_precision_loss)]
+            shelf.dispatch_pointer(x as f32, y as f32, PointerPhase::Move);
+            settle(&mut shelf, &mut frame);
+            let differ = resting.iter().zip(&frame).filter(|(a, b)| a != b).count();
+            assert_eq!(differ, 0, "{layout:?}, a turn of {turns}");
+            shelf.dispatch_pointer(1.0, 1.0, PointerPhase::Move);
+            settle(&mut shelf, &mut frame);
+            lit += usize::from(resting != frame);
+        }
+    }
+    assert!(lit >= 5, "the mouse rested on a card in {lit} of the turns");
+}
+
+fn settle(shelf: &mut SlintLauncher, frame: &mut [u32]) {
+    let (width, height) = shelf.size();
+    for _ in 0..40 {
+        shelf.advance(Duration::from_millis(50));
+        shelf.refresh();
+    }
+    shelf.render(frame, width, height);
+}
+
+#[test]
+fn a_click_after_the_wheel_without_moving_the_mouse_takes_the_card_under_it() {
+    let mut shelf = launcher(200, SIZES[2]);
+    shelf.set_desktop("Ctrl+F");
+    let (width, height) = shelf.size();
+    let mut frame = vec![0u32; width as usize * height as usize];
+    shelf.render(&mut frame, width, height);
+    let (x, y) = shelf.spot(LauncherSpot::Card(0));
+    assert!(shelf.scroll(x, y, 0.0, -1500.0));
+    settle(&mut shelf, &mut frame);
+    #[allow(clippy::cast_precision_loss)]
+    for phase in [PointerPhase::Press, PointerPhase::Release] {
+        shelf.dispatch_pointer(x as f32, y as f32, phase);
+    }
+    let taken = shelf.focused_index();
+    assert!(taken > 0, "card {taken}");
 }
 
 #[test]
@@ -1781,7 +1850,6 @@ fn the_theme_switches_the_palette_and_the_baked_text() {
     launcher.render(&mut dark, width, height);
     launcher.set_theme(ThemeMode::Light);
     assert!(launcher.ui.global::<Pal>().get_light());
-    assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
     let mut light = vec![0u32; width as usize * height as usize];
     assert!(launcher.render(&mut light, width, height));
     assert!(light != dark);
@@ -1789,9 +1857,8 @@ fn the_theme_switches_the_palette_and_the_baked_text() {
     assert!(!launcher.ui.global::<Pal>().get_light(), "unknown is dark");
     launcher.set_system_light(Some(true));
     assert!(launcher.ui.global::<Pal>().get_light());
-    assert_eq!(launcher.text_color(), LIGHT_TEXT_COLOR);
     launcher.set_theme(ThemeMode::Dark);
-    assert_eq!(launcher.text_color(), TEXT_COLOR);
+    assert!(!launcher.ui.global::<Pal>().get_light());
 }
 
 #[test]
@@ -1968,7 +2035,7 @@ fn a_japanese_folder_path_is_drawn_with_no_blank_letter() {
 #[test]
 fn a_title_the_image_fonts_lack_letters_for_is_left_to_the_system_fonts() {
     let launcher = SlintLauncher::new();
-    let label = |text: &str| launcher.label(text, 14.0, WHITE);
+    let label = |text: &str| launcher.label(text, 14.0);
     // The built-in font has Japanese, so it is drawn as an image; it has no Hangul.
     assert!(label("星降る庭").has_art);
     assert!(!label("별의 정원").has_art);

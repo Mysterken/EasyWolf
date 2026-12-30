@@ -4395,7 +4395,7 @@ fn a_video_picture_is_a_blank_stand_in_not_a_missing_file() {
 fn host_with_videos(names: &[&str]) -> EngineHost {
     let mut memory = crate::files::MemoryFiles::new();
     for name in names {
-        memory.insert(name, crate::video::tests::sample_file());
+        memory.insert(name, wolf_video::fixtures::sample_file());
     }
     memory.insert("Picture/Broken.ogv", b"not a video".to_vec());
     let mut game = AssetLoader::load_from(None);
@@ -4417,6 +4417,32 @@ fn an_ogv_picture_plays_one_video_frame_every_two_steps() {
     assert_eq!(host.picture_textures["Picture/Noise.ogv"], first);
     host.step();
     assert_ne!(host.picture_textures["Picture/Noise.ogv"], first);
+}
+
+#[test]
+fn a_restored_video_goes_on_from_the_place_it_had() {
+    for file in ["Picture/Noise.ogv", "Picture/Noise_loop.ogv"] {
+        let mut host = host_with_videos(&[file]);
+        show_picture(&mut host, 1, file);
+        for _ in 0..5 {
+            host.step();
+        }
+        let state = host.capture_state_bytes();
+        // What the uninterrupted game shows over the next steps.
+        let run = |host: &mut EngineHost| -> Vec<(Texture, i32)> {
+            (0..6)
+                .map(|_| {
+                    host.step();
+                    let shown = host.picture_textures[file].clone();
+                    (shown, video_position(host, file))
+                })
+                .collect()
+        };
+        let uninterrupted = run(&mut host);
+        run(&mut host);
+        host.restore_state_bytes(&state).unwrap();
+        assert_eq!(run(&mut host), uninterrupted, "{file}");
+    }
 }
 
 #[test]
@@ -6917,10 +6943,7 @@ fn video_position(host: &EngineHost, file: &str) -> i32 {
 #[test]
 fn an_avi_shown_by_command_150_decodes_frames_and_reports_its_timing_to_command_124() {
     let file = "Picture/Clip.avi";
-    let (mut host, audio) = video_host(
-        &[(file, crate::video::tests::containers::sample_avi())],
-        100,
-    );
+    let (mut host, audio) = video_host(&[(file, wolf_video::fixtures::sample_avi())], 100);
     run_video_commands(&mut host, &[show_video_command(file)]);
     assert_eq!(host.faults(), []);
     let first = host.picture_textures[file].clone();
@@ -6949,10 +6972,7 @@ fn an_avi_shown_by_command_150_decodes_frames_and_reports_its_timing_to_command_
 #[test]
 fn an_mp4_shown_by_command_150_decodes_frames_and_starts_its_sound() {
     let file = "Picture/Clip.mp4";
-    let (mut host, audio) = video_host(
-        &[(file, crate::video::tests::containers::sample_mp4())],
-        100,
-    );
+    let (mut host, audio) = video_host(&[(file, wolf_video::fixtures::sample_mp4())], 100);
     run_video_commands(&mut host, &[show_video_command(file)]);
     assert_eq!(host.faults(), []);
     let first = host.picture_textures[file].clone();
@@ -6986,8 +7006,7 @@ fn command_290_pause_speed_seek_and_volume_reach_the_player_and_the_audio_engine
     use wolf_core::{VideoAudioEvent, VideoAudioState};
     let file = "Picture/Clip.mp4";
     // The sound effect volume is 50 %: the video's own volume is scaled by it.
-    let (mut host, audio) =
-        video_host(&[(file, crate::video::tests::containers::sample_mp4())], 50);
+    let (mut host, audio) = video_host(&[(file, wolf_video::fixtures::sample_mp4())], 50);
     run_video_commands(&mut host, &[show_video_command(file)]);
     let started = VideoAudioState {
         volume: 0.5,
@@ -7090,10 +7109,7 @@ fn command_290_pause_speed_seek_and_volume_reach_the_player_and_the_audio_engine
 #[test]
 fn a_replaced_audio_engine_gets_the_track_of_a_playing_video_again() {
     let file = "Picture/Clip.mp4";
-    let (mut host, first) = video_host(
-        &[(file, crate::video::tests::containers::sample_mp4())],
-        100,
-    );
+    let (mut host, first) = video_host(&[(file, wolf_video::fixtures::sample_mp4())], 100);
     run_video_commands(&mut host, &[show_video_command(file)]);
     assert_eq!(first.log().video_audio.len(), 1);
     let second = wolf_core::RecordingAudio::new();
@@ -7945,4 +7961,140 @@ fn a_loaded_game_goes_on_with_the_route_the_save_held_the_hero_on() {
         };
         assert_eq!(host.player.facing, facing);
     }
+}
+
+/// Every setting a front end can make on a host, by name. A restart or a return to the title
+/// must not lose one.
+fn host_settings(host: &EngineHost) -> Vec<(&'static str, String)> {
+    macro_rules! list {
+        ($($name:literal => $value:expr,)*) => {
+            vec![$(($name, format!("{:?}", $value)),)*]
+        };
+    }
+    list![
+        "input" => host.input,
+        "interactive text input" => host.interactive_text_input,
+        "tap to walk" => host.tap_to_walk,
+        "tap to interact" => host.tap_interact,
+        "tap dash mode" => host.tap_dash_mode,
+        "tap assist" => host.tap_assist,
+        "two-finger cancel" => host.two_finger_cancel,
+        "long press time" => host.long_press_ms,
+        "swipe step" => host.swipe_step_mm,
+        "margin taps" => host.margin_taps,
+        "touch navigation" => host.touch_navigation,
+        "probe taps" => host.probe_taps,
+        "replay ticks per step" => host.replay_ticks_per_step,
+        "frame interpolation" => host.frame_interpolation,
+        "subpixel scrolling" => host.subpixel_scrolling,
+        "camera smoothing" => host.camera_smoothing,
+        "show collision" => host.debug_options().show_collision,
+        "show event ids" => host.debug_options().show_event_ids,
+        "no clip" => host.debug_options().no_clip,
+        "interface scale" => host.ui_scale,
+        "extended map" => host.extend_aspect,
+        "step unit" => host.events.step_unit,
+        "host locale" => host.host_locale(),
+        "system language" => host.events.world.variables.system_language,
+        "error log" => host.error_log_path,
+        "sound font name" => host.soundfont_name,
+        "audio levels" => host.audio_levels,
+        "audio telemetry" => host.audio_telemetry,
+        "stream progress" => host.stream,
+        "clock" => host.clock.is_some(),
+        "video decoding" => host.videos.mode,
+        "texture budget" => host.texture_budget(),
+        "repeated frame detection" => host.motion.repeated.is_some(),
+        "trace ring" => host.trace_ring.is_some(),
+        "developer recording" => host.developer_recording_enabled(),
+        "window in front" => host.system_var(SYSTEM_WINDOW_ACTIVE),
+        "open panel" => host.hud.tab(),
+    ]
+}
+
+/// A host with every setting of [`host_settings`] away from its default.
+fn host_with_settings_changed() -> EngineHost {
+    let mut game = AssetLoader::load_from(None);
+    game.files = Some(Arc::new(MemoryFiles::new()));
+    let mut host = EngineHost::new(game);
+    host.set_warning_sink(Box::new(|_| {}));
+    let defaults = host_settings(&host);
+    host.input.action = true;
+    host.interactive_text_input = true;
+    host.tap_to_walk = false;
+    host.tap_interact = false;
+    host.tap_dash_mode = TapDashMode::AutoFar;
+    host.tap_assist = true;
+    host.two_finger_cancel = false;
+    host.long_press_ms += 100;
+    host.swipe_step_mm += 1.0;
+    host.margin_taps = false;
+    host.touch_navigation = true;
+    host.probe_taps = true;
+    host.replay_ticks_per_step += 1;
+    host.frame_interpolation = false;
+    host.subpixel_scrolling = false;
+    host.camera_smoothing = CameraSmoothing::Smooth;
+    host.set_debug_options(DebugOptions {
+        show_collision: true,
+        show_event_ids: true,
+        no_clip: true,
+    });
+    host.set_ui_scale(HIGH_RES_UI_SCALE);
+    host.set_extend_aspect(Some(2.0));
+    host.events.step_unit = match host.events.step_unit {
+        StepUnit::Half => StepUnit::Whole,
+        StepUnit::Whole => StepUnit::Half,
+    };
+    host.set_host_locale(wolf_core::HostLocale::English);
+    host.set_system_language(wolf_core::SystemLanguage::English);
+    host.error_log_path = Some(PathBuf::from("errors.log"));
+    host.set_audio_levels(Some(Default::default()), Some("a sound font".to_owned()));
+    host.set_audio_telemetry(Some(Default::default()));
+    host.set_stream_progress(Some(wolf_render::StreamProgress {
+        cached_bytes: 1,
+        total_bytes: 2,
+        state: wolf_render::StreamState::Downloading,
+    }));
+    host.set_clock(Rc::new(crate::InstantClock::new()));
+    host.set_async_video(true);
+    host.set_texture_budget(Some(1 << 20));
+    host.set_repeated_frames_detected(true);
+    host.set_trace_ring_enabled(true);
+    host.set_developer_recording_enabled(true);
+    host.set_window_active(false);
+    host.hud.toggle(wolf_render::HudTab::Engine);
+    for (changed, default) in host_settings(&host).iter().zip(&defaults) {
+        assert_ne!(changed, default, "the test leaves a setting at its default");
+    }
+    host
+}
+
+/// The settings of `before` that `after` no longer holds.
+fn lost_settings(before: &[(&'static str, String)], after: &EngineHost) -> Vec<&'static str> {
+    before
+        .iter()
+        .zip(host_settings(after))
+        .filter(|(before, after)| before.1 != after.1)
+        .map(|(before, _)| before.0)
+        .collect()
+}
+
+#[test]
+fn a_return_to_the_title_keeps_every_host_setting() {
+    let mut host = host_with_settings_changed();
+    let settings = host_settings(&host);
+    host.return_to_title();
+    assert_eq!(lost_settings(&settings, &host), Vec::<&str>::new());
+}
+
+#[test]
+fn a_restart_keeps_every_host_setting() {
+    let mut host = host_with_settings_changed();
+    let settings = host_settings(&host);
+    let returns = host.title_returns;
+    host.pending_restart = Some(String::new());
+    host.step();
+    assert_eq!(host.title_returns, returns + 1, "the game did not restart");
+    assert_eq!(lost_settings(&settings, &host), Vec::<&str>::new());
 }

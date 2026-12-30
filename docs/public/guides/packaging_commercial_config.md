@@ -6,7 +6,7 @@ When shipping a WOLF RPG game on Steam, itch.io, Google Play, or the web, you ca
 
 ### Option A: Console Shelf (GUI)
 1. Open your game's action menu and choose **Export / Package...** (or drop your game folder onto EasyWolf and choose **Package for Platforms...**).
-2. Expand the **Distribution Profile** section to pick a preset (`Full`, `Commercial`, `Minimal`, `Kiosk`), toggle the Settings Menu / Quick Bar / Developer HUD, configure Desktop startup window behavior, and choose your Control Mode / WASD / On-Screen Buttons.
+2. Expand the **Distribution Profile** section to pick a preset (`Full`, `Commercial`, `Minimal`, `Kiosk`), toggle the Settings Menu / Quick Actions / Developer HUD, configure Desktop startup window behavior, and choose your Control Mode / WASD / On-Screen Buttons.
 3. Click **Save `easywolf.toml`** to write the manifest into your game folder so you can version-control it and reuse it across future exports.
 
 ### Option B: `easywolf.toml` + CLI (`wolf-desktop --pack`)
@@ -31,7 +31,7 @@ wolf-desktop --pack path/to/MyGame --targets windows,android --config ./release.
 
 ## Built-in Presets
 
-| Preset | Settings Menu | Quick Bar | Dev HUD (`F3`) | Locked Off by Default | Best For |
+| Preset | Settings Menu | Quick Actions | Dev HUD (`F3`) | Locked Off by Default | Best For |
 | :--- | :---: | :---: | :---: | :--- | :--- |
 | **`full`** *(unpackaged default)* | On | On | On | *(none)* | Personal play, testing, launcher shelf |
 | **`commercial`** *(manifest default)* | On | Desktop: Off<br>Mobile/Web: On | Off | `developer_options`, `no_clip`, `show_collision`, `show_event_ids`, `hud_mode = "off"`, `auto_check_updates = false` | Steam, itch.io, Google Play releases |
@@ -47,7 +47,9 @@ Under `[ui]`, you can control which host overlays and rows players see:
 ```toml
 [ui]
 settings_menu = true           # false disables Settings everywhere (and Android Back opening it)
-quick_bar = true               # false hides the edge pill completely
+quick_bar = true               # false hides the quick bar completely
+save_anywhere = false          # true offers "Save anywhere"; on by default in the full preset only
+message_history = true         # false hides the message history; off by default in kiosk
 dev_hud = false                # false locks hud_mode = "off" and disables F3 / Diagnostic Panel
 show_return_to_library = false # false hides "Return to Library"
 show_update_check = false      # false hides "Check for Updates" & auto-update toggle
@@ -83,11 +85,26 @@ At runtime, settings resolve in four layers:
 
 | Category | Keys |
 | :--- | :--- |
-| **Controls** | `pad_layout` (`classic`, `off`), `dpad_style` (`automatic`, the default: the cross or the 8-way pad as the game moves its hero; `cross_4way`, `octagon_8way`, `joystick`, `dynamic_joystick`), `pad_opacity` (`0.10..=1.00`), `pad_scale` (`0.60..=1.50`), `left_handed`, `haptics`, `pad_confirm_cancel_swap`, `key_confirm`, `key_cancel`, `key_sub` |
+| **Controls** | `pad_layout` (`classic`, `off`), `dpad_style` (`automatic`, the default: the round pad, with diagonals when the game moves its hero in eight directions; `cross_4way`, `octagon_8way`, `joystick`, `dynamic_joystick`), `pad_opacity` (`0.10..=1.00`), `pad_scale` (`0.60..=1.50`), `left_handed`, `button_layout` (`standard`, the default, or `confirm_right`: confirm on the right and cancel below; its row shows on Android and in the browser only), `haptics`, `pad_confirm_cancel_swap`, `key_confirm`, `key_cancel`, `key_sub` |
 | **Touch** | `tap_assist`, `tap_to_walk`, `tap_to_interact`, `long_press_ms` (`200..=2000`), `two_finger_cancel`, `tap_dash_mode` (`off`, `double_tap`, `auto_far`), `quick_bar`, `probe_taps`, `swipe_step_mm` (`4.0..=16.0`), `margin_taps` |
 | **Display & HUD** | `scale_mode` (`aspect_fit`, `integer_scale`, `stretch`), `filter_mode` (`nearest`, `sharp_bilinear`, `linear`, `crt`, `lcd`), `frame_interpolation` (`true`/`false`), `subpixel_scrolling` (`true`/`false`), `camera_smoothing` (`off`, `subtle`, `smooth`), `hud_mode` (`off`, `minimal`, `standard`, `detailed`), `hud_corner` (`top_left`, `top_right`, `bottom_left`, `bottom_right`), `extend_map`, `ui_scale` (`small`, `medium`, `large`), `theme_mode` (`dark`, `light`, `system`), `portrait_position` (`top`, `center`), `vsync_mode` (`auto`, `mailbox`, `adaptive`, `off`) |
 | **Audio** | `master_volume` (`0..=100`), `bgm_volume` (`0..=100`), `se_volume` (`0..=100`), `ui_sounds`, `soundfont` (`builtin`, `file:<name>.sf2`) |
-| **Developer & System** | `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
+| **Developer & System** | `menu_language` (`auto`, `en`, `ja`), `developer_options`, `no_clip`, `fast_forward_speed` (`2..=10`), `show_collision`, `show_event_ids`, `auto_check_updates` |
+
+### Menu Language
+
+EasyWolf's own menus are in English or Japanese. `menu_language` picks which; your game's text is never changed.
+
+- **`auto` (the default):** Japanese on a system (or browser) set to Japanese, English on every other.
+
+- **A fixed language:** lock it and the **Language** row disappears from Settings.
+
+```toml
+[locked]
+menu_language = "ja"
+```
+
+The Japanese text has not been checked by a native speaker yet, and the menus say so under Japanese. A packaged game has no **Send a correction** button.
 
 Notes on Display motion and pacing keys (defaults in parentheses):
 
@@ -129,7 +146,8 @@ wasd_movement = true
 # "auto" | "two" (Z/X) | "three" (Z/X/C) | "four" (Z/X/C/Y) | "classic" (Z/X/C/Shift)
 pad_buttons = "three"
 
-# Explicit Quick Bar key strip (replaces auto-scanned keys; [] hides extra keys):
+# Explicit Quick Actions key strip (replaces auto-scanned keys; [] hides extra keys).
+# `quick_bar` is the key for Quick Actions.
 # Values: "ctrl", "sub", "P1".."P15", or key names ("Q", "M", "Tab", "LShift", "1"..)
 quick_bar_keys = ["ctrl", "sub", "M"]
 quick_bar_fast_forward = false

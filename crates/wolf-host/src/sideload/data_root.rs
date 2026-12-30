@@ -246,6 +246,14 @@ impl Layout {
         self.beside.as_deref() == Some(dir_of(path)) && has_extension(file_name(path), &["sf2"])
     }
 
+    /// `Save/...` for a `.sav` file below the `Save` folder beside the `Data` folder.
+    pub(super) fn save_beside_data(&self, path: &str) -> Option<String> {
+        let inside = strip_prefix_ci(path, self.beside.as_deref()?)?;
+        let (folder, rest) = inside.split_once('/')?;
+        (folder.eq_ignore_ascii_case("Save") && has_extension(rest, &["sav"]))
+            .then(|| format!("Save/{rest}"))
+    }
+
     /// The role of the file at the normalized `path`; `None` for a file the
     /// game has no use for.
     pub(super) fn role<'a>(&self, path: &'a str) -> Option<Role<'a>> {

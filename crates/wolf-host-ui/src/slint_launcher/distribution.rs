@@ -42,7 +42,7 @@ pub struct ExportProfile {
     pub preset: PackPreset,
     /// "Settings Menu": the Settings modal exists.
     pub settings_menu: bool,
-    /// "Quick Bar": the Quick Actions edge pill exists.
+    /// "Quick Bar": the quick bar island exists.
     pub quick_bar: bool,
     /// "Developer HUD": the diagnostic HUD and `F3` exist.
     pub dev_hud: bool,
@@ -67,6 +67,8 @@ pub struct ExportProfile {
     /// "Embed Manifest in Executable": the Windows and Linux builds carry the manifest inside the
     /// executable instead of beside it. A packaging choice: the manifest has no key for it.
     pub embed_config: bool,
+    /// "Include Save Files": the builds get the game's save files too. A packaging choice.
+    pub include_saves: bool,
     /// "Android Package ID" as typed, or empty for the automatic one.
     pub package_id: String,
     /// "Orientation" of the Android build.
@@ -96,6 +98,7 @@ impl Default for ExportProfile {
             pad_buttons: PadButtonLayout::Auto,
             accent_color: String::new(),
             embed_config: false,
+            include_saves: false,
             package_id: String::new(),
             orientation: AndroidOrientation::SensorLandscape,
             internet: true,
@@ -181,6 +184,7 @@ impl SlintLauncher {
         ui.set_export_pad_buttons(pad_buttons_index(profile.pad_buttons));
         ui.set_export_accent(SharedString::from(profile.accent_color.as_str()));
         ui.set_export_embed_config(profile.embed_config);
+        ui.set_export_include_saves(profile.include_saves);
         ui.set_export_package_id(SharedString::from(profile.package_id.as_str()));
         ui.set_export_orientation(orientation_index(profile.orientation));
         ui.set_export_internet(profile.internet);
@@ -214,6 +218,7 @@ impl SlintLauncher {
             pad_buttons: pad_buttons_of(ui.get_export_pad_buttons()),
             accent_color: ui.get_export_accent().to_string(),
             embed_config: ui.get_export_embed_config(),
+            include_saves: ui.get_export_include_saves(),
             package_id: ui.get_export_package_id().to_string(),
             orientation: orientation_of(ui.get_export_orientation()),
             internet: ui.get_export_internet(),

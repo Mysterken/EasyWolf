@@ -68,7 +68,7 @@ fn switched_on_from(event_id: u32) -> Option<EngineHost> {
 
 /// Presses the left button at the centre of tile `(x, y)`.
 fn click_on_tile(host: &mut EngineHost, (x, y): (i32, i32)) {
-    let tile = host.tile_size as i32;
+    let tile = host.tile_size() as i32;
     let camera = host.events.world.variables.camera;
     host.input = InputSnapshot {
         mouse: MouseState {
@@ -100,7 +100,7 @@ fn switching_the_click_move_on_starts_its_parallel_run() {
 /// What CE 40 asks for that the engine does not play yet: the white target
 /// marker's auto-scale (`290` type 7), which no specification decodes.
 fn unsupported(host: &EngineHost) -> Vec<String> {
-    host.skipped
+    host.skipped()
         .iter()
         .map(|command| format!("{} {:?}", command.opcode, command.int_args))
         .collect()
@@ -335,7 +335,7 @@ fn an_event_that_starts_drops_the_pending_move() {
 
 /// The window pixel at the centre of tile `(x, y)` for a game drawn in `view`.
 fn window_point(host: &EngineHost, view: &ViewRect, (x, y): (i32, i32)) -> (f64, f64) {
-    let tile = host.tile_size as i32;
+    let tile = host.tile_size() as i32;
     let camera = host.events.world.variables.camera;
     let screen = (
         f64::from(host.framebuffer.width),

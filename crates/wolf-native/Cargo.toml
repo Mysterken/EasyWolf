@@ -1,0 +1,22 @@
+[package]
+name = "wolf-native"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "What the native front ends of the EasyWolf engine share: the sound player"
+
+[dependencies]
+wolf-core = { path = "../wolf-core" }
+# The sound sources, their library and caches, and the output's mixer types.
+wolf-host = { path = "../wolf-host", default-features = false, features = ["native-audio"] }
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+log = { version = "0.4", features = ["std"] }
+
+[dev-dependencies]
+pretty_assertions = "1.4"
+wolf-host = { path = "../wolf-host", default-features = false, features = ["native-audio", "test-support"] }
+
+[lints]
+workspace = true

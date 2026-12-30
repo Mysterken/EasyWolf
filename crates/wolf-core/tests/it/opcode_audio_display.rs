@@ -39,15 +39,15 @@ fn message_sounds_play_as_the_window_reaches_them() {
     assert_eq!(interpreter.resume(&NONE, &mut vars), shown("Hi!"));
     assert!(interpreter.take_sounds().is_empty(), "nothing drawn yet");
     // Sys[10] boots at 1: the window's first frame only waits.
-    assert!(!interpreter.answer_prompt(&NONE, &vars));
+    assert!(!interpreter.answer_prompt(&NONE, &mut vars));
     assert!(interpreter.take_sounds().is_empty(), "still waiting");
-    assert!(!interpreter.answer_prompt(&NONE, &vars));
+    assert!(!interpreter.answer_prompt(&NONE, &mut vars));
     let sounds = interpreter.take_sounds();
     assert_eq!(
         sounds.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(),
         ["SE/Bell.ogg"]
     );
-    assert!(!interpreter.answer_prompt(&NONE, &vars));
+    assert!(!interpreter.answer_prompt(&NONE, &mut vars));
     assert!(interpreter.take_sounds().is_empty(), "once");
 }
 
@@ -146,13 +146,16 @@ fn instant_display_in_the_prefix_shows_each_message_at_once() {
     assert_eq!(interpreter.resume(&NONE, &mut vars), shown("Hello there"));
     // The window waits one frame (Sys[10] boots at 1), its next frame shows it all,
     // and the message waits for a key.
-    assert!(!interpreter.answer_prompt(&NONE, &vars));
-    assert!(!interpreter.answer_prompt(&NONE, &vars));
+    assert!(!interpreter.answer_prompt(&NONE, &mut vars));
+    assert!(!interpreter.answer_prompt(&NONE, &mut vars));
     let window = interpreter.shown_message().expect("the window is open");
     assert!(window.is_complete());
     assert_eq!(window.reveal().chars, 11);
-    assert!(!interpreter.answer_prompt(&NONE, &vars), "no key, no close");
-    assert!(interpreter.answer_prompt(&ControlInput::CONFIRM, &vars));
+    assert!(
+        !interpreter.answer_prompt(&NONE, &mut vars),
+        "no key, no close"
+    );
+    assert!(interpreter.answer_prompt(&ControlInput::CONFIRM, &mut vars));
     assert_eq!(interpreter.resume(&NONE, &mut vars), shown("Next"));
 }
 
@@ -171,10 +174,10 @@ fn instant_display_and_a_caret_close_consecutive_messages_without_a_key() {
         );
         // One wait frame (Sys[10] boots at 1: a plain `\^` closes in 4 frames, 3 at 0), then
         // the first frame shows it all; the next closes it, with no input.
-        assert!(!interpreter.answer_prompt(&NONE, &vars));
-        assert!(!interpreter.answer_prompt(&NONE, &vars));
+        assert!(!interpreter.answer_prompt(&NONE, &mut vars));
+        assert!(!interpreter.answer_prompt(&NONE, &mut vars));
         assert!(interpreter.shown_message().is_some_and(|m| m.is_complete()));
-        assert!(interpreter.answer_prompt(&NONE, &vars));
+        assert!(interpreter.answer_prompt(&NONE, &mut vars));
     }
     assert_eq!(
         interpreter.resume(&NONE, &mut vars),
@@ -433,7 +436,7 @@ fn choices_open_with_the_message_before_them() {
     // the 101 sets the 102 after it up at once.
     let (mut interpreter, mut vars) = run(&innkeeper());
     let signal = interpreter.resume(&NONE, &mut vars);
-    finish_typing(&mut interpreter, &vars);
+    finish_typing(&mut interpreter, &mut vars);
     past_opening(&mut interpreter);
     assert_eq!(
         signal,
@@ -472,7 +475,7 @@ fn past_opening(interpreter: &mut EventInterpreter) {
 
 /// Runs the typewriter of the message above an open choice window to
 /// its end, as the runner's ticks do.
-fn finish_typing(interpreter: &mut EventInterpreter, world: &EventWorld) {
+fn finish_typing(interpreter: &mut EventInterpreter, world: &mut EventWorld) {
     for _ in 0..100 {
         if interpreter
             .shown_message()
@@ -491,13 +494,13 @@ fn the_choice_window_reads_no_keys_until_the_message_is_all_shown() {
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
     // "Welcome!" shows 4 characters a frame.
-    assert!(!interpreter.answer_prompt(&four(Direction::Down), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Down), &mut world));
     assert_eq!(cursor(&interpreter), Some(0), "still typing");
     assert!(interpreter.choices().is_some());
-    finish_typing(&mut interpreter, &world);
-    assert!(!interpreter.answer_prompt(&four(Direction::Down), &world));
+    finish_typing(&mut interpreter, &mut world);
+    assert!(!interpreter.answer_prompt(&four(Direction::Down), &mut world));
     assert_eq!(cursor(&interpreter), Some(1), "typed out");
-    assert!(interpreter.answer_prompt(&ControlInput::CONFIRM, &world));
+    assert!(interpreter.answer_prompt(&ControlInput::CONFIRM, &mut world));
     assert!(interpreter.choices().is_none());
     assert_eq!(interpreter.message(), None, "the answer closes it");
 }
@@ -507,7 +510,7 @@ fn cancel_follows_the_prompt_rule() {
     // 0x32: cancel = the second choice.
     let (mut interpreter, mut vars) = run(&innkeeper());
     interpreter.resume(&NONE, &mut vars);
-    finish_typing(&mut interpreter, &vars);
+    finish_typing(&mut interpreter, &mut vars);
     past_opening(&mut interpreter);
     assert_eq!(interpreter.resume(&CANCEL, &mut vars), shown("Bye"));
 
@@ -633,7 +636,7 @@ fn innkeeper_prompt(sounds: [(u32, i32); 3]) -> (EventInterpreter, EventWorld) {
     }
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
-    finish_typing(&mut interpreter, &world);
+    finish_typing(&mut interpreter, &mut world);
     assert!(interpreter.choices().is_some());
     (interpreter, world)
 }
@@ -658,13 +661,13 @@ fn choice_cursors_follow_the_repeating_4_dir_code() {
     let (mut interpreter, mut world) = run(&innkeeper());
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
-    finish_typing(&mut interpreter, &world);
+    finish_typing(&mut interpreter, &mut world);
     let repeated_down = four(Direction::Down);
     assert_eq!(interpreter.resume(&repeated_down, &mut world), None);
     assert_eq!(cursor(&interpreter), Some(1));
-    assert!(!interpreter.answer_prompt(&repeated_down, &world));
+    assert!(!interpreter.answer_prompt(&repeated_down, &mut world));
     assert_eq!(cursor(&interpreter), Some(0), "wraps");
-    assert!(!interpreter.answer_prompt(&four(Direction::Up), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Up), &mut world));
     assert_eq!(cursor(&interpreter), Some(1), "wraps back");
     // A press the code does not read moves nothing; left and right
     // neither.
@@ -672,8 +675,8 @@ fn choice_cursors_follow_the_repeating_4_dir_code() {
         wait: WaitCodes::NONE,
         ..DOWN
     };
-    assert!(!interpreter.answer_prompt(&raw_only, &world));
-    assert!(!interpreter.answer_prompt(&four(Direction::Left), &world));
+    assert!(!interpreter.answer_prompt(&raw_only, &mut world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Left), &mut world));
     assert_eq!(cursor(&interpreter), Some(1));
 }
 
@@ -684,26 +687,26 @@ fn choice_cursors_keep_off_the_keys_command_126_disables() {
     let (mut interpreter, mut world) = run(&innkeeper());
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
-    finish_typing(&mut interpreter, &world);
+    finish_typing(&mut interpreter, &mut world);
     world.key_permissions.key_input.up = false;
     world.key_permissions.key_input.confirm = false;
     world.key_permissions.key_input.cancel = false;
     assert_eq!(interpreter.resume(&UP, &mut world), None);
-    assert!(!interpreter.answer_prompt(&four(Direction::Up), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Up), &mut world));
     assert_eq!(cursor(&interpreter), Some(0), "up is disabled");
-    assert!(!interpreter.answer_prompt(&four(Direction::Down), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Down), &mut world));
     assert_eq!(cursor(&interpreter), Some(1), "down is not");
     assert_eq!(interpreter.resume(&ControlInput::CONFIRM, &mut world), None);
-    assert!(!interpreter.answer_prompt(&CANCEL, &world));
+    assert!(!interpreter.answer_prompt(&CANCEL, &mut world));
     world.key_permissions.key_input.down = false;
-    assert!(!interpreter.answer_prompt(&four(Direction::Down), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Down), &mut world));
     assert_eq!(cursor(&interpreter), Some(1));
     // Below version 3.63 the
     // window lets every key through.
     world.choice_ignores_key_input = true;
-    assert!(!interpreter.answer_prompt(&four(Direction::Up), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Up), &mut world));
     assert_eq!(cursor(&interpreter), Some(0));
-    assert!(interpreter.answer_prompt(&ControlInput::CONFIRM, &world));
+    assert!(interpreter.answer_prompt(&ControlInput::CONFIRM, &mut world));
     assert_eq!(
         interpreter.resume(&NONE, &mut world),
         shown("A full recovery it is!")
@@ -716,7 +719,7 @@ fn choices_play_the_sounds_of_system_variables_17_to_19() {
     // 19 on cancel: SE list rows, centered
     // on channel -1.
     let (mut interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
-    assert!(!interpreter.answer_prompt(&four(Direction::Down), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Down), &mut world));
     let sounds = interpreter.take_sounds();
     assert_eq!(
         sounds,
@@ -732,8 +735,8 @@ fn choices_play_the_sounds_of_system_variables_17_to_19() {
     );
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
 
-    let (mut interpreter, world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
-    assert!(interpreter.answer_prompt(&CANCEL, &world));
+    let (mut interpreter, mut world) = innkeeper_prompt([(17, 0), (18, 1), (19, 1)]);
+    assert!(interpreter.answer_prompt(&CANCEL, &mut world));
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Cursor.ogg"]);
 
     // A single choice still plays 18 when the cursor stays on it.
@@ -743,7 +746,7 @@ fn choices_play_the_sounds_of_system_variables_17_to_19() {
     world.variables.system.insert(18, 1);
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
-    assert!(!interpreter.answer_prompt(&four(Direction::Up), &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Up), &mut world));
     assert_eq!(cursor(&interpreter), Some(0));
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Cursor.ogg"]);
 }
@@ -752,10 +755,10 @@ fn choices_play_the_sounds_of_system_variables_17_to_19() {
 fn choices_play_nothing_for_negative_or_missing_rows() {
     // 17..=19 start at -1, and a negative row
     // plays nothing; nor does a row the list lacks.
-    let (mut interpreter, world) = innkeeper_prompt([(17, -1), (18, -5), (19, 9)]);
+    let (mut interpreter, mut world) = innkeeper_prompt([(17, -1), (18, -5), (19, 9)]);
     assert_eq!(world.variables.system_var(17), -1);
-    assert!(!interpreter.answer_prompt(&four(Direction::Down), &world));
-    assert!(interpreter.answer_prompt(&CANCEL, &world));
+    assert!(!interpreter.answer_prompt(&four(Direction::Down), &mut world));
+    assert!(interpreter.answer_prompt(&CANCEL, &mut world));
     assert!(interpreter.take_sounds().is_empty());
     let unset = VariableStore::default();
     assert_eq!([17, 18, 19].map(|n| unset.system_var(n)), [-1; 3]);
@@ -770,7 +773,7 @@ fn choices_move_before_confirm_and_cancel_wins_the_same_frame() {
         wait: four(Direction::Down).wait,
         ..ControlInput::CONFIRM
     };
-    assert!(interpreter.answer_prompt(&down_and_confirm, &world));
+    assert!(interpreter.answer_prompt(&down_and_confirm, &mut world));
     assert_eq!(
         sound_files(&mut interpreter),
         ["SystemFile/SE_Cursor.ogg", "SystemFile/SE_Enter.ogg"]
@@ -783,7 +786,7 @@ fn choices_move_before_confirm_and_cancel_wins_the_same_frame() {
         cancel: true,
         ..InputSnapshot::NONE
     });
-    assert!(interpreter.answer_prompt(&both, &world));
+    assert!(interpreter.answer_prompt(&both, &mut world));
     assert_eq!(
         sound_files(&mut interpreter),
         ["SystemFile/SE_Enter.ogg", "SystemFile/SE_Cursor.ogg"]
@@ -832,38 +835,38 @@ fn mouse_prompt(allow: i32) -> (EventInterpreter, EventWorld) {
 
 #[test]
 fn the_windows_ignore_the_mouse_while_system_variable_73_is_0() {
-    let (mut interpreter, world) = mouse_prompt(0);
+    let (mut interpreter, mut world) = mouse_prompt(0);
     assert_eq!(world.variables.system_var(73), 0, "the boot value");
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(0), "no hover");
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &world));
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &mut world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &mut world));
     assert_eq!(cursor(&interpreter), Some(0));
     assert!(interpreter.take_sounds().is_empty());
 }
 
 #[test]
 fn hovering_a_row_moves_the_cursor_without_a_sound() {
-    let (mut interpreter, world) = mouse_prompt(1);
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &world));
+    let (mut interpreter, mut world) = mouse_prompt(1);
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(1));
     assert!(interpreter.take_sounds().is_empty(), "a hover is silent");
     // Past every row the cursor stays where it was.
-    assert!(!interpreter.answer_prompt(&pointer(OFF_ROWS.0, OFF_ROWS.1, false, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(OFF_ROWS.0, OFF_ROWS.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(1));
-    assert!(!interpreter.answer_prompt(&pointer(ROW_0.0, ROW_0.1, false, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_0.0, ROW_0.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(0));
 }
 
 #[test]
 fn a_left_click_answers_the_hovered_row_with_the_confirm_sound() {
     let (mut interpreter, mut world) = mouse_prompt(1);
-    assert!(interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &world));
+    assert!(interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &mut world));
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
     assert_eq!(interpreter.resume(&NONE, &mut world), shown("Bye"));
 
     let (mut interpreter, mut world) = mouse_prompt(1);
-    assert!(interpreter.answer_prompt(&pointer(ROW_0.0, ROW_0.1, true, false), &world));
+    assert!(interpreter.answer_prompt(&pointer(ROW_0.0, ROW_0.1, true, false), &mut world));
     assert_eq!(
         interpreter.resume(&NONE, &mut world),
         shown("A full recovery it is!")
@@ -873,7 +876,7 @@ fn a_left_click_answers_the_hovered_row_with_the_confirm_sound() {
 #[test]
 fn a_click_past_every_row_answers_the_current_row() {
     let (mut interpreter, mut world) = mouse_prompt(1);
-    assert!(interpreter.answer_prompt(&pointer(OFF_ROWS.0, OFF_ROWS.1, true, false), &world));
+    assert!(interpreter.answer_prompt(&pointer(OFF_ROWS.0, OFF_ROWS.1, true, false), &mut world));
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
     assert_eq!(
         interpreter.resume(&NONE, &mut world),
@@ -885,7 +888,7 @@ fn a_click_past_every_row_answers_the_current_row() {
 #[test]
 fn a_right_click_takes_the_cancel_case_with_the_cancel_sound() {
     let (mut interpreter, mut world) = mouse_prompt(1);
-    assert!(interpreter.answer_prompt(&pointer(ROW_0.0, ROW_0.1, false, true), &world));
+    assert!(interpreter.answer_prompt(&pointer(ROW_0.0, ROW_0.1, false, true), &mut world));
     // The hover moved the cursor, silently; the sound is 19's.
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Cursor.ogg"]);
     // The innkeeper's cancel picks "Do nothing".
@@ -902,7 +905,7 @@ fn a_right_click_does_nothing_without_a_cancel_case() {
     world.choice_hit = Some(two_rows());
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &mut world));
     assert!(interpreter.take_sounds().is_empty());
     assert_eq!(cursor(&interpreter), Some(1), "the hover still moved it");
 }
@@ -913,7 +916,7 @@ fn a_row_without_height_is_never_hovered() {
     if let Some(layout) = &mut world.choice_hit {
         layout.rows[1].height = 0;
     }
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(0));
 }
 
@@ -921,7 +924,7 @@ fn a_row_without_height_is_never_hovered() {
 fn without_a_layout_the_mouse_cannot_hover() {
     let (mut interpreter, mut world) = mouse_prompt(1);
     world.choice_hit = None;
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(0));
 }
 
@@ -930,19 +933,19 @@ fn the_mouse_permission_gates_the_clicks_from_version_363() {
     let (mut interpreter, mut world) = mouse_prompt(1);
     world.key_permissions.key_input.mouse = false;
     // Hovering is not a click.
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, false), &mut world));
     assert_eq!(cursor(&interpreter), Some(1));
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &world));
-    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &mut world));
+    assert!(!interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &mut world));
     assert!(interpreter.take_sounds().is_empty());
     // Below version 363 the table is not read.
     world.choice_ignores_key_input = true;
-    assert!(interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &world));
+    assert!(interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, true, false), &mut world));
     assert_eq!(sound_files(&mut interpreter), ["SystemFile/SE_Enter.ogg"]);
     // And with the permission on, 363 answers.
     let (mut interpreter, mut world) = mouse_prompt(1);
     world.choice_ignores_key_input = false;
-    assert!(interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &world));
+    assert!(interpreter.answer_prompt(&pointer(ROW_1.0, ROW_1.1, false, true), &mut world));
 }
 
 #[test]
@@ -951,7 +954,7 @@ fn a_left_click_releases_a_bang_hold_and_closes_a_shown_message() {
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
     for _ in 0..40 {
-        interpreter.answer_prompt(&NONE, &world);
+        interpreter.answer_prompt(&NONE, &mut world);
     }
     let held = |interpreter: &EventInterpreter| {
         interpreter
@@ -960,21 +963,21 @@ fn a_left_click_releases_a_bang_hold_and_closes_a_shown_message() {
     };
     assert!(held(&interpreter), "the `\\!` holds the text");
     // Variable 73 at 0: the click is not read.
-    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &mut world));
     assert!(held(&interpreter));
     world.variables.system.insert(73, 1);
     // The right click is not read by the message window; the left click
     // needs no hit test.
-    assert!(!interpreter.answer_prompt(&pointer(3, 4, false, true), &world));
+    assert!(!interpreter.answer_prompt(&pointer(3, 4, false, true), &mut world));
     assert!(held(&interpreter));
-    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &mut world));
     assert!(!held(&interpreter), "released");
-    finish_typing(&mut interpreter, &world);
-    assert!(!interpreter.answer_prompt(&pointer(3, 4, false, true), &world));
+    finish_typing(&mut interpreter, &mut world);
+    assert!(!interpreter.answer_prompt(&pointer(3, 4, false, true), &mut world));
     world.variables.system.insert(73, 0);
-    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &mut world));
     world.variables.system.insert(73, 1);
-    assert!(interpreter.answer_prompt(&pointer(3, 4, true, false), &world));
+    assert!(interpreter.answer_prompt(&pointer(3, 4, true, false), &mut world));
     assert_eq!(interpreter.shown_message(), None, "closed");
 }
 
@@ -989,10 +992,10 @@ fn a_click_releases_a_bang_hold_above_the_choices() {
     interpreter.resume(&NONE, &mut world);
     past_opening(&mut interpreter);
     for _ in 0..40 {
-        interpreter.answer_prompt(&NONE, &world);
+        interpreter.answer_prompt(&NONE, &mut world);
     }
     assert!(interpreter.shown_message().unwrap().awaits_confirm());
-    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &world));
+    assert!(!interpreter.answer_prompt(&pointer(3, 4, true, false), &mut world));
     assert!(!interpreter.shown_message().unwrap().awaits_confirm());
     assert!(interpreter.choices().is_some(), "the click did not answer");
 }
@@ -1896,7 +1899,7 @@ fn force_close_message_ends_the_open_message() {
     assert_eq!(world.variables.system_var(12), 1);
     assert!(interpreter.force_close_message());
     // The window closes in its own update, and the event goes on without a confirm.
-    assert!((0..60).any(|_| interpreter.answer_prompt(&NONE, &world)));
+    assert!((0..60).any(|_| interpreter.answer_prompt(&NONE, &mut world)));
     assert_eq!(interpreter.message(), None);
     assert_eq!(
         interpreter.resume(&NONE, &mut world),

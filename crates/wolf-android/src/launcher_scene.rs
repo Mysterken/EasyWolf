@@ -14,17 +14,18 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
+use wolf_host::save_history::{CurrentSave, KeptSave};
+use wolf_host_ui::slint_launcher::saves_shown;
+use wolf_text::tr;
 
 use winit::event::TouchPhase;
 use wolf_host::ThemeMode;
 use wolf_host::import::Progress;
 use wolf_host::importer::{DuplicateKind, DuplicateMatch};
+use wolf_host::library::{CardCounts, Shelved};
 use wolf_host::sideload::GameDescriptor;
 use wolf_host_ui::slint_launcher::{DetailsForm, ImportShown, PatchData};
 use wolf_host_ui::{InputHintMode, LauncherSpot, LauncherUiEvent, PointerPhase, SlintLauncher};
-
-/// What removing a game does, said in its confirmation.
-pub const REMOVE_NOTE: &str = "This deletes the game's files from the app. Its saves are kept: adding the game again finds them.";
 
 /// What the player chose on the screen, for the app to carry out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,10 @@ pub enum LauncherEvent {
     PickFile,
     /// Stop the import that is running.
     CancelImport,
+    /// "View" on the line about a newer version.
+    ViewUpdate,
+    /// "Dismiss" on that line.
+    DismissUpdate,
     /// Remove game `n` of the list (confirmed).
     Remove(usize),
     /// "Install Game" of the `.7z` / `.rar` card `n` of the list: unpack it into the library.
@@ -98,6 +103,10 @@ pub enum LauncherEvent {
     DeclineSavesImport,
     /// Put the saves back as they were before the last import.
     UndoSaves,
+    /// Put back earlier copy `n` of [`SavesView::copies`] (confirmed).
+    RestoreSaveCopy(usize),
+    /// Put a shortcut to this game on the home screen.
+    AddHomeShortcut(usize),
     /// Open the folder picker for the folder the games are kept in.
     ChangeSharedFolder,
     /// Keep the games in the default folder again.
@@ -188,57 +197,16 @@ pub struct PatchRow {
 /// What the saves sheet says of the game's saves.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SavesView {
-    /// "3 saves, newest 2026-10-31 18:20", or "No saves yet".
-    pub summary: String,
+    /// The save files the game has now.
+    pub current: Vec<CurrentSave>,
     /// There is an import to undo.
     pub can_undo: bool,
-}
-
-/// What the first moments say before the files are counted, then the bytes and the files done,
-/// with the percentage the bar shows: "48.2 MB / 112.0 MB • 142 / 320 files (43%)", or
-/// "142 / 320 files (44%)" while no bytes are counted (a removal).
-fn progress_text(progress: &Progress) -> String {
-    if progress.files_total == 0 {
-        return "Reading the game's files...".to_owned();
-    }
-    let percent = (progress_fraction(progress) * 100.0).round();
-    let files = format!("{} / {} files", progress.files_done, progress.files_total);
-    if progress.bytes_total == 0 {
-        return format!("{files} ({percent:.0}%)");
-    }
-    let bytes = format!(
-        "{} / {}",
-        megabytes(progress.bytes_done),
-        megabytes(progress.bytes_total),
-    );
-    if progress.files_total > 1 {
-        format!("{bytes} \u{2022} {files} ({percent:.0}%)")
-    } else {
-        format!("{bytes} ({percent:.0}%)")
-    }
-}
-
-/// "48.2 MB".
-#[allow(clippy::cast_precision_loss)]
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-}
-
-/// How far the copy is, from 0 to 1. A game of many files blends the bytes (65%) with the files
-/// (35%), so neither one large archive nor hundreds of small files, each costing a round trip to
-/// the system, pegs the bar near the end early. Otherwise by bytes, else by files.
-#[allow(clippy::cast_precision_loss)]
-fn progress_fraction(progress: &Progress) -> f32 {
-    let bytes = (progress.bytes_total > 0)
-        .then(|| (progress.bytes_done as f32 / progress.bytes_total as f32).clamp(0.0, 1.0));
-    let files = (progress.files_total > 0)
-        .then(|| (progress.files_done as f32 / progress.files_total as f32).clamp(0.0, 1.0));
-    match (bytes, files) {
-        (Some(bytes), Some(files)) if progress.files_total > 4 => 0.65 * bytes + 0.35 * files,
-        (Some(bytes), _) => bytes,
-        (None, Some(files)) => files,
-        (None, None) => 0.0,
-    }
+    /// The earlier copies of the saves, the newest first.
+    pub copies: Vec<KeptSave>,
+    /// The offset from UTC their dates are shown in, in seconds east.
+    pub utc_offset: i32,
+    /// The time the dates are worded from, in Unix seconds.
+    pub now: i64,
 }
 
 /// The library screen for a list of games.
@@ -263,6 +231,8 @@ pub struct LauncherScene {
     shared_games_dir: Option<std::path::PathBuf>,
     /// The finger that is down.
     finger: Option<u64>,
+    /// Whether a sheet or a question was already up when that finger landed.
+    pressed_on_dialog: bool,
     /// A line shown at the bottom: why the last game did not start, or that one was added.
     message: Option<String>,
     /// The message is good news, not an error.
@@ -288,6 +258,7 @@ impl LauncherScene {
             home: None,
             shared_games_dir: None,
             finger: None,
+            pressed_on_dialog: false,
             message: None,
             notice: false,
             import: None,
@@ -337,7 +308,7 @@ impl LauncherScene {
         let count = self.games.len();
         self.patch_counts.resize(count, 0);
         self.save_counts.resize(count, 0);
-        self.finger = None;
+        self.release();
         self.push_games();
     }
 
@@ -361,6 +332,61 @@ impl LauncherScene {
             game.is_new = is_new;
             self.push_games();
         }
+    }
+
+    /// The list on the screen with what each card counts.
+    pub fn shelved(&self) -> Shelved {
+        let counts = (0..self.games.len())
+            .map(|at| CardCounts {
+                saves: self.save_counts.get(at).copied().unwrap_or(0),
+                patches: self.patch_counts.get(at).copied().unwrap_or(0),
+            })
+            .collect();
+        Shelved {
+            games: self.games.clone(),
+            counts,
+        }
+    }
+
+    /// Lists `list` instead, unless it is what the screen lists already (the marks of the
+    /// favorites aside, which are not part of it). The focus stays on its game and the screen
+    /// where it was scrolled to.
+    pub fn show_shelved(&mut self, mut list: Shelved) {
+        for game in &mut list.games {
+            game.is_favorite = self
+                .games
+                .iter()
+                .any(|shown| shown.is_favorite && shown.slug == game.slug);
+        }
+        if self.shelved() == list {
+            return;
+        }
+        let focused = self
+            .screen
+            .selected_game()
+            .and_then(|at| self.games.get(at))
+            .map(|game| game.source_path.clone());
+        self.games = list.games;
+        self.save_counts = list.counts.iter().map(|counts| counts.saves).collect();
+        self.patch_counts = list.counts.iter().map(|counts| counts.patches).collect();
+        self.push_games();
+        if let Some(at) =
+            focused.and_then(|path| self.games.iter().position(|game| game.source_path == path))
+        {
+            self.screen.keep_focus_on(at);
+        }
+    }
+
+    /// The place in the list of the game whose card has the focus.
+    #[cfg(test)]
+    pub fn focused_game(&self) -> Option<usize> {
+        self.screen.selected_game()
+    }
+
+    /// Whether a finger is down or a sheet or question is up: what is on the screen points at
+    /// the list as it is.
+    pub fn is_engaged(&self) -> bool {
+        self.finger.is_some() || self.screen.has_dialog()
     }
 
     /// Returns the games listed in the library.
@@ -416,17 +442,18 @@ impl LauncherScene {
     pub fn ask_duplicate(&mut self, found: &DuplicateMatch) {
         let exact = found.kind == DuplicateKind::Exact;
         let sentence = if exact {
-            format!(
-                "This exact game is already in your library as '{}' ({}).",
-                found.existing_title, found.existing_label
-            )
+            tr::messages_this_exact_game_is_already(&found.existing_title, found.existing_label)
         } else {
-            format!(
-                "'{}' is already in your library as a {} (saves & patches use slug '{}'). Replacing it keeps them.",
-                found.existing_title, found.existing_label, found.existing_slug
-            )
+            if found.existing_label == "ZIP" {
+                tr::messages_in_library_as_zip(&found.existing_title, &found.existing_slug)
+            } else {
+                tr::messages_in_library_as_folder(&found.existing_title, &found.existing_slug)
+            }
         };
-        let message = format!("Adding '{}'. {sentence}", found.incoming_title);
+        let message = format!(
+            "{} {sentence}",
+            tr::messages_adding_title(&found.incoming_title)
+        );
         self.screen
             .ask_duplicate(&message, exact, found.can_replace && !exact);
         self.dirty = true;
@@ -445,12 +472,15 @@ impl LauncherScene {
     /// in the shared folder.
     fn remove_note(&self, game: Option<&GameDescriptor>) -> String {
         match (game, &self.shared_games_dir) {
-            (Some(game), Some(shared)) if game.source_path.starts_with(shared) => format!(
-                "This deletes the game's {} {} from shared storage. Its saves are kept: adding the game again finds them.",
-                if game.is_archive { "file" } else { "folder" },
-                game.source_path.display()
-            ),
-            _ => REMOVE_NOTE.to_owned(),
+            (Some(game), Some(shared)) if game.source_path.starts_with(shared) => {
+                let path = game.source_path.display();
+                if game.is_archive {
+                    tr::messages_delete_shared_file(path)
+                } else {
+                    tr::messages_delete_shared_folder(path)
+                }
+            }
+            _ => tr::messages_this_deletes_the_game_s().to_owned(),
         }
     }
 
@@ -496,9 +526,9 @@ impl LauncherScene {
     /// Shows the patches of game `game` of the list, `rows` in the order they are laid (the top
     /// one first), on the patches sheet.
     pub fn show_patches(&mut self, game: usize, rows: Vec<PatchRow>) {
-        self.finger = None;
         self.patch_rows = rows;
         self.screen.show_patches(game, &self.patch_data());
+        self.drop_covered_finger();
         self.dirty = true;
     }
 
@@ -564,17 +594,50 @@ impl LauncherScene {
 
     /// Shows the saves sheet of game `game` of the list.
     pub fn show_saves(&mut self, game: usize, view: SavesView) {
-        self.finger = None;
-        self.screen.show_saves(game, &view.summary, view.can_undo);
-        self.saves_view = view;
+        self.screen.show_saves(game, view.can_undo);
+        self.drop_covered_finger();
+        self.list_saves(view);
+        self.dirty = true;
+    }
+
+    /// Says whether the game sheet offers a home screen shortcut.
+    pub fn set_shortcuts_available(&mut self, available: bool) {
+        self.screen.set_home_shortcuts_available(available);
         self.dirty = true;
     }
 
     /// Replaces what the saves sheet says, as the saves changed.
     pub fn set_saves_view(&mut self, view: SavesView) {
-        self.screen.update_saves(&view.summary, view.can_undo);
+        self.screen.update_saves(view.can_undo);
+        self.list_saves(view);
+    }
+
+    fn list_saves(&mut self, view: SavesView) {
+        self.screen.set_saves(&saves_shown(
+            &view.current,
+            &view.copies,
+            view.utc_offset,
+            view.now,
+        ));
         self.saves_view = view;
         self.dirty = true;
+    }
+
+    /// Words again what was worded when it was shown, the language having changed: the games'
+    /// notes and the save rows of the open sheet.
+    pub(crate) fn reword(&mut self) {
+        self.push_games();
+        if self.is_saves_open() {
+            self.list_saves(self.saves_view.clone());
+        }
+    }
+
+    /// The name and the date of each row the sheet lists.
+    #[cfg(test)]
+    pub(crate) fn save_rows_text(&self) -> Vec<(String, String)> {
+        let rows = self.screen.saves().rows.iter();
+        rows.map(|row| (row.name.clone(), row.when.clone()))
+            .collect()
     }
 
     /// Returns the saves view of the open game.
@@ -598,6 +661,14 @@ impl LauncherScene {
     pub fn ask_import_saves(&mut self, files: usize, name: &str) {
         self.set_message(None);
         self.screen.ask_import_saves(files, name);
+        self.dirty = true;
+    }
+
+    /// Asks whether to import the `files` saves a game came with; answered as
+    /// [`Self::ask_import_saves`] is.
+    pub fn ask_own_saves(&mut self, files: usize) {
+        self.set_message(None);
+        self.screen.ask_own_saves(files);
         self.dirty = true;
     }
 
@@ -651,6 +722,8 @@ impl LauncherScene {
                 LauncherUiEvent::AddGameFolder => LauncherEvent::PickFolder,
                 LauncherUiEvent::AddGameFile => LauncherEvent::PickFile,
                 LauncherUiEvent::CancelImport => LauncherEvent::CancelImport,
+                LauncherUiEvent::ViewUpdate => LauncherEvent::ViewUpdate,
+                LauncherUiEvent::DismissUpdate => LauncherEvent::DismissUpdate,
                 LauncherUiEvent::Remove(at) => LauncherEvent::Remove(at),
                 LauncherUiEvent::InstallGame(at) => LauncherEvent::InstallGame(at),
                 LauncherUiEvent::ExtractGame(at) => LauncherEvent::ExtractGame(at),
@@ -666,6 +739,8 @@ impl LauncherScene {
                 LauncherUiEvent::ImportSavesFolder => LauncherEvent::ImportSavesFolder,
                 LauncherUiEvent::ImportSavesFile => LauncherEvent::ImportSavesFile,
                 LauncherUiEvent::UndoSaves => LauncherEvent::UndoSaves,
+                LauncherUiEvent::RestoreSaveCopy(at) => LauncherEvent::RestoreSaveCopy(at),
+                LauncherUiEvent::AddHomeShortcut(at) => LauncherEvent::AddHomeShortcut(at),
                 LauncherUiEvent::AddPatchFolder => LauncherEvent::AddPatchFolder,
                 LauncherUiEvent::AddPatchFile => LauncherEvent::AddPatchFile,
                 LauncherUiEvent::TogglePatch(at) => LauncherEvent::TogglePatch(at),
@@ -681,8 +756,11 @@ impl LauncherScene {
                 LauncherUiEvent::ChangeIcon => LauncherEvent::ChangeIcon,
                 LauncherUiEvent::SaveDetails(at) => LauncherEvent::SaveDetails(at),
                 LauncherUiEvent::OpenDetails(at) => LauncherEvent::OpenDetails(at),
-                // Packaging games is the desktop shelf's: the sheet that sends these is off here.
-                LauncherUiEvent::OpenPackage(_)
+                // Packaging games and opening their folders are the desktop shelf's: the sheet and
+                // the menu that send these are off here.
+                LauncherUiEvent::OpenGameFolder(_)
+                | LauncherUiEvent::OpenSavesFolder(_)
+                | LauncherUiEvent::OpenPackage(_)
                 | LauncherUiEvent::RunPackage(_)
                 | LauncherUiEvent::OpenPackageFolder
                 | LauncherUiEvent::PackagePreset(_)
@@ -703,13 +781,13 @@ impl LauncherScene {
 
     /// Shows the progress of the import of `name`; the Cancel button asks to stop it.
     pub fn show_import(&mut self, name: &str) {
-        self.show_task(format!("Adding {name}"));
+        self.show_task(tr::messages_adding_name(name));
     }
 
     /// Shows the removal of `name`: a progress bar without a Cancel button, as a game half
     /// deleted is no game.
     pub fn show_removal(&mut self, name: &str) {
-        self.show_task(format!("Removing {name}"));
+        self.show_task(tr::messages_removing_name_2(name));
         self.set_import_cancellable(false);
     }
 
@@ -746,12 +824,7 @@ impl LauncherScene {
 
     /// Shows the progress of work called `title` (with a Cancel button), like an import.
     pub fn show_task(&mut self, title: String) {
-        let shown = ImportShown {
-            title,
-            fraction: 0.0,
-            status: progress_text(&Progress::default()),
-            indeterminate: true,
-        };
+        let shown = ImportShown::starting(title);
         self.set_message(None);
         self.screen.set_import(Some(&shown));
         self.import = Some(shown);
@@ -763,17 +836,7 @@ impl LauncherScene {
         let Some(shown) = &mut self.import else {
             return;
         };
-        let fraction = progress_fraction(&progress);
-        let status = progress_text(&progress);
-        // Nothing is counted yet (the game is being read or prepared): the bar sweeps.
-        let indeterminate = progress.files_total == 0 && progress.bytes_total == 0;
-        if (shown.fraction - fraction).abs() > f32::EPSILON
-            || shown.status != status
-            || shown.indeterminate != indeterminate
-        {
-            shown.fraction = fraction;
-            shown.status = status;
-            shown.indeterminate = indeterminate;
+        if shown.follow(&progress) {
             self.screen.set_import(Some(shown));
             self.dirty = true;
         }
@@ -815,6 +878,7 @@ impl LauncherScene {
     /// Time passes: Slint's timers (a long press on a card) and animations (a flick) run.
     pub fn advance(&mut self, elapsed: Duration) {
         self.screen.advance(elapsed);
+        self.drop_covered_finger();
         // A notice that went by itself is gone from here too.
         if self.notice && self.message.is_some() && !self.screen.has_message() {
             self.message = None;
@@ -859,6 +923,16 @@ impl LauncherScene {
         self.screen.size()
     }
 
+    /// Takes the finger away when a sheet or a question came up under it, as a long press on a
+    /// card brings the game's sheet up: what it pressed is covered, so the screen lets go of it
+    /// now and hears no more of it. The next tap then belongs to the sheet, whether or not this
+    /// finger's lift ever arrives.
+    fn drop_covered_finger(&mut self) {
+        if !self.pressed_on_dialog && self.screen.has_dialog() {
+            self.release();
+        }
+    }
+
     /// Lets go of the finger that is down (the activity went to the background).
     pub fn release(&mut self) {
         if self.finger.take().is_some() {
@@ -872,9 +946,14 @@ impl LauncherScene {
     pub fn on_touch(&mut self, id: u64, phase: TouchPhase, x: f64, y: f64) {
         #[allow(clippy::cast_possible_truncation)]
         let (x, y) = (x as f32, y as f32);
+        // A press in between two ticks can find the sheet already up.
+        if phase != TouchPhase::Started {
+            self.drop_covered_finger();
+        }
         match phase {
             TouchPhase::Started if self.finger.is_none() => {
                 self.finger = Some(id);
+                self.pressed_on_dialog = self.screen.has_dialog();
                 self.screen.dispatch_pointer(x, y, PointerPhase::Press);
             }
             TouchPhase::Moved if self.finger == Some(id) => {
@@ -919,10 +998,21 @@ impl LauncherScene {
         self.screen.render(pixels, width, height);
     }
 
+    /// The frame [`Self::draw`] writes, as the screen holds it (see
+    /// [`SlintLauncher::frame_bytes`]).
+    pub fn frame_bytes(&mut self, width: u32, height: u32) -> &[u8] {
+        self.screen.frame_bytes(width, height)
+    }
+
     /// The words of the question or sheet that is up (see [`SlintLauncher::dialog_text`]).
     #[cfg(test)]
     pub fn dialog_text_for_test(&self) -> String {
         self.screen.dialog_text()
+    }
+
+    #[cfg(test)]
+    pub fn saves_note_for_test(&self) -> String {
+        self.screen.saves_note()
     }
 
     /// Closes the question about a game that is in the library already.
@@ -979,7 +1069,7 @@ impl LauncherScene {
     /// Moves the focus one card (`dx`, +1 right, -1 left) or one row (`dy`) on; a sheet or a
     /// question that is up keeps the focus where it is.
     pub fn move_focus(&mut self, dx: i32, dy: i32) {
-        if self.screen.has_dialog() {
+        if self.screen.has_dialog() && !self.screen.sheet_has_keys() {
             return;
         }
         let columns = self.screen.columns();
@@ -1051,6 +1141,18 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Names `release` on the line below the shelf, or takes the line away.
+    pub fn set_update(&mut self, release: Option<&wolf_host::update_check::Release>) {
+        let before = self.screen.update_line();
+        self.screen.set_update(release);
+        self.dirty |= before != self.screen.update_line();
+    }
+
+    /// The words of that line while it shows.
+    pub fn update_line(&self) -> Option<String> {
+        self.screen.update_line()
+    }
+
     /// Whether the search row is out.
     pub fn is_search_open(&self) -> bool {
         self.screen.is_search_open()
@@ -1106,11 +1208,117 @@ mod tests {
             // Slint's long press runs on the wall clock: tick in steps, as frames do.
             for _ in 0..7 {
                 std::thread::sleep(Duration::from_millis(100));
+                scene.on_touch(1, TouchPhase::Moved, x, y);
                 scene.advance(Duration::from_millis(100));
+                scene.take_dirty();
             }
         }
         scene.on_touch(1, TouchPhase::Ended, x, y);
         scene.take_dirty();
+    }
+
+    /// The phone lost the tap after a long press, or started the game under the sheet with it.
+    /// Once a sheet is up the finger that was down before it is no longer the screen's: its
+    /// lift does nothing, and the next tap works even if that lift never comes.
+    #[test]
+    fn a_long_press_takes_the_finger_so_the_next_tap_is_the_sheets() {
+        for count in [3, 30] {
+            let mut scene = scene(count);
+            scene.take_dirty();
+            let (x, y) = scene.spot(LauncherSpot::Card(1));
+            scene.on_touch(1, TouchPhase::Started, x, y);
+            for _ in 0..7 {
+                std::thread::sleep(Duration::from_millis(100));
+                scene.advance(Duration::from_millis(100));
+                scene.take_dirty();
+            }
+            assert!(scene.has_dialog(), "{count} games: the sheet is up");
+            while scene.take_event().is_some() {}
+            tap(&mut scene, LauncherSpot::FavoriteRow);
+            assert!(
+                matches!(scene.take_event(), Some(LauncherEvent::ToggleFavorite(_))),
+                "{count} games: the tap on the sheet's row"
+            );
+        }
+    }
+
+    /// Answers the screen as the app does after a touch: a sheet that came up asks for its
+    /// saves and patches. Returns whether a game was asked for.
+    fn answer(scene: &mut LauncherScene) -> bool {
+        let mut launched = false;
+        while let Some(event) = scene.take_event() {
+            match event {
+                LauncherEvent::OpenSaves(at) => scene.show_saves(at, SavesView::default()),
+                LauncherEvent::OpenPatches(at) => scene.show_patches(at, Vec::new()),
+                LauncherEvent::Launch(_) => launched = true,
+                _ => {}
+            }
+        }
+        launched
+    }
+
+    /// On a phone the long press is as likely to run out as a finger's own movement arrives as
+    /// between two frames. The sheet's saves then come in with the finger still down, and the
+    /// next tap over the held tile started its game.
+    #[test]
+    fn a_long_press_that_runs_out_as_the_finger_moves_leaves_no_press_behind() {
+        let mut scene = scene(3);
+        scene.set_saves_available(true);
+        scene.set_patches_available(true);
+        scene.take_dirty();
+        let (x, y) = scene.spot(LauncherSpot::Card(1));
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        answer(&mut scene);
+        std::thread::sleep(Duration::from_millis(600));
+        scene.on_touch(1, TouchPhase::Moved, x, y);
+        answer(&mut scene);
+        assert!(scene.has_dialog(), "the sheet is up");
+        scene.on_touch(1, TouchPhase::Ended, x, y);
+        answer(&mut scene);
+        scene.take_dirty();
+
+        // Over the held tile, under the sheet.
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        let mut launched = answer(&mut scene);
+        scene.on_touch(1, TouchPhase::Ended, x, y);
+        launched |= answer(&mut scene);
+        assert!(!launched, "the tap went to the card under the sheet");
+    }
+
+    #[test]
+    fn a_sheet_filled_while_a_finger_is_on_it_keeps_the_finger() {
+        let mut scene = scene(3);
+        scene.show_saves(1, SavesView::default());
+        scene.take_dirty();
+        let (x, y) = scene.spot(LauncherSpot::FavoriteRow);
+        while scene.take_event().is_some() {}
+        scene.on_touch(1, TouchPhase::Started, x, y);
+        scene.show_saves(1, SavesView::default());
+        scene.show_patches(1, Vec::new());
+        scene.on_touch(1, TouchPhase::Ended, x, y);
+        let events: Vec<LauncherEvent> = std::iter::from_fn(|| scene.take_event()).collect();
+        assert!(
+            events.contains(&LauncherEvent::ToggleFavorite(1)),
+            "the tap was lost: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_library_read_again_under_a_finger_on_a_sheet_leaves_no_press_behind() {
+        let mut scene = scene(3);
+        scene.show_saves(1, SavesView::default());
+        scene.take_dirty();
+        let row = scene.spot(LauncherSpot::FavoriteRow);
+        scene.on_touch(1, TouchPhase::Started, row.0, row.1);
+        scene.set_games(scene.games().to_vec());
+        assert!(scene.has_dialog(), "the sheet stays up");
+        scene.on_touch(1, TouchPhase::Ended, row.0, row.1);
+        scene.take_dirty();
+        while scene.take_event().is_some() {}
+
+        // Away from the row that was held: the press must not still be that row's.
+        tap(&mut scene, LauncherSpot::Play);
+        assert_eq!(scene.take_event(), Some(LauncherEvent::Launch(1)));
     }
 
     #[test]
@@ -1283,8 +1491,8 @@ mod tests {
         scene.show_saves(
             1,
             SavesView {
-                summary: "No saves yet".to_owned(),
                 can_undo: false,
+                ..SavesView::default()
             },
         );
         assert_eq!(scene.saves_game(), Some(1));
@@ -1336,51 +1544,6 @@ mod tests {
     }
 
     #[test]
-    fn the_progress_text_and_fraction_follow_bytes_then_files() {
-        assert_eq!(
-            progress_text(&Progress::default()),
-            "Reading the game's files..."
-        );
-        let progress = Progress {
-            files_done: 12,
-            files_total: 340,
-            bytes_done: 54_000_000,
-            bytes_total: 800_000_001,
-        };
-        assert_eq!(
-            progress_text(&progress),
-            "54.0 MB / 800.0 MB \u{2022} 12 / 340 files (6%)"
-        );
-        // 65% of the bytes (0.0675) and 35% of the files (12 / 340).
-        assert!((progress_fraction(&progress) - 0.0562).abs() < 1e-3);
-        let archive = Progress {
-            files_done: 1,
-            files_total: 801,
-            bytes_done: 100_000_000,
-            bytes_total: 100_004_000,
-        };
-        assert!(
-            progress_fraction(&archive) < 0.67,
-            "one large archive does not peg the bar of a game of 801 files"
-        );
-        let one = Progress {
-            files_done: 0,
-            files_total: 1,
-            bytes_done: 1_000_000,
-            bytes_total: 4_000_000,
-        };
-        assert_eq!(progress_text(&one), "1.0 MB / 4.0 MB (25%)");
-        let by_files = Progress {
-            files_done: 1,
-            files_total: 4,
-            ..Progress::default()
-        };
-        assert!((progress_fraction(&by_files) - 0.25).abs() < 1e-6);
-        assert_eq!(progress_text(&by_files), "1 / 4 files (25%)");
-        assert_eq!(progress_fraction(&Progress::default()), 0.0);
-    }
-
-    #[test]
     fn a_removal_shows_progress_without_a_cancel_button_and_takes_it_down_at_the_end() {
         let mut scene = scene(2);
         assert!(scene.is_import_cancellable());
@@ -1420,7 +1583,10 @@ mod tests {
                 .remove_note(Some(&game))
                 .contains("from shared storage")
         );
-        assert_eq!(scene.remove_note(Some(&descriptor("Own"))), REMOVE_NOTE);
+        assert_eq!(
+            scene.remove_note(Some(&descriptor("Own"))),
+            tr::messages_this_deletes_the_game_s()
+        );
     }
 
     #[test]

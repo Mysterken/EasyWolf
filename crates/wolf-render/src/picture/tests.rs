@@ -4590,9 +4590,19 @@ mod gpu_bakes {
         let slot = PictureOrder::default().slot_of(1);
         let mut bakes = PictureBakes::new();
         bakes.prepare(&layer, slot, FRAME, 0);
+        composite_of(&layer, &bakes, ground)
+    }
+
+    /// The quads of `bakes` composited over `ground`, cut at the frame's edges.
+    fn composite_of(
+        layer: &PictureLayer<'_>,
+        bakes: &PictureBakes,
+        ground: Color,
+    ) -> (FrameBuffer, Vec<BlendMode>) {
+        let slot = PictureOrder::default().slot_of(1);
         let mut list = DrawList::new(Color::BLACK);
         let mut keys = |_: &str, texture: &Texture| TextureKey::of_texture(texture);
-        layer.gpu_quads_baked(&mut list, slot, FRAME, &mut keys, &bakes);
+        layer.gpu_quads_baked(&mut list, slot, FRAME, &mut keys, bakes);
         let mut frame = FrameBuffer::new(FRAME.0, FRAME.1);
         frame.clear(ground);
         let mut blends = Vec::new();
@@ -4610,7 +4620,16 @@ mod gpu_bakes {
             };
             for (y, row) in (0..).zip(pixels.chunks(size.0 as usize)) {
                 for (x, &texel) in (0..).zip(row) {
-                    let (x, y) = ((at.0 + x) as usize, (at.1 + y) as usize);
+                    let (Some(x), Some(y)) = (
+                        usize::try_from(at.0 + x)
+                            .ok()
+                            .filter(|&x| x < FRAME.0 as usize),
+                        usize::try_from(at.1 + y)
+                            .ok()
+                            .filter(|&y| y < FRAME.1 as usize),
+                    ) else {
+                        continue;
+                    };
                     let dst = &mut frame.pixels[y * FRAME.0 as usize + x];
                     if quad.paint.blend == BlendMode::Normal {
                         *dst = texel.blend_over(*dst);
@@ -4753,6 +4772,105 @@ mod gpu_bakes {
         baked_places(&mut bakes, &inside, (0, 0), (0, 0));
         baked_places(&mut bakes, &inside, (0, 0), (4, 0));
         assert_eq!(bakes.draws(), 1);
+    }
+
+    /// Slides `source` one pixel at a time across every edge of the frame, out and back in,
+    /// with one set of bakes, and checks each step against the CPU.
+    fn assert_slides_as_the_cpu_draws(
+        scene: &Scene,
+        source: &PictureSource,
+        shape: &PictureChange,
+    ) {
+        let (width, height) = (FRAME.0.cast_signed(), FRAME.1.cast_signed());
+        // From wholly inside to wholly outside each edge; the other axis stands inside.
+        let paths: [Vec<(i32, i32)>; 4] = [
+            (-90..=20).rev().map(|x| (x, 20)).collect(),
+            (20..=width).map(|x| (x, 20)).collect(),
+            (-70..=20).rev().map(|y| (20, y)).collect(),
+            (20..=height).map(|y| (20, y)).collect(),
+        ];
+        let slot = PictureOrder::default().slot_of(1);
+        for mut path in paths {
+            // Each way, and each slide starting from a bake drawn where it starts.
+            for _ in 0..2 {
+                for start in (0..path.len()).step_by(7) {
+                    let mut bakes = PictureBakes::new();
+                    for &(x, y) in &path[start..] {
+                        let mut pictures = Pictures::new();
+                        let change = PictureChange {
+                            x: Some(x),
+                            y: Some(y),
+                            ..shape.clone()
+                        };
+                        show(&mut pictures, 1, source.clone(), change);
+                        let layer = scene.layer(&pictures, (0, 0), (0, 0));
+                        bakes.prepare(&layer, slot, FRAME, 0);
+                        let (baked, _) = composite_of(&layer, &bakes, Color::BLACK);
+                        let mut cpu = FrameBuffer::new(FRAME.0, FRAME.1);
+                        cpu.clear(Color::BLACK);
+                        render_pictures(
+                            &mut cpu,
+                            &scene.fonts,
+                            &pictures,
+                            &scene.textures,
+                            &scene.images,
+                            (0, 0),
+                        );
+                        assert!(
+                            baked.pixels == cpu.pixels,
+                            "at ({x}, {y}), sliding from {:?}",
+                            path[start]
+                        );
+                    }
+                }
+                path.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_with_blanks_keeps_every_letter_as_it_slides_past_an_edge() {
+        // A blank between two letters: the letter beyond an edge can be gone while what is
+        // left stands clear of that edge.
+        for text in ["I    I", "I\n\n\nI"] {
+            let source = PictureSource::Text(expand(text, |_, _| None));
+            let stretched = PictureChange {
+                zoom_width: Some(170),
+                zoom_height: Some(130),
+                ..at(0, 0)
+            };
+            let turned = PictureChange {
+                angle: Some(300),
+                ..at(0, 0)
+            };
+            for shape in [at(0, 0), stretched, turned] {
+                assert_slides_as_the_cpu_draws(&Scene::new(), &source, &shape);
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_with_a_see_through_skin_keeps_every_side_as_it_slides_past_an_edge() {
+        // Only the corner pieces show: nothing joins the sides across the box.
+        let mut scene = Scene::new();
+        let corner = |i: u32| !(3..6).contains(&i);
+        let pixels = (0..81)
+            .map(|i| {
+                if corner(i % 9) && corner(i / 9) {
+                    Color::WHITE
+                } else {
+                    Color::TRANSPARENT
+                }
+            })
+            .collect();
+        let skin = Texture::from_rgba(9, 9, pixels).unwrap();
+        scene.textures.insert("skin.png".to_owned(), skin);
+        let source = PictureSource::Window {
+            file: "skin.png".to_owned(),
+            width: 40,
+            height: 30,
+        };
+        assert_slides_as_the_cpu_draws(&scene, &source, &at(0, 0));
     }
 
     #[test]

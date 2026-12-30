@@ -40,6 +40,8 @@ Click or tap anywhere on the game canvas once if sound does not start automatica
 | :--- | :--- |
 | `F2` | Open or close the in-game Settings menu |
 | `F5` or `` ` `` | Hold or toggle fast-forward |
+| `Page Up` | Message history (`Select` on a controller, the mouse's back button) |
+| `Page Down` | Save anywhere (right stick press on a controller, the mouse's forward button) |
 | `F11` | Toggle browser fullscreen |
 | `F12` | Soft reset to the title screen |
 | `F1` / `F3` / `F4` (or `F9`) | Open developer HUD tabs: Engine (`F1`), Pictures (`F3`), or Variables (`F4` / `F9`). Requires enabling **Developer Mode** in **Settings → System** first. |
@@ -48,7 +50,7 @@ For details on the developer HUD panels, see the [Diagnostics HUD & Telemetry Re
 
 ### Touch Controls on Mobile Browsers
 
-On phones and tablets, touch controls appear automatically and hide if you connect a keyboard or controller.
+On phones and tablets, touch controls appear automatically and hide if you connect a keyboard or controller. The gamepad is a round direction pad and four round buttons placed as on a controller: **Z** below, **X** to the right, Shift to the left and **C** above. **Settings → Controls → Button layout** swaps **Z** and **X** (**Confirm on the right**), and **Left-handed** swaps the pad and the buttons to the other side; the buttons keep their order.
 
 - **Open Settings:** Swipe three fingers down on the screen (or the black bars around the game).
 
@@ -56,7 +58,21 @@ On phones and tablets, touch controls appear automatically and hide if you conne
 
 - **Touch tuning (`Settings → Touch`):** Configure **Tap-to-Walk Dash** (`Off`, `Double-Tap`, or `Auto Far`), **Menu Tap Probing** (tap items directly in custom menus), **Margin Tap to Advance** (tap black bars to advance dialog), and **Swipe Sensitivity** (`4 mm` to `16 mm`, default `8 mm`).
 
-- **Quick Actions strip:** When **Virtual Pad Layout** is set to **Off**, turn on **Settings → Touch → Quick Actions** to show an edge handle with **SET** (Settings), **FF** (Fast-Forward), **CTRL** (text skip), **SUB**, and up to four extra keys the game uses.
+- **Quick Actions** (on by default): A small handle at the middle of the top edge. Tap it or pull it down to open it; tap the handle again or push up to close it. It holds **Settings**, **Save**, **Messages**, **Fast** (fast-forward), **Skip** (text skip), **SUB**, and up to four extra keys the game uses. It stays open after **Fast** or **Skip** and closes when you open Settings, Save or Messages. It shows with or without the on-screen gamepad; to hide it, turn off **Settings → Touch → Quick Actions**.
+
+### Save Anywhere and Message History
+
+Press the keys above or open **Settings → System**.
+
+**Save anywhere** keeps the exact moment you are in, in the middle of a message, a fight or a cutscene, without a save point. **Message history** shows what was said and which choices you took. The game stands still while either is open.
+
+- **Save this moment** keeps it with a picture, the time and how long you have played. **Continue here** takes you back to it.
+- Your 10 newest moments are kept, plus the last 3 kept automatically: EasyWolf keeps the point you are leaving each time you go back. They open only in EasyWolf, and an update can make them unreadable, so keep using the game's own saves too. On an upright screen, swipe a panel down by its top edge to close it.
+- Moments are apart from the game's own saves and do not replace them. A moment can stop opening after the game is updated or patched, so keep saving in the game too.
+- Music starts its track again after you go back.
+- The history holds the messages since you opened the game and is not written to disk. Some games draw their text as pictures, and it cannot be listed.
+
+The browser keeps your moments for each game in its cache on this device. They go when you clear the site's data, and a browser that offers no cache, as on a page that is not served over HTTPS, has no **Save anywhere**.
 
 ## Step 4: Saves and Offline Play
 

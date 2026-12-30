@@ -4,9 +4,10 @@
     check_release.py files DIR     DIR holds every file of .github/release-files.txt, and no other
     check_release.py version TAG   TAG names the version built into the programs
 
-The tag is `v` and the version of the program crates: `v0.1.1` for version 0.1.1. A pre-release
-tag, `v0.1.1-rc1`, is a candidate of 0.1.1 and takes crates at 0.1.1 (or at 0.1.1-rc1 exactly), so
-that trying a release needs no version change before the final tag.
+The version is written once, in `[workspace.package]` of the root Cargo.toml, and every crate of the
+workspace reads it from there. The tag is `v` and that version: `v0.1.1` for version 0.1.1. A
+pre-release tag, `v0.1.1-rc1`, is a candidate of 0.1.1 and takes the version 0.1.1 (or 0.1.1-rc1
+exactly), so that trying a release needs no version change before the final tag.
 """
 
 import argparse
@@ -38,32 +39,34 @@ def file_errors(directory: Path, expected: list[str]) -> list[str]:
     return errors
 
 
-# The crates whose version a released file reports.
+# The crates whose version a released file reports: the check fails when one of them is gone.
 PROGRAM_CRATES = ("wolf-desktop", "wolf-android", "wolf-web", "wolf-host")
 TAG_PATTERN = re.compile(r"v(?P<base>\d+\.\d+\.\d+)(?P<pre>-[0-9A-Za-z.-]+)?")
 
 
 def crate_versions(metadata: dict | None = None) -> dict[str, str]:
-    """The version of each program crate, as `cargo metadata` resolves it (inherited ones too)."""
+    """The version of each crate of the workspace, as `cargo metadata` resolves it."""
     if metadata is None:
         command = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
         output = subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
         metadata = json.loads(output)
-    return {p["name"]: p["version"] for p in metadata["packages"] if p["name"] in PROGRAM_CRATES}
+    return {p["name"]: p["version"] for p in metadata["packages"]}
 
 
 def version_errors(tag: str, versions: dict[str, str]) -> list[str]:
-    """What keeps `tag` from naming the version of the program crates."""
+    """What keeps `tag` from naming the version of the app."""
     match = TAG_PATTERN.fullmatch(tag)
     if match is None:
         return [f"the tag {tag!r} is not vX.Y.Z or vX.Y.Z-<pre-release>"]
     accepted = {tag[1:], match["base"]}
     errors = [f"no crate {name} in the workspace" for name in PROGRAM_CRATES if name not in versions]
-    errors += [
-        f"the tag {tag} does not match {name} {version} (expected {match['base']})"
-        for name, version in versions.items()
-        if version not in accepted
-    ]
+    for wrong in sorted(set(versions.values()) - accepted):
+        crates = ", ".join(sorted(name for name, version in versions.items() if version == wrong))
+        errors.append(
+            f"the tag {tag} does not match the version {wrong} inside the app ({crates}). Set "
+            f"version = \"{match['base']}\" in [workspace.package] of Cargo.toml before tagging, "
+            f"or tag v{wrong}"
+        )
     return errors
 
 
@@ -80,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         ok = f"All {len(expected)} release files are present."
     else:
         errors = version_errors(args.tag, crate_versions())
-        ok = f"The tag {args.tag} matches the version of {', '.join(PROGRAM_CRATES)}."
+        ok = f"The tag {args.tag} matches the version of every crate of the workspace."
     for error in errors:
         print(f"::error::{error}")
     if not errors:

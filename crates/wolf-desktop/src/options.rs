@@ -23,9 +23,9 @@
 //!
 //! `--pack [GAME]` switches the program to packaging a game for other platforms (see
 //! [`PackCommand`]); its own flags (`--targets`, `--out`, `--compress`, `--arch`,
-//! `--template-dir`, `--release-tag`, `--android-key`, `--config`, `--preset`, `--embed-config`) only
-//! count with it. `--embed-config` takes no value (`--embed-config=off` turns an
-//! `EASYWOLF_PACK_EMBED_CONFIG` on off again).
+//! `--template-dir`, `--release-tag`, `--android-key`, `--soundfont`, `--config`, `--preset`,
+//! `--embed-config`, `--include-saves`) only count with it. The last two take no value
+//! (`--embed-config=off` turns an `EASYWOLF_PACK_EMBED_CONFIG` on off again).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -113,6 +113,8 @@ pub struct PackCommand {
     pub release_tag: Option<String>,
     /// `--android-key`: the PEM key the APK is signed with; the automatic creator key when `None`.
     pub android_key: Option<PathBuf>,
+    /// `--soundfont`: the SoundFont of a game whose folder holds none.
+    pub soundfont: Option<PathBuf>,
     /// `--config`: the `easywolf.toml` the builds get; the game's own when `None`.
     pub config: Option<PathBuf>,
     /// `--preset`: the preset the builds' manifest names; the manifest's own when `None`.
@@ -120,6 +122,8 @@ pub struct PackCommand {
     /// `--embed-config`: carry the manifest inside the Windows and Linux executables instead of
     /// beside them.
     pub embed_config: bool,
+    /// `--include-saves`: the builds get the save files of the game's folder too.
+    pub include_saves: bool,
 }
 
 /// wgpu's present modes, as `--present-mode` names them.
@@ -418,6 +422,73 @@ pub struct BootFlags {
     pub basic2: Option<String>,
     /// `-f "<folder>"`: the data folder replacing `Data`.
     pub data_folder: Option<String>,
+    /// `--library-root` and `--library-game`: the game was chosen in the library, which gives it
+    /// its own settings and patches.
+    pub library: Option<LibraryGame>,
+}
+
+/// A game chosen in the library: where the library keeps its files, and the name it keeps this
+/// game's under.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryGame {
+    /// The library's folder.
+    pub root: PathBuf,
+    /// The game's name there.
+    pub slug: String,
+}
+
+impl LibraryGame {
+    /// The file of this game's own settings, when the player made any.
+    pub fn settings_file(&self) -> Option<PathBuf> {
+        let file = wolf_host::library::LibraryPaths::in_root(&self.root)
+            .settings_dir
+            .join(format!("{}.ini", self.slug));
+        file.is_file().then_some(file)
+    }
+}
+
+/// The library's flags, which only the library itself passes to the game it starts.
+const LIBRARY_ROOT: &str = "--library-root";
+const LIBRARY_GAME: &str = "--library-game";
+
+/// The flags of `--pack`.
+const PACKING_FLAGS: [&Flag; 12] = [
+    &TARGETS,
+    &OUT,
+    &COMPRESS,
+    &ARCH,
+    &TEMPLATE_DIR,
+    &RELEASE_TAG,
+    &ANDROID_KEY,
+    &SOUNDFONT,
+    &CONFIG,
+    &PRESET,
+    &INCLUDE_SAVES,
+    &EMBED_CONFIG,
+];
+
+/// Of the command line `args` (the program name first), what a game started from the library gets
+/// too: everything but the program name and the packaging options.
+pub fn game_arguments(args: &[OsString]) -> Vec<OsString> {
+    let mut kept = Vec::new();
+    let mut args = args.iter().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        let name = text.split_once('=').map_or(&*text, |(name, _)| name);
+        let flag = PACKING_FLAGS.iter().find(|flag| flag.name == name);
+        if name == "--pack" {
+            if !text.contains('=') {
+                args.next_if(|next| !next.to_string_lossy().starts_with('-'));
+            }
+        } else if let Some(flag) = flag {
+            if !text.contains('=') && !flag.value.is_empty() {
+                args.next();
+            }
+        } else {
+            kept.push(arg.clone());
+        }
+    }
+    kept
 }
 
 impl BootFlags {
@@ -453,6 +524,16 @@ pub struct DebugLaunch {
 /// The environment variable that starts the game paused, as `--paused`: `1`, `true`, `on` or
 /// `yes`.
 pub const PAUSED_ENV: &str = "EASYWOLF_PAUSED";
+
+/// The environment variable a developer sets to `1` to have every frame presented, also one
+/// identical to the frame on screen.
+pub const PRESENT_ALL_ENV: &str = "EASYWOLF_PRESENT_ALL";
+
+/// Whether [`PRESENT_ALL_ENV`] is set to `1`.
+#[must_use]
+pub fn presents_every_frame() -> bool {
+    std::env::var_os(PRESENT_ALL_ENV).is_some_and(|value| value == "1")
+}
 /// The switch that starts the game paused.
 const PAUSED: &str = "--paused";
 
@@ -671,6 +752,13 @@ const ANDROID_KEY: Flag = Flag {
            of your own. Default the creator key kept in the user's data folder.",
 };
 
+const SOUNDFONT: Flag = Flag {
+    name: "--soundfont",
+    env: "EASYWOLF_PACK_SOUNDFONT",
+    value: "SF2",
+    help: "With --pack: a SoundFont for the MIDI music, for a game whose folder holds none.",
+};
+
 const CONFIG: Flag = Flag {
     name: "--config",
     env: "EASYWOLF_PACK_CONFIG",
@@ -684,6 +772,16 @@ const PRESET: Flag = Flag {
     value: "full|commercial|minimal|kiosk",
     help: "With --pack: the preset of the builds' easywolf.toml, in place of the one the file \
            names; without a file the builds get one that says this preset.",
+};
+
+const INCLUDE_SAVES: Flag = Flag {
+    name: "--include-saves",
+    env: "EASYWOLF_PACK_INCLUDE_SAVES",
+    value: "",
+    help: "With --pack: put the save files (.sav) of the game's folder in the builds too, for a \
+           starter save the game needs. Without it they are left out and named. Android and Web \
+           builds take only those inside Data. Takes no value; the variable counts when it is 1, \
+           true, on or yes.",
 };
 
 const EMBED_CONFIG: Flag = Flag {
@@ -706,9 +804,11 @@ const PACK_FLAGS: &[&Flag] = &[
     &TEMPLATE_DIR,
     &RELEASE_TAG,
     &ANDROID_KEY,
+    &SOUNDFONT,
     &CONFIG,
     &PRESET,
     &EMBED_CONFIG,
+    &INCLUDE_SAVES,
 ];
 
 const FLAGS: &[&Flag] = &[
@@ -733,9 +833,11 @@ const FLAGS: &[&Flag] = &[
     &TEMPLATE_DIR,
     &RELEASE_TAG,
     &ANDROID_KEY,
+    &SOUNDFONT,
     &CONFIG,
     &PRESET,
     &EMBED_CONFIG,
+    &INCLUDE_SAVES,
 ];
 
 /// A setting's value and where it came from (the flag, or the variable).
@@ -868,6 +970,14 @@ fn scan_args(args: impl IntoIterator<Item = OsString>) -> Result<Scanned, String
         } else if let Some(value) = text.strip_prefix("--pack=") {
             scanned.pack = true;
             scanned.pack_game = Some(PathBuf::from(value));
+        } else if text == LIBRARY_ROOT || text == LIBRARY_GAME {
+            let value = args.next().ok_or_else(|| format!("{text} needs a value"))?;
+            let library = scanned.boot.library.get_or_insert_default();
+            if text == LIBRARY_ROOT {
+                library.root = PathBuf::from(value);
+            } else {
+                library.slug = value.to_string_lossy().into_owned();
+            }
         } else if text == TEST_OF_MAIN {
             scanned.boot.test_play = true;
         } else if text == USE_DEBUG_WINDOW {
@@ -978,9 +1088,11 @@ fn pack_command(lookup: &Lookup<'_>, game: Option<PathBuf>) -> Result<PackComman
         android_key: lookup
             .get(&ANDROID_KEY)
             .map(|(_, path)| PathBuf::from(path)),
+        soundfont: lookup.get(&SOUNDFONT).map(|(_, path)| PathBuf::from(path)),
         config: lookup.get(&CONFIG).map(|(_, path)| PathBuf::from(path)),
         preset: choice(lookup.get(&PRESET))?,
         embed_config: switch(lookup.get(&EMBED_CONFIG))?.unwrap_or(false),
+        include_saves: switch(lookup.get(&INCLUDE_SAVES))?.unwrap_or(false),
     })
 }
 
@@ -1102,6 +1214,34 @@ mod tests {
     }
 
     #[test]
+    fn a_game_from_the_library_gets_the_options_but_not_the_packaging_ones() {
+        let args: Vec<OsString> = [
+            "easywolf",
+            "--pack",
+            "Game",
+            "--targets",
+            "web",
+            "--include-saves",
+            "--out=o",
+            "--renderer",
+            "software",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            game_arguments(&args),
+            [OsString::from("--renderer"), OsString::from("software")]
+        );
+        let command = parse(&["--library-root", "/lib", "--library-game", "g", "Game"]).unwrap();
+        let library = command.boot.library.unwrap();
+        assert_eq!(
+            (library.root, library.slug.as_str()),
+            (PathBuf::from("/lib"), "g")
+        );
+    }
+
+    #[test]
     fn the_defaults_pace_to_the_display() {
         let command = parse(&[]).unwrap();
         assert_eq!(command.game, None);
@@ -1208,6 +1348,7 @@ mod tests {
                 basic: Some("BasicD2".to_owned()),
                 basic2: Some("Basic Data".to_owned()),
                 data_folder: Some("Data2".to_owned()),
+                library: None,
             }
         );
         assert!(command.boot.opens_debug_window());
@@ -1666,6 +1807,8 @@ mod tests {
             "v1",
             "--android-key",
             "K.pem",
+            "--soundfont",
+            "S.sf2",
         ])
         .unwrap()
         .pack
@@ -1677,6 +1820,7 @@ mod tests {
         assert_eq!(full.template_dir, Some(PathBuf::from("T")));
         assert_eq!(full.release_tag.as_deref(), Some("v1"));
         assert_eq!(full.android_key, Some(PathBuf::from("K.pem")));
+        assert_eq!(full.soundfont, Some(PathBuf::from("S.sf2")));
     }
 
     #[test]
@@ -1885,6 +2029,25 @@ mod tests {
         );
         assert_eq!(read(&[], &[("EASYWOLF_KEYS_FILE", " ")]), Ok(None));
         assert!(read(&["--keys-file"], &[]).is_err());
+    }
+
+    #[test]
+    fn saves_are_included_only_when_asked_for() {
+        let pack = |args: &[&str]| parse(args).unwrap().pack.unwrap();
+        assert!(!pack(&["--pack", "G"]).include_saves);
+        assert!(pack(&["--pack", "G", "--include-saves"]).include_saves);
+        let env = [("EASYWOLF_PACK_INCLUDE_SAVES", "1")];
+        assert!(
+            parse_with(&["--pack", "G"], &env)
+                .unwrap()
+                .pack
+                .unwrap()
+                .include_saves
+        );
+        assert!(
+            parse(&["G", "--include-saves"]).is_err(),
+            "only with --pack"
+        );
     }
 
     #[test]

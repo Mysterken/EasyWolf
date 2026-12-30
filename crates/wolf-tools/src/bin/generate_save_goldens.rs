@@ -602,7 +602,7 @@ fn scene_of(host: &EngineHost) -> Scene {
     let map = &host.map;
     let width = i32::try_from(map.width).unwrap_or(0);
     let height = i32::try_from(map.height).unwrap_or(0);
-    let collision = MapCollision::new(map, &host.tileset);
+    let collision = MapCollision::new(map, host.tileset());
     let mut scene = Scene {
         width,
         height,

@@ -22,6 +22,7 @@
 //! | pad L2 (`KEYCODE_BUTTON_L2`, 104) | pad button 7              |
 //! | pad R2 (`KEYCODE_BUTTON_R2`, 105) | pad button 8              |
 //! | pad Select (`KEYCODE_BUTTON_SELECT`, 109) | pad button 9      |
+//! | right stick pressed (`KEYCODE_BUTTON_THUMBR`, 107) | pad button 12 |
 //! | pad Start (`KEYCODE_BUTTON_START`, 108) | `Escape` (the app takes it first, to open the settings) |
 //! | D-pad (`KEYCODE_DPAD_UP` .. `KEYCODE_DPAD_RIGHT`, 19 to 22) | `up` / `down` / `left` / `right` |
 //! | D-pad centre (`KEYCODE_DPAD_CENTER`, 23) | `action` (pad button 1) |
@@ -57,6 +58,8 @@ pub(crate) mod pad {
     pub const R2: u32 = 105;
     pub const START: u32 = 108;
     pub const SELECT: u32 = 109;
+    /// The right stick pressed (`KEYCODE_BUTTON_THUMBR`).
+    pub const THUMBR: u32 = 107;
     /// The D-pad of a controller, which Android reports as `KEYCODE_DPAD_*` (not as arrow keys).
     pub const DPAD_UP: u32 = 19;
     pub const DPAD_DOWN: u32 = 20;
@@ -105,6 +108,7 @@ enum Held {
     PadL2,
     PadR2,
     PadSelect,
+    PadR3,
     StickUp,
     StickDown,
     StickLeft,
@@ -112,7 +116,7 @@ enum Held {
 }
 
 impl Held {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::Up,
         Self::Down,
         Self::Left,
@@ -138,6 +142,7 @@ impl Held {
         Self::PadL2,
         Self::PadR2,
         Self::PadSelect,
+        Self::PadR3,
         Self::StickUp,
         Self::StickDown,
         Self::StickLeft,
@@ -175,6 +180,7 @@ impl Held {
                 pad::R2 => Some(Self::PadR2),
                 pad::SELECT => Some(Self::PadSelect),
                 pad::START => Some(Self::PadStart),
+                pad::THUMBR => Some(Self::PadR3),
                 _ => None,
             },
             Key::Character(text) if text.as_str() == "`" => Some(Self::Backquote),
@@ -218,6 +224,7 @@ impl Held {
             | Self::PadL2
             | Self::PadR2
             | Self::PadSelect
+            | Self::PadR3
             | Self::StickUp
             | Self::StickDown
             | Self::StickLeft
@@ -279,6 +286,12 @@ impl HardwareKeys {
             self.held &= !held.bit();
         }
         true
+    }
+
+    /// Whether the player gave the controller button `key` a job of their own.
+    pub fn is_bound(&self, key: &Key) -> bool {
+        matches!(key, Key::Unidentified(NativeKey::Android(code))
+            if self.bound.iter().any(|button| button.binding.code == *code))
     }
 
     /// Takes the player's bindings for the controller buttons (the other buttons keep their usual
@@ -425,7 +438,8 @@ impl HardwareKeys {
                 | u16::from(self.is(Held::PadR1)) << 5
                 | u16::from(self.is(Held::PadL2)) << 6
                 | u16::from(self.is(Held::PadR2)) << 7
-                | u16::from(self.is(Held::PadSelect)) << 8,
+                | u16::from(self.is(Held::PadSelect)) << 8
+                | u16::from(self.is(Held::PadR3)) << 11,
             ..InputSnapshot::default()
         };
         for button in self.bound.iter().filter(|button| button.active()) {
@@ -875,8 +889,8 @@ mod tests {
     #[test]
     fn the_other_controller_codes_are_not_the_games() {
         let mut keys = HardwareKeys::default();
-        // The thumbs and Mode are not mapped.
-        for code in [106, 107, 110, 0, 4] {
+        // The left thumb and Mode are not mapped.
+        for code in [106, 110, 0, 4] {
             assert!(!press(&mut keys, &pad(code)), "code {code}");
         }
         assert!(!keys.any());
@@ -1136,13 +1150,15 @@ mod tests {
         release(&mut keys, &pad(pad::DPAD_UP));
         press(&mut keys, &named(NamedKey::Enter));
         assert!(keys.snapshot().action, "the keyboard is untouched");
-        // A thumb click was nobody's; bound, it is.
+        // The left thumb's click was nobody's; bound, it is.
         let mut keys = bound(&[(106, ControlTarget::Cancel, HOLD)]);
         assert!(press(&mut keys, &pad(106)));
         assert!(keys.snapshot().cancel);
-        assert!(
-            !press(&mut keys, &pad(107)),
-            "the other thumb is still nobody's"
+        assert!(press(&mut keys, &pad(pad::THUMBR)));
+        assert_eq!(
+            keys.snapshot().pad_buttons & (1 << 11),
+            1 << 11,
+            "the right thumb keeps its number"
         );
     }
 

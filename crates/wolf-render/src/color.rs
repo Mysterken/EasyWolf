@@ -61,6 +61,11 @@ impl Color {
             0 => return bg,
             _ => {}
         }
+        // Over nothing the source stays as it is: what text drawn into its own image does for
+        // nearly every pixel.
+        if bg.a == 0 {
+            return self;
+        }
         let src_a = u32::from(self.a);
         let inv_a = 255 - src_a;
         if bg.a == 255 {
@@ -243,6 +248,17 @@ mod tests {
             channel(src.b, bg.b),
             to_u8(out_a),
         )
+    }
+
+    #[test]
+    fn a_transparent_background_leaves_the_source_as_the_division_does() {
+        for src_a in 1..=254_u8 {
+            for channel in 0..=255_u8 {
+                let src = Color::rgba(channel, 255 - channel, channel, src_a);
+                let under = Color::rgba(12, 34, 56, 0);
+                assert_eq!(src.blend_over(under), blend_over_general(src, under));
+            }
+        }
     }
 
     #[test]

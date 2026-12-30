@@ -21,6 +21,7 @@
 //! Names are guarded as the game and patch imports guard theirs ([`normalize_path`], the zip-slip
 //! check): nothing leaves the save folder.
 
+use crate::save_history::{CurrentSave, SaveHistory};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -28,6 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
+#[cfg(not(target_arch = "wasm32"))]
+use wolf_text::tr;
 
 use crate::calendar::Civil;
 use crate::import::{
@@ -62,7 +65,7 @@ const SAVE_FOLDER: &str = "Save";
 const SAVE_EXTENSION: &str = "sav";
 
 /// The file of what the game keeps across saves, in any letter case.
-const SYSTEM_FILE: &str = "System.sav";
+pub(crate) const SYSTEM_FILE: &str = "System.sav";
 
 /// How much of the marker is read.
 const MARKER_READ_LIMIT: u64 = 8 * 1024;
@@ -70,10 +73,6 @@ const MARKER_READ_LIMIT: u64 = 8 * 1024;
 /// `bytes` as "256 MiB", for a limit.
 fn mebibytes(bytes: u64) -> String {
     format!("{} MiB", bytes / (1024 * 1024))
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 // ----- errors -----
@@ -120,42 +119,26 @@ pub enum SaveError {
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoSaves => f.write_str("There are no saves in it."),
-            Self::UnsafeName(name) => write!(
-                f,
-                "The saves were refused: \"{name}\" points outside the save folder. Nothing was changed."
-            ),
-            Self::TooManyFiles { found, .. } if *found > MAX_ENTRIES => write!(
-                f,
-                "That holds more than {MAX_ENTRIES} files. Pick the saves' own folder or .zip."
-            ),
-            Self::TooManyFiles { limit, .. } => write!(
-                f,
-                "That holds more than {limit} files of saves. It does not look like a set of saves."
-            ),
-            Self::TooLarge => write!(
-                f,
-                "Those saves are larger than {}. It does not look like a set of saves.",
-                mebibytes(MAX_RESTORE_BYTES)
-            ),
-            Self::ManySaveFolders => f.write_str(
-                "There is more than one Save folder in it. Pick the game's own folder or .zip.",
-            ),
-            Self::NewerFormat(format) => write!(
-                f,
-                "These saves were exported by a newer version of the app (format {format}). Update the app to bring them in."
-            ),
-            Self::NoSpace { needed, free } => write!(
-                f,
-                "Not enough free space: the saves need {} and {} is free.",
+            Self::NoSaves => f.write_str(tr::messages_there_are_no_saves_in()),
+            Self::UnsafeName(name) => f.write_str(&tr::messages_saves_outside(name)),
+            Self::TooManyFiles { found, .. } if *found > MAX_ENTRIES => {
+                f.write_str(&tr::messages_saves_pick_own_folder(MAX_ENTRIES))
+            }
+            Self::TooManyFiles { limit, .. } => f.write_str(&tr::messages_saves_too_many(limit)),
+            Self::TooLarge => {
+                f.write_str(&tr::messages_saves_too_large(mebibytes(MAX_RESTORE_BYTES)))
+            }
+            Self::ManySaveFolders => f.write_str(tr::messages_there_is_more_than_one()),
+            Self::NewerFormat(format) => f.write_str(&tr::messages_saves_newer_format(format)),
+            Self::NoSpace { needed, free } => f.write_str(&tr::messages_saves_no_space(
                 size_text(*needed),
-                size_text(*free)
-            ),
-            Self::NoBackup => f.write_str("There is no import to undo."),
-            Self::NothingToExport => f.write_str("There are no saves to export yet."),
-            Self::Cancelled => f.write_str("Cancelled."),
-            Self::ExportFailed(why) => write!(f, "The saves could not be exported: {why}"),
-            Self::Failed(why) => write!(f, "The saves could not be restored: {why}"),
+                size_text(*free),
+            )),
+            Self::NoBackup => f.write_str(tr::messages_there_is_no_import_to()),
+            Self::NothingToExport => f.write_str(tr::messages_there_are_no_saves_to()),
+            Self::Cancelled => f.write_str(tr::messages_cancelled()),
+            Self::ExportFailed(why) => f.write_str(&tr::messages_saves_not_exported(why)),
+            Self::Failed(why) => f.write_str(&tr::messages_saves_not_restored(why)),
         }
     }
 }
@@ -260,15 +243,18 @@ impl SaveSummary {
     /// the device's local time zone, in seconds east of UTC.
     pub fn text(&self, utc_offset: i32) -> String {
         if self.files == 0 {
-            return "No saves yet".to_owned();
+            return tr::messages_no_saves_yet().to_owned();
         }
-        let count = plural(self.files, "save", "saves");
         match self.newest {
-            Some(unix) => format!(
-                "{count}, newest {}",
-                Civil::from_unix(unix, utc_offset).date_and_minute()
-            ),
-            None => count,
+            Some(unix) => {
+                let date = Civil::from_unix(unix, utc_offset).date_and_minute();
+                if self.files == 1 {
+                    tr::messages_save_newest(date)
+                } else {
+                    tr::messages_saves_newest(self.files, date)
+                }
+            }
+            None => tr::messages_saves(self.files),
         }
     }
 }
@@ -291,12 +277,12 @@ pub fn folder_summary(dir: &Path) -> SaveSummary {
 // ----- walking folders -----
 
 /// A file below a folder.
-struct Found {
+pub(crate) struct Found {
     /// `/` separated, relative to the folder.
-    relative: String,
+    pub(crate) relative: String,
     path: PathBuf,
     size: u64,
-    modified: i64,
+    pub(crate) modified: i64,
 }
 
 fn modified_seconds(meta: &fs::Metadata) -> i64 {
@@ -308,7 +294,7 @@ fn modified_seconds(meta: &fs::Metadata) -> i64 {
 
 /// Every file below `root`, sorted by relative name; a folder that is missing has none. Links are
 /// not followed.
-fn walk(root: &Path) -> io::Result<Vec<Found>> {
+pub(crate) fn walk(root: &Path) -> io::Result<Vec<Found>> {
     let mut found = Vec::new();
     let mut folders = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, prefix)) = folders.pop() {
@@ -340,7 +326,7 @@ fn walk(root: &Path) -> io::Result<Vec<Found>> {
     Ok(found)
 }
 
-fn is_save_file(name: &str) -> bool {
+pub(crate) fn is_save_file(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(SAVE_EXTENSION))
 }
@@ -663,6 +649,31 @@ fn windows_files(normalized: &[(usize, String)]) -> Result<Vec<(usize, String)>,
         .collect())
 }
 
+/// Renames the plan's files to be relative to the `Save` folder, and leaves out what is not
+/// below it.
+fn below_save_folder(plan: &mut SavePlan, entries: &[SourceEntry]) -> Result<(), SaveError> {
+    let before = plan.copies.len();
+    plan.copies = std::mem::take(&mut plan.copies)
+        .into_iter()
+        .filter_map(|(index, path)| {
+            let (folder, rest) = path.split_once('/')?;
+            folder
+                .eq_ignore_ascii_case(SAVE_FOLDER)
+                .then(|| (index, rest.to_owned()))
+        })
+        .collect();
+    plan.ignored += before - plan.copies.len();
+    plan.bytes = plan
+        .copies
+        .iter()
+        .map(|(index, _)| entries[*index].size)
+        .sum();
+    if plan.copies.is_empty() {
+        return Err(SaveError::NoSaves);
+    }
+    Ok(())
+}
+
 /// A source whose files may not yield more than `cap` bytes in all, whatever the listing said.
 struct CappedSource<'a> {
     inner: &'a dyn GameSource,
@@ -771,10 +782,7 @@ pub struct ImportedSaves {
 impl ImportedSaves {
     /// What the player is told.
     pub fn summary(&self) -> String {
-        format!(
-            "{} restored, your previous saves are kept (Undo last import).",
-            plural(self.files, "file", "files")
-        )
+        tr::messages_saves_restored(self.files)
     }
 }
 
@@ -783,6 +791,12 @@ impl ImportedSaves {
 pub struct SaveStore {
     saves_root: PathBuf,
     backup_root: PathBuf,
+    /// The one game's save folder and backup folder, for a store of a game that keeps its
+    /// saves somewhere of its own ([`SaveStore::for_folder`]).
+    folders: Option<(PathBuf, PathBuf)>,
+    /// Whether that save folder is the game's `Save` folder itself, rather than the folder
+    /// holding it.
+    bare: bool,
     /// The most bytes an import may read, whatever its listing said.
     byte_cap: u64,
 }
@@ -794,7 +808,31 @@ impl SaveStore {
         Self {
             saves_root: saves_root.into(),
             backup_root: backup_root.into(),
+            folders: None,
+            bare: false,
             byte_cap: MAX_RESTORE_BYTES,
+        }
+    }
+
+    /// The store of one game whose saves are in `save_dir`, wherever that is, and whose replaced
+    /// saves go to `backup_dir`: the two are on one volume, and neither is inside the other. The
+    /// slug its methods are given is only the name in messages and markers.
+    pub fn for_folder(save_dir: impl Into<PathBuf>, backup_dir: impl Into<PathBuf>) -> Self {
+        let (save_dir, backup_dir) = (save_dir.into(), backup_dir.into());
+        let parent = |dir: &Path| dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        Self {
+            folders: Some((save_dir.clone(), backup_dir.clone())),
+            ..Self::new(parent(&save_dir), parent(&backup_dir))
+        }
+    }
+
+    /// [`SaveStore::for_folder`] for a game's `Save` folder itself, as a game used where it is
+    /// has it. Only that folder is copied and renamed, never the game's folder around it; the
+    /// archives hold the files below `Save/`, as every other export does.
+    pub fn for_save_folder(save_dir: impl Into<PathBuf>, backup_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            bare: true,
+            ..Self::for_folder(save_dir, backup_dir)
         }
     }
 
@@ -817,12 +855,48 @@ impl SaveStore {
 
     /// The save folder of game `slug`; `None` when `slug` is no plain folder name.
     pub fn save_dir(&self, slug: &str) -> Option<PathBuf> {
-        is_plain_file_name(slug).then(|| self.saves_root.join(slug))
+        match &self.folders {
+            Some((save_dir, _)) => Some(save_dir.clone()),
+            None => is_plain_file_name(slug).then(|| self.saves_root.join(slug)),
+        }
     }
 
     /// The backup folder of game `slug`.
     pub fn backup_dir(&self, slug: &str) -> Option<PathBuf> {
-        is_plain_file_name(slug).then(|| self.backup_root.join(slug))
+        match &self.folders {
+            Some((_, backup_dir)) => Some(backup_dir.clone()),
+            None => is_plain_file_name(slug).then(|| self.backup_root.join(slug)),
+        }
+    }
+
+    /// The earlier copies of the saves of game `slug`, as the running game keeps them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn history(&self, slug: &str) -> Option<SaveHistory> {
+        let save_dir = self.save_dir(slug)?;
+        Some(if self.bare {
+            SaveHistory::of_game_folder(save_dir.parent()?)
+        } else {
+            SaveHistory::of_saves_folder(save_dir)
+        })
+    }
+
+    /// The `.sav` files game `slug` has now, `System.sav` among them, each under the name the
+    /// game gives it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn current_saves(&self, slug: &str) -> Vec<CurrentSave> {
+        let Some(dir) = self.save_dir(slug) else {
+            return Vec::new();
+        };
+        let prefix = if self.bare { "Save/" } else { "" };
+        walk(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|found| is_save_file(&found.relative))
+            .map(|found| CurrentSave {
+                file: format!("{prefix}{}", found.relative),
+                saved_millis: u64::try_from(found.modified).unwrap_or(0) * 1000,
+            })
+            .collect()
     }
 
     /// How many saves game `slug` has and when the newest was made ([`folder_summary`]).
@@ -900,7 +974,12 @@ impl SaveStore {
             }
             let mut input = fs::File::open(&file.path)
                 .map_err(|error| export_failed(&format_args!("{}: {error}", file.relative)))?;
-            zip.add_file(&file.relative, file.modified, &mut input)
+            let name = if self.bare {
+                format!("{SAVE_FOLDER}/{}", file.relative)
+            } else {
+                file.relative.clone()
+            };
+            zip.add_file(&name, file.modified, &mut input)
                 .map_err(|error| export_failed(&format_args!("{}: {error}", file.relative)))?;
             files_done += 1;
             bytes_done += file.size;
@@ -944,7 +1023,10 @@ impl SaveStore {
             .save_dir(slug)
             .zip(self.backup_dir(slug))
             .ok_or_else(|| failed(format!("\"{slug}\" is no game name")))?;
-        let (entries, plan) = plan_import(source)?;
+        let (entries, mut plan) = plan_import(source)?;
+        if self.bare {
+            below_save_folder(&mut plan, &entries)?;
+        }
         let capped = CappedSource {
             inner: source,
             used: Arc::new(AtomicU64::new(0)),

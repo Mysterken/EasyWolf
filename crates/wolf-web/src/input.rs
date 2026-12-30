@@ -51,6 +51,7 @@ use wolf_host::pack_config::ControlsPolicy;
 use wolf_host::{
     EngineHost, EntryKey, MappedPoint, Pointer, PointerInput, SettingsNav, Tap, ViewRect,
 };
+use wolf_host_ui::PlayPanelKind;
 use wolf_render::HudKey;
 
 /// CSS pixels to the millimetre: a CSS pixel is 1/96 inch, an inch is 25.4 mm. Real screens differ
@@ -104,6 +105,15 @@ fn view_rect((left, top, width, height): (f64, f64, f64, f64)) -> ViewRect {
         top,
         width,
         height,
+    }
+}
+
+/// The panel the key `code` opens and closes: Page Up the messages, Page Down "Save anywhere".
+pub fn panel_key(code: &str) -> Option<PlayPanelKind> {
+    match code {
+        "PageUp" => Some(PlayPanelKind::Messages),
+        "PageDown" => Some(PlayPanelKind::SaveAnywhere),
+        _ => None,
     }
 }
 

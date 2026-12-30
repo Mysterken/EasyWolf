@@ -98,9 +98,11 @@ cd EasyWolf
 | `crates/wolf-parsers` | Stateless binary decoders (`.dat`, `.mps`, `.project`, `.sav`, `.wolf`). Zero OS dependencies. |
 | `crates/wolf-core` | Platform-agnostic 60 UPS Event VM, state machine, collision physics, and variable store. |
 | `crates/wolf-render` | CPU software and WGPU hardware 2D tilemap, sprite, typography, and picture rasterizer. |
+| `crates/wolf-video` | Video decoders (Ogg Theora, H.264 MP4, AVI) and the player that paces them. |
 | `crates/wolf-host` | Platform abstraction layer: VFS, archive mounting, audio/MIDI mixing, settings, and custom controls. |
 | `crates/wolf-ui` | Compiled Slint UI components (launcher, settings modal, touch editor, developer HUD). |
 | `crates/wolf-host-ui` | Slint UI host bridges keeping `slint` decoupled from headless `wolf-host` and `wolf-tools`. |
+| `crates/wolf-native` | What the desktop and Android players share: the sound player. |
 | `crates/wolf-desktop` | Native desktop player (`winit`, `wgpu`, `softbuffer`) and headless `--pack` CLI. |
 | `crates/wolf-web` | WebAssembly browser player (`wasm32-unknown-unknown`) with HTTP Range streaming. |
 | `crates/wolf-android` | Android `NativeActivity` player (`aarch64-linux-android`) with AAudio and touch/gamepad support. |

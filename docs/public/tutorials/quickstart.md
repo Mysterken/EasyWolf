@@ -30,7 +30,7 @@ Download the build for your system from [GitHub Releases](https://github.com/Mys
 | System | Download | How to Start a Game |
 | :--- | :--- | :--- |
 | **Windows (64-bit)** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Drag your game folder or `.zip` onto the downloaded file (or open it to use the library). If Windows SmartScreen appears, choose **More info → Run anyway**. |
-| **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Right-click the file → **Properties** → enable **Executable** (or run `chmod +x easywolf-linux-x86_64.AppImage`), then launch it or add it as a Non-Steam Game. |
+| **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Right-click the file → **Properties** → enable **Executable** (or run `chmod +x easywolf-linux-x86_64.AppImage`), then launch it or add it as a Non-Steam Game. It needs glibc 2.35 or newer (Ubuntu 22.04). |
 | **macOS (Apple Silicon & Intel)** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Open the disk image, copy `wolf-desktop` to a folder, then right-click → **Open** on first launch (macOS Gatekeeper blocks unsigned apps on double-click). |
 
 See the [Native Desktop Player Quickstart](quickstart_desktop.md) for save locations, software rendering mode, and controller options.
@@ -55,7 +55,9 @@ See the [Android Player & Handhelds Quickstart](quickstart_android.md) for all t
 | **Open Settings** | `F2` | `Start` (or Android Back / 3-finger swipe down) |
 | **Fast-Forward** | `F5` or `` ` `` | Remappable in Settings |
 | **Fullscreen (Desktop / Web)** | `F11` | - |
-| **Return to Title** | `F12` | `Select` + `Start` (Android) / `F12` (Desktop & Web) |
+| **Message history** | `Page Up` | `Select` |
+| **Save anywhere** | `Page Down` | Right stick press |
+| **Return to Title** | `F12` | - |
 
 > [!NOTE]
 > Desktop and Android saves (`SaveData01.sav`, `System.sav`, etc.) use the same file format as Windows `Game.exe`, so you can move them between devices. For some games, mostly v3, a save from a game you started in EasyWolf opens only in EasyWolf. Keep a copy of the originals before you move them.

@@ -402,6 +402,15 @@ fn query_scale_mode() -> Option<ScaleMode> {
         .and_then(|query| ScaleMode::asked_for(&query))
 }
 
+/// Whether the page's address asks for every frame to be presented (`?present_all=1`), also one
+/// identical to the frame on screen: the desktop's `EASYWOLF_PRESENT_ALL=1`.
+pub fn presents_every_frame(query: &str) -> bool {
+    query
+        .trim_start_matches('?')
+        .split('&')
+        .any(|pair| pair == "present_all=1")
+}
+
 /// The frame as a texture on a quad of a WebGL2 context, which gets the
 /// context's own pixels, at the display's resolution.
 pub struct WebGl2Presenter {
@@ -422,6 +431,8 @@ pub struct WebGl2Presenter {
     query_scale: Option<ScaleMode>,
     filter: FilterMode,
     lost: Rc<Cell<bool>>,
+    /// The context came back since [`Self::take_restored`] last asked.
+    restored: bool,
     on_lost: Closure<dyn FnMut(Event)>,
 }
 
@@ -473,6 +484,7 @@ impl WebGl2Presenter {
             query_scale: query_scale_mode(),
             filter: FilterMode::default(),
             lost,
+            restored: false,
             on_lost,
         })
     }
@@ -495,6 +507,16 @@ impl WebGl2Presenter {
     /// The scale mode in force.
     pub fn scale_mode(&self) -> ScaleMode {
         self.scale
+    }
+
+    /// Whether a lost context is back and nothing has been drawn on it since.
+    pub fn awaits_repaint(&self) -> bool {
+        self.lost.get() && !self.gl.is_context_lost()
+    }
+
+    /// Whether a lost context came back since this was last asked.
+    pub fn take_restored(&mut self) -> bool {
+        std::mem::take(&mut self.restored)
     }
 
     /// Where the frame went in the canvas's buffer at the last
@@ -552,6 +574,7 @@ impl WebGl2Presenter {
             self.resources = None;
             self.uploaded = None;
             self.lost.set(false);
+            self.restored = true;
         }
         let size = (frame.width, frame.height);
         let resources = match self.resources.take() {
@@ -693,6 +716,24 @@ impl Presenter {
         match self {
             Self::Gl(presenter) => presenter.set_display(scale, filter),
             Self::Canvas(presenter) => presenter.set_display(filter),
+        }
+    }
+
+    /// Whether a lost graphics context is back and still blank
+    /// ([`WebGl2Presenter::awaits_repaint`]).
+    pub fn awaits_repaint(&self) -> bool {
+        match self {
+            Self::Gl(presenter) => presenter.awaits_repaint(),
+            Self::Canvas(_) => false,
+        }
+    }
+
+    /// Whether a lost graphics context came back since this was last asked
+    /// ([`WebGl2Presenter::take_restored`]); a 2D canvas loses none.
+    pub fn take_restored(&mut self) -> bool {
+        match self {
+            Self::Gl(presenter) => presenter.take_restored(),
+            Self::Canvas(_) => false,
         }
     }
 
@@ -889,6 +930,13 @@ mod tests {
         );
         assert_eq!(ScaleMode::asked_for("?x=1&scale=FIT"), Some(ScaleMode::Fit));
         assert_eq!(ScaleMode::from_query("?scale=stretch"), ScaleMode::Stretch);
+    }
+
+    #[test]
+    fn every_frame_is_presented_only_when_the_address_asks() {
+        assert!(!presents_every_frame(""));
+        assert!(!presents_every_frame("?present_all=0"));
+        assert!(presents_every_frame("?game=x&present_all=1"));
     }
 
     #[test]

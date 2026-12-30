@@ -283,8 +283,8 @@ impl GpuRenderer {
     /// out for want of a texture).
     fn draw_list(&mut self, list: &DrawList<'_>, size: (u32, u32)) -> bool {
         self.ensure_targets(size);
-        self.colors.atlas.begin_frame();
-        self.masks.atlas.begin_frame();
+        self.colors.begin_frame();
+        self.masks.begin_frame();
         self.planes.begin_frame();
         let rules = self.resolve_rules(list);
         let wipes = list

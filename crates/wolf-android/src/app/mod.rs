@@ -21,11 +21,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey, NativeKey};
 use winit::window::{Theme, Window, WindowAttributes, WindowId};
 use wolf_core::NullAudio;
+use wolf_host::own_saves::OwnSaves;
 use wolf_host::{
     AssetLoader, EngineHost, EntryKey, FixedTimestep, GameFiles, HudMode, MappedPoint,
     MemoryPressureLevel, PlayerSettings, PointerInput, SettingsNav, SpeechEngine,
 };
-use wolf_host_ui::{InputHintMode, SettingsContext, SettingsPresentation, SettingsSession};
+use wolf_host_ui::{
+    InputHintMode, PlayPanelKind, SettingsContext, SettingsPresentation, SettingsSession,
+};
 
 use wolf_host::pack_config::{SettingsPolicy, TargetPlatform};
 
@@ -56,7 +59,7 @@ use crate::soundfonts::{SoundFontError, SoundFontJob, is_soundfont_name};
 use crate::speech::SharedSpeech;
 use wolf_host::calendar::Civil;
 use wolf_host::import::ImportError;
-use wolf_host::library::{AudioHandle, NoAudioHandle};
+use wolf_host::library::{AudioHandle, CheckJob, NoAudioHandle, Shelved};
 use wolf_host::pacing::{PacingStats, PresentTimes, TickBatch};
 use wolf_host::saves::{SaveError, SaveStore};
 use wolf_host::scaler::Viewport;
@@ -74,8 +77,13 @@ mod lifecycle;
 mod orientation;
 #[cfg(test)]
 mod policy_tests;
+mod recheck;
 mod render;
+mod saves;
 mod settings;
+mod shortcuts;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -135,6 +143,21 @@ struct StartGameJob {
     known: Option<wolf_core::KeyRequirements>,
 }
 
+/// The settings of a touch screen, before a packaged game's manifest has its say.
+fn touch_session() -> SettingsSession {
+    // The touch screen has always assisted taps; the defaults keep that on every target. A
+    // packaged game's manifest comes later ([`MobileApp::set_policy`]).
+    let mut session = SettingsSession::with_policy(
+        PlayerSettings {
+            tap_assist: true,
+            ..PlayerSettings::default()
+        },
+        SettingsPolicy::unpackaged(TargetPlatform::Android),
+    );
+    session.set_soft_keyboard(true);
+    session
+}
+
 /// The mobile host: touches and keys to the engine, ticked at a fixed rate,
 /// each new frame presented scaled to the screen. With a [`GameLibrary`] it
 /// starts as the library screen and returns to it from a game's title.
@@ -165,12 +188,18 @@ pub struct MobileApp {
     mode: Mode,
     /// The games to pick from, when the app has a library.
     library: Option<Box<dyn GameLibrary>>,
+    /// The check of the library running in the background.
+    check: Option<CheckJob>,
+    /// What a finished check found, until the screen can take it.
+    checked: Option<Shelved>,
+    /// The games were read while the app was being built: nothing to check yet.
+    just_listed: bool,
     /// The system's file picker, which adds games to the library.
     picker: Option<Arc<dyn Picker>>,
     /// The picker is open for this purpose: its answer is polled for.
     awaiting_pick: Option<PickPurpose>,
     /// The request for the newest release that is under way, answered with its text.
-    update_check: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    update_check: wolf_host::update_check::UpdateCheck,
     /// The game being copied into the library, if any.
     import: Option<ImportJob>,
     /// The hand-placed `.7z` / `.rar` the running import unpacks; once it is unpacked, the
@@ -200,6 +229,12 @@ pub struct MobileApp {
     window_focused: bool,
     /// The game being read on a worker thread before it begins, if any.
     start_job: Option<StartGameJob>,
+    /// The library's slug and title of the game that runs, when it came from the library.
+    running_game: Option<(String, String)>,
+    /// The game a home screen shortcut asked for, not yet opened.
+    shortcut_wanted: Option<String>,
+    /// The game to leave the running one for, while the player is asked.
+    switch_to: Option<String>,
     /// What the activity was last told the screen shows, for its orientation.
     orientation_shown: Option<orientation::Shown>,
     /// The game being deleted from the library, if any.
@@ -220,6 +255,10 @@ pub struct MobileApp {
     saves_pending: Option<PendingSaves>,
     /// The saves being restored, if any.
     saves_import: Option<SavesImportJob>,
+    /// The game (its slug) the player is asked about the saves it came with.
+    own_saves_asked: Option<(String, OwnSaves)>,
+    /// The game to start once the saves it came with are in.
+    own_saves_start: Option<String>,
     /// The saves being written to a document, if any.
     saves_export: Option<SavesExportJob>,
     /// The player's settings, when the app can keep them.
@@ -241,6 +280,13 @@ pub struct MobileApp {
     /// Hides the system bars again ([`crate::system_ui`]); run at start, on
     /// focus gain, on resume and when the screen changes size.
     system_ui: Option<Box<dyn Fn()>>,
+    /// How far a display cutout reaches down from the window's top, in pixels
+    /// ([`crate::system_ui::safe_inset_top`]); read with the bars.
+    /// Reads the device's language again ([`Self::set_locale`]).
+    follow_locale: Option<Box<dyn Fn()>>,
+    /// True once the activity is being destroyed ([`Self::set_activity_ending`]).
+    activity_ending: Option<Box<dyn Fn() -> bool>>,
+    safe_top: Option<Box<dyn Fn() -> u32>>,
     /// Keeps the screen on or lets it sleep ([`crate::system_ui::set_keep_screen_on`]); run when
     /// what the pack and the screen ask for changes.
     keep_screen_on: Option<Box<dyn Fn(bool)>>,
@@ -265,7 +311,7 @@ pub struct MobileApp {
     game_scope: Option<GameScope>,
     /// The fingers that went down on the gear or the modal: the settings own them until they lift.
     modal_fingers: HashSet<u64>,
-    /// The fingers that went down on the Quick Actions pill: it owns them until they lift, so the
+    /// The fingers that went down on the quick bar island: it owns them until they lift, so the
     /// game sees neither their moves nor their lifts.
     quick_fingers: HashSet<u64>,
     /// The overlay changed and the screen has to be drawn again, whether or not a tick ran.
@@ -346,16 +392,7 @@ impl MobileApp {
     /// (command 122 source 3) open the input box and wait for the player.
     pub fn new(host: EngineHost, fps: u32) -> Self {
         let host = prepared(host);
-        // The touch screen has always assisted taps; the defaults keep that on every target. A
-        // packaged game's manifest comes later ([`Self::set_policy`]).
-        let mut session = SettingsSession::with_policy(
-            PlayerSettings {
-                tap_assist: true,
-                ..PlayerSettings::default()
-            },
-            SettingsPolicy::unpackaged(TargetPlatform::Android),
-        );
-        session.set_soft_keyboard(true);
+        let session = touch_session();
         let epoch = Instant::now();
         let mut app = Self {
             host,
@@ -374,7 +411,7 @@ impl MobileApp {
             library: None,
             picker: None,
             awaiting_pick: None,
-            update_check: None,
+            update_check: wolf_host::update_check::UpdateCheck::default(),
             import: None,
             pending_archive_cleanup: None,
             import_request: None,
@@ -387,6 +424,9 @@ impl MobileApp {
             active_remove_slug: None,
             window_focused: false,
             start_job: None,
+            running_game: None,
+            shortcut_wanted: None,
+            switch_to: None,
             orientation_shown: None,
             remove_job: None,
             import_notice: NoticeThrottle::default(),
@@ -397,15 +437,23 @@ impl MobileApp {
             saves_plan: None,
             saves_pending: None,
             saves_import: None,
+            own_saves_asked: None,
+            own_saves_start: None,
             saves_export: None,
             settings: None,
             soundfont_job: None,
             shared_state: SharedFolderState::Hidden,
+            check: None,
+            checked: None,
+            just_listed: false,
             game_fingers: HashSet::new(),
             map_stick: None,
             long_press_ticks: 0,
             exit_requested: false,
             system_ui: None,
+            follow_locale: None,
+            activity_ending: None,
+            safe_top: None,
             keep_screen_on: None,
             keep_screen_on_applied: None,
             haptics: None,
@@ -457,6 +505,49 @@ impl MobileApp {
     /// size).
     pub fn set_system_ui(&mut self, apply: impl Fn() + 'static) {
         self.system_ui = Some(Box::new(apply));
+    }
+
+    /// Sets what reads the device's language again, run when the configuration changes.
+    pub fn set_locale(&mut self, follow: impl Fn() + 'static) {
+        self.follow_locale = Some(Box::new(follow));
+    }
+
+    /// Sets what tells that the activity is being destroyed. The event loop ends itself then:
+    /// winit does not end it, and Android waits in `onDestroy` until it has ended.
+    pub fn set_activity_ending(&mut self, ending: impl Fn() -> bool + 'static) {
+        self.activity_ending = Some(Box::new(ending));
+    }
+
+    /// True once the activity is being destroyed; the settings are written then, as on a pause.
+    fn ends_with_activity(&mut self) -> bool {
+        let ending = self.activity_ending.as_ref().is_some_and(|ending| ending());
+        if ending {
+            self.flush_settings();
+        }
+        ending
+    }
+
+    /// The device's configuration changed while the app runs, its language maybe: the menus
+    /// are drawn again in whatever they follow now.
+    pub(super) fn on_configuration_changed(&mut self) {
+        if let Some(follow) = &self.follow_locale {
+            let before = wolf_text::language();
+            follow();
+            if wolf_text::language() != before
+                && let Mode::Launcher(scene) = &mut self.mode
+            {
+                scene.reword();
+            }
+            self.overlay_dirty = true;
+            if let Some(presenter) = &self.presenter {
+                presenter.window.request_redraw();
+            }
+        }
+    }
+
+    /// Sets what reads how far a display cutout reaches down from the window's top.
+    pub fn set_safe_top(&mut self, read: impl Fn() -> u32 + 'static) {
+        self.safe_top = Some(Box::new(read));
     }
 
     /// Sets what keeps the screen on: `apply(true)` while a game is playing under a pack that
@@ -527,7 +618,7 @@ impl MobileApp {
     /// Opens the settings of the running game as a drawer from the right edge; a game's fingers
     /// and keys are let go, as the game stands still while it is open.
     fn open_game_drawer(&mut self) {
-        let was_open = self.session.is_open();
+        let was_open = self.session.freezes_game();
         self.session.open();
         self.settings_touched(was_open);
     }
@@ -546,7 +637,7 @@ impl MobileApp {
             self.session.take_keyboard_request(),
         ]
         .contains(&true);
-        let typing = (!self.session.is_open()
+        let typing = (!self.session.freezes_game()
             && matches!(&self.mode, Mode::Launcher(scene) if scene.wants_text_input()))
             || self.editor_wants_text()
             || self.session.is_typing_gamepad_query();
@@ -618,6 +709,8 @@ impl ApplicationHandler for MobileApp {
             WindowEvent::Ime(Ime::Commit(text)) => self.on_ime_commit(text),
             // Lifts are not delivered once the window loses focus.
             WindowEvent::Focused(focused) => self.on_focus(focused),
+            // What winit sends for every change of the device's configuration on Android.
+            WindowEvent::ScaleFactorChanged { .. } => self.on_configuration_changed(),
             WindowEvent::Resized(size) => {
                 self.on_resize(size);
                 if let Some(presenter) = &self.presenter {
@@ -630,8 +723,10 @@ impl ApplicationHandler for MobileApp {
                     if let Some(presenter) = &mut self.presenter {
                         presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
                         let (width, height) = self.screen;
-                        // The settings modal is the only thing drawn over the library.
-                        let layer = self.session.is_open().then(|| {
+                        // The settings modal is the only thing drawn over the library; closed, it
+                        // and the layer a game left behind hold nothing.
+                        self.session.release_frames();
+                        let layer = self.session.freezes_game().then(|| {
                             self.session.compose(
                                 width,
                                 height,
@@ -653,6 +748,11 @@ impl ApplicationHandler for MobileApp {
     /// Runs the ticks that are due, requests a redraw if any ran, and sleeps
     /// until the next one. With no window the loop just waits for `Resumed`.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // First: a destroyed activity has no window left.
+        if self.ends_with_activity() {
+            event_loop.exit();
+            return;
+        }
         if self.presenter.is_none() {
             event_loop.set_control_flow(self.background_flow());
             return;
@@ -697,7 +797,7 @@ impl ApplicationHandler for MobileApp {
             let animating = self.session.is_animating();
             // Taken every turn, whatever the other reasons: a request is never left for later.
             let dirty = std::mem::take(&mut self.overlay_dirty);
-            let session_open = self.session.is_open();
+            let session_open = self.session.freezes_game();
             if report.ticks > 0 || dirty || animating || (session_open && dirty) {
                 presenter.window.request_redraw();
             }

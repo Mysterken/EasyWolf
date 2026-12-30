@@ -111,6 +111,14 @@ pub enum VectorIcon {
     ChevronRight,
     /// A speaker cone with sound arcs.
     Volume,
+    /// A bookmark's outline.
+    Bookmark,
+    /// A speech bubble with two lines.
+    Messages,
+    /// Two right-pointing triangles.
+    FastForward,
+    /// A right-pointing triangle against a bar.
+    Skip,
 }
 
 /// A drawable RGBA surface the size of the window. Every write is clipped to it.
@@ -447,6 +455,10 @@ impl<'a> OverlayCanvas<'a> {
                     VectorIcon::ChevronLeft => sd_chevron(lx, ly, half * 0.65, stroke, true),
                     VectorIcon::ChevronRight => sd_chevron(lx, ly, half * 0.65, stroke, false),
                     VectorIcon::Volume => sd_volume(lx, ly, half * 0.85, stroke),
+                    VectorIcon::Bookmark => sd_lines(lx, ly, half, stroke, &BOOKMARK),
+                    VectorIcon::Messages => sd_lines(lx, ly, half, stroke, &MESSAGES),
+                    VectorIcon::FastForward => sd_lines(lx, ly, half, stroke, &FAST_FORWARD),
+                    VectorIcon::Skip => sd_lines(lx, ly, half, stroke, &SKIP),
                 };
                 // No coverage is no alpha.
                 let coverage = (0.5 - dist).clamp(0.0, 1.0);
@@ -857,6 +869,59 @@ fn sd_reset(px: f64, py: f64, radius: f64, stroke: f64) -> f64 {
     ring.min(sd_triangle(px, py, tip, left, right))
 }
 
+/// A line of an icon drawn with strokes, from and to, in units of half its square.
+type Stroke = ((f64, f64), (f64, f64));
+
+const BOOKMARK: [Stroke; 5] = [
+    ((-0.55, -0.8), (0.55, -0.8)),
+    ((0.55, -0.8), (0.55, 0.8)),
+    ((0.55, 0.8), (0.0, 0.4)),
+    ((0.0, 0.4), (-0.55, 0.8)),
+    ((-0.55, 0.8), (-0.55, -0.8)),
+];
+
+const MESSAGES: [Stroke; 7] = [
+    ((-0.8, -0.7), (0.8, -0.7)),
+    ((0.8, -0.7), (0.8, 0.45)),
+    ((0.8, 0.45), (-0.45, 0.45)),
+    ((-0.45, 0.45), (-0.8, 0.8)),
+    ((-0.8, 0.8), (-0.8, -0.7)),
+    ((-0.4, -0.3), (0.4, -0.3)),
+    ((-0.4, 0.08), (0.15, 0.08)),
+];
+
+const FAST_FORWARD: [Stroke; 6] = [
+    ((-0.8, -0.55), (-0.05, 0.0)),
+    ((-0.05, 0.0), (-0.8, 0.55)),
+    ((-0.8, 0.55), (-0.8, -0.55)),
+    ((0.1, -0.55), (0.85, 0.0)),
+    ((0.85, 0.0), (0.1, 0.55)),
+    ((0.1, 0.55), (0.1, -0.55)),
+];
+
+const SKIP: [Stroke; 4] = [
+    ((-0.6, -0.6), (0.3, 0.0)),
+    ((0.3, 0.0), (-0.6, 0.6)),
+    ((-0.6, 0.6), (-0.6, -0.6)),
+    ((0.65, -0.6), (0.65, 0.6)),
+];
+
+/// The distance to the nearest of `lines`, drawn `stroke` wide in a square of half side `half`.
+fn sd_lines(x: f64, y: f64, half: f64, stroke: f64, lines: &[Stroke]) -> f64 {
+    let nearest = lines.iter().fold(f64::MAX, |nearest, &(from, to)| {
+        let (ax, ay, bx, by) = (from.0 * half, from.1 * half, to.0 * half, to.1 * half);
+        let (dx, dy) = (bx - ax, by - ay);
+        let length = dx * dx + dy * dy;
+        let along = if length > 0.0 {
+            (((x - ax) * dx + (y - ay) * dy) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        nearest.min((x - ax - along * dx).hypot(y - ay - along * dy))
+    });
+    nearest - stroke / 2.0
+}
+
 /// A speaker of half-height about `h` with two sound arcs.
 fn sd_volume(px: f64, py: f64, h: f64, stroke: f64) -> f64 {
     let magnet = sd_box(px, py, (-0.62 * h, 0.0), (0.22 * h, 0.28 * h));
@@ -1102,6 +1167,9 @@ pub fn render_hud(
         text_y = text_y.saturating_add_unsigned((GLYPH_SIZE + HUD_LINE_GAP) * scale);
     }
 }
+
+mod strokes;
+pub use strokes::Segment;
 
 #[cfg(test)]
 mod tests;

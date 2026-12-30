@@ -7,9 +7,9 @@
 use std::collections::BTreeMap;
 
 use crate::settings::{
-    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, KEY_CODE, PadLayout,
-    PlayerSettings, PortraitPosition, ScaleMode, SettingText, TapDashMode, ThemeMode, UiSize,
-    VsyncMode, is_plain_file_name, parse_flag,
+    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, KEY_CODE,
+    MenuLanguage, PadLayout, PlayerSettings, PortraitPosition, ScaleMode, SettingText, TapDashMode,
+    ThemeMode, UiSize, VsyncMode, is_plain_file_name, parse_flag,
 };
 
 /// What kind of value a setting takes.
@@ -43,6 +43,7 @@ const SETTINGS: &[(&str, Kind)] = &[
     ("pad_opacity", Kind::Decimal),
     ("pad_scale", Kind::Decimal),
     ("left_handed", Kind::Flag),
+    ("button_layout", Kind::Word(names::<ButtonLayout>)),
     ("haptics", Kind::Flag),
     ("pad_confirm_cancel_swap", Kind::Flag),
     ("key_confirm", Kind::KeyCode),
@@ -68,6 +69,7 @@ const SETTINGS: &[(&str, Kind)] = &[
     ("camera_smoothing", Kind::Word(names::<CameraSmoothing>)),
     ("ui_scale", Kind::UiScale),
     ("theme_mode", Kind::Word(names::<ThemeMode>)),
+    ("menu_language", Kind::Word(names::<MenuLanguage>)),
     ("portrait_position", Kind::Word(names::<PortraitPosition>)),
     ("vsync_mode", Kind::Word(names::<VsyncMode>)),
     ("master_volume", Kind::Count),

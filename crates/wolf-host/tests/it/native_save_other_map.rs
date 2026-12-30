@@ -97,7 +97,7 @@ fn check_engine_fields(run: &Run, other: u32) {
     let text = |t: &wolf_core::native_stream::RawText| t.text(encoding);
     assert_eq!(
         text(&stream.map.tileset_chip),
-        host.tileset.base_tileset_file.as_str()
+        host.tileset().base_tileset_file.as_str()
     );
     assert_eq!(
         stream
@@ -106,7 +106,7 @@ fn check_engine_fields(run: &Run, other: u32) {
             .iter()
             .map(text)
             .collect::<Vec<_>>(),
-        host.tileset
+        host.tileset()
             .auto_tile_files
             .iter()
             .map(|file| file.as_str().to_owned())
@@ -114,7 +114,7 @@ fn check_engine_fields(run: &Run, other: u32) {
     );
     assert_eq!(
         stream.map.tag_table,
-        host.tileset
+        host.tileset()
             .passability_flags
             .iter()
             .map(|f| f.cast_signed())

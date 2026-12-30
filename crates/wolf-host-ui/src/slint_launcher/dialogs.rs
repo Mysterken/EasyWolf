@@ -2,6 +2,9 @@
 //! the confirmations, the back key, and the search text input.
 
 use super::*;
+use crate::slint_ui::{SaveRow, SheetKeys};
+use slint::{ModelRc, VecModel};
+use wolf_text::tr;
 
 impl SlintLauncher {
     /// The controller's confirm button: it answers the sheet or the question that is up with its
@@ -9,19 +12,13 @@ impl SlintLauncher {
     /// focus, or opens the sheet of an archive to install. A question whose main button deletes
     /// something is not answered: that stays a touch. True when it did something.
     pub fn press_primary(&mut self) -> bool {
+        if self.sheet_has_keys() {
+            self.press_sheet();
+            return true;
+        }
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
-        if ui.get_action_open() {
-            let item = ui.get_action_item();
-            let Some(at) = place(item.id) else {
-                return false;
-            };
-            events.push(if item.is_installable {
-                LauncherUiEvent::InstallGame(at)
-            } else {
-                LauncherUiEvent::Launch(at)
-            });
-        } else if ui.get_shared_ask_open() {
+        if ui.get_shared_ask_open() {
             ui.set_shared_ask_open(false);
             events.push(LauncherUiEvent::AllowSharedFolder);
         } else if ui.get_post_extract_archive_open() {
@@ -30,6 +27,12 @@ impl SlintLauncher {
             events.push(LauncherUiEvent::KeepArchive);
         } else if self.has_dialog() {
             return false;
+        } else if self.update_focus > 0 {
+            events.push(if self.update_focus == 1 {
+                LauncherUiEvent::ViewUpdate
+            } else {
+                LauncherUiEvent::DismissUpdate
+            });
         } else {
             drop(events);
             let Some(at) = self.activate_focused() else {
@@ -103,6 +106,7 @@ impl SlintLauncher {
     /// Keeps the focus on a card that is shown: the first when there was none, the last when the
     /// cards got fewer.
     pub(super) fn keep_focus(&mut self) {
+        self.leave_update();
         let count = self.shown_count();
         let at = if count == 0 {
             -1
@@ -111,6 +115,80 @@ impl SlintLauncher {
         };
         self.focused = at;
         self.ui.set_focused_index(at);
+    }
+
+    /// Whether the menu of a right click is up.
+    pub fn menu_is_open(&self) -> bool {
+        self.ui.get_menu_open()
+    }
+
+    /// The panel of the menu in window pixels: `(x, y, width, height)`.
+    pub fn menu_rect(&self) -> (i32, i32, i32, i32) {
+        let ui = &self.ui;
+        // Window coordinates are far inside an `i32`.
+        #[allow(clippy::cast_possible_truncation)]
+        let px = |logical: f32| (logical * self.scale).round() as i32;
+        (
+            px(ui.get_menu_x()),
+            px(ui.get_menu_y()),
+            px(ui.get_menu_w()),
+            px(ui.get_menu_h()),
+        )
+    }
+
+    /// Opens the details sheet of the game under the focus. False when there is none, or it is
+    /// an archive to unpack first, or something is already up or being typed.
+    pub fn open_focused_details(&mut self) -> bool {
+        let Some(at) = self.focused_for_key() else {
+            return false;
+        };
+        if self.games.get(at).is_none_or(|game| game.installable) {
+            return false;
+        }
+        self.set_action_game(at);
+        self.ui.invoke_open_edit();
+        self.fresh = true;
+        true
+    }
+
+    /// Asks whether to remove the game under the focus. False as [`Self::open_focused_details`].
+    pub fn ask_focused_remove(&mut self) -> bool {
+        let Some(at) = self.focused_for_key() else {
+            return false;
+        };
+        self.set_action_game(at);
+        self.ui.set_confirm_item(self.ui.get_action_item());
+        self.ui.set_confirm_remove_open(true);
+        self.fresh = true;
+        true
+    }
+
+    fn focused_for_key(&self) -> Option<usize> {
+        if self.has_dialog() || self.wants_text_input() {
+            return None;
+        }
+        self.activate_focused()
+    }
+
+    /// Opens the search and puts the cursor in it. False with no game to search, or with
+    /// something up or being typed.
+    pub fn open_search(&mut self) -> bool {
+        if self.has_dialog() || self.wants_text_input() || self.ui.get_library_count() == 0 {
+            return false;
+        }
+        self.ui.invoke_open_search();
+        self.fresh = true;
+        true
+    }
+
+    /// Whether the game sheet offers the saves of its game.
+    pub fn saves_shown_on_sheet(&self) -> bool {
+        self.ui.get_sheet_saves_shown()
+    }
+
+    /// Whether the game sheet offers the patches of its game.
+    pub fn patches_shown_on_sheet(&self) -> bool {
+        self.ui.get_sheet_patches_shown()
     }
 
     /// Says whether the work shown can be cancelled: its cancel button shows only then. Taking
@@ -153,7 +231,7 @@ impl SlintLauncher {
         match message {
             Some(text) => {
                 self.texts.message = text.to_owned();
-                self.ui.set_message(self.label(text, 13.0, WHITE));
+                self.ui.set_message(self.label(text, 13.0));
                 self.ui.set_has_message(true);
             }
             None => {
@@ -163,20 +241,63 @@ impl SlintLauncher {
         }
     }
 
-    /// Opens the saves section of the game sheet for game `game` (an index of the list) with what it
-    /// says of them.
-    pub fn show_saves(&mut self, game: usize, summary: &str, can_undo: bool) {
+    /// Loads the saves of game `game` (an index of the list) into its sheet, opening the sheet on
+    /// them when it is not up. [`Self::set_saves`] says what they are.
+    pub fn show_saves(&mut self, game: usize, can_undo: bool) {
+        self.sheet_on_tab(0);
         self.set_action_game(game);
         self.ui.set_import_saves_open(false);
-        self.ui.set_saves_summary(SharedString::from(summary));
         self.ui.set_saves_can_undo(can_undo);
         self.ui.set_saves_game(index(game));
+        self.fresh = true;
     }
 
-    /// Replaces what the saves sheet says, as the saves changed.
-    pub fn update_saves(&mut self, summary: &str, can_undo: bool) {
-        self.ui.set_saves_summary(SharedString::from(summary));
+    /// Says whether there is an import of saves to undo, as the saves changed.
+    pub fn update_saves(&mut self, can_undo: bool) {
         self.ui.set_saves_can_undo(can_undo);
+    }
+
+    /// Says whether the game sheet offers a home screen shortcut.
+    pub fn set_home_shortcuts_available(&mut self, available: bool) {
+        self.ui.set_home_shortcuts_available(available);
+    }
+
+    /// Lists the saves of the sheet's game. A question about a copy closes: the list it pointed
+    /// into changed.
+    pub fn set_saves(&mut self, saves: &SavesShown) {
+        let rows: Vec<SaveRow> = saves
+            .rows
+            .iter()
+            .map(|row| SaveRow {
+                name: SharedString::from(row.name.as_str()),
+                when: SharedString::from(row.when.as_str()),
+                newest: row.newest,
+                copies: ModelRc::new(VecModel::from(
+                    row.copies
+                        .iter()
+                        .map(|copy| SaveCopy {
+                            when: SharedString::from(copy.when.as_str()),
+                            at: index(copy.at),
+                        })
+                        .collect::<Vec<_>>(),
+                )),
+            })
+            .collect();
+        let opens = saves
+            .rows
+            .iter()
+            .position(|row| row.newest && !row.copies.is_empty());
+        self.ui.set_saves(ModelRc::new(VecModel::from(rows)));
+        self.ui.set_newest_save_row(opens.map_or(-1, index));
+        self.ui.set_saves_can_export(saves.can_export);
+        self.ui.set_sheet_asked(-1);
+        self.saves = saves.clone();
+        self.fresh = true;
+    }
+
+    /// The saves the sheet lists.
+    pub fn saves(&self) -> &SavesShown {
+        &self.saves
     }
 
     /// The game whose saves sheet is up.
@@ -184,8 +305,10 @@ impl SlintLauncher {
         place(self.ui.get_saves_game())
     }
 
-    /// Opens the patches section of the game sheet for game `game` with `patches`, the top one first.
+    /// Loads the patches of game `game` into its sheet, the top one first, opening the sheet on
+    /// them when it is not up.
     pub fn show_patches(&mut self, game: usize, patches: &[PatchData]) {
+        self.sheet_on_tab(1);
         self.set_action_game(game);
         self.ui.set_add_patch_open(false);
         self.ui.set_confirm_remove_patch(-1);
@@ -219,13 +342,39 @@ impl SlintLauncher {
     /// `name`: the answer comes as [`LauncherUiEvent::ConfirmSavesImport`] or
     /// [`LauncherUiEvent::DeclineSavesImport`].
     pub fn ask_import_saves(&mut self, files: usize, name: &str) {
-        let title = format!(
-            "Replace {} {} with the saves from {name}?",
-            files,
-            if files == 1 { "file" } else { "files" }
+        let title = if files == 1 {
+            tr::dialogs_replace_file_question(name)
+        } else {
+            tr::dialogs_replace_files_question(files, name)
+        };
+        self.ask_saves_question(
+            title,
+            tr::dialogs_saves_backup_note(),
+            (tr::dialogs_cancel(), tr::dialogs_replace()),
         );
-        self.ui
-            .set_confirm_saves_title(self.label(&title, 17.0, self.text_color()));
+    }
+
+    /// Asks whether to import the `files` saves the game came with: the answer comes as
+    /// [`LauncherUiEvent::ConfirmSavesImport`] or [`LauncherUiEvent::DeclineSavesImport`].
+    pub fn ask_own_saves(&mut self, files: usize) {
+        let title = if files == 1 {
+            tr::dialogs_own_save_question().to_owned()
+        } else {
+            tr::dialogs_own_saves_question(files)
+        };
+        let note = if files == 1 {
+            tr::dialogs_own_save_note()
+        } else {
+            tr::dialogs_own_saves_note()
+        };
+        self.ask_saves_question(title, note, (tr::dialogs_not_now(), tr::dialogs_import()));
+    }
+
+    fn ask_saves_question(&mut self, title: String, detail: &str, buttons: (&str, &str)) {
+        self.ui.set_confirm_saves_detail(detail.into());
+        self.ui.set_confirm_saves_keep(buttons.0.into());
+        self.ui.set_confirm_saves_accept(buttons.1.into());
+        self.ui.set_confirm_saves_title(self.label(&title, 17.0));
         self.texts.confirm_saves_title = title;
         self.ui.set_confirm_saves_open(true);
     }
@@ -235,14 +384,14 @@ impl SlintLauncher {
     /// [`LauncherUiEvent::DeleteArchive`] or [`LauncherUiEvent::KeepArchive`].
     pub fn ask_delete_archive(&mut self, title: &str, archive: &str) {
         self.ui
-            .set_post_extract_heading(SharedString::from("Game Installed!"));
+            .set_post_extract_heading(SharedString::from(tr::dialogs_game_installed()));
         self.ask_delete_archive_sheet(title, archive);
     }
 
     /// [`Self::ask_delete_archive`] for a `.zip` that was unpacked in place ("Game Extracted!").
     pub fn ask_delete_zip(&mut self, title: &str, archive: &str) {
         self.ui
-            .set_post_extract_heading(SharedString::from("Game Extracted!"));
+            .set_post_extract_heading(SharedString::from(tr::dialogs_game_extracted()));
         self.ask_delete_archive_sheet(title, archive);
     }
 
@@ -252,8 +401,7 @@ impl SlintLauncher {
     /// [`LauncherUiEvent::DuplicateReplace`].
     pub fn ask_duplicate(&mut self, message: &str, exact: bool, can_replace: bool) {
         self.texts.duplicate_message = message.to_owned();
-        self.ui
-            .set_duplicate_message(self.label(message, 13.0, self.text_color()));
+        self.ui.set_duplicate_message(self.label(message, 13.0));
         self.ui.set_duplicate_exact(exact);
         self.ui.set_duplicate_can_replace(can_replace);
         self.ui.set_duplicate_open(true);
@@ -262,8 +410,7 @@ impl SlintLauncher {
 
     pub(super) fn ask_delete_archive_sheet(&mut self, title: &str, archive: &str) {
         let quoted = format!("'{title}'");
-        self.ui
-            .set_post_extract_title(self.label(&quoted, 14.0, self.text_color()));
+        self.ui.set_post_extract_title(self.label(&quoted, 14.0));
         self.texts.post_extract_game = title.to_owned();
         self.ui
             .set_post_extract_archive_path(SharedString::from(archive));
@@ -277,9 +424,10 @@ impl SlintLauncher {
         if self.has_dialog() {
             return;
         }
-        self.ui.set_shared_ask_text(SharedString::from(format!(
-            "EasyWolf can keep your games in {games_dir} so you can copy and patch them with a file manager. Allow access?"
-        )));
+        self.ui
+            .set_shared_ask_text(SharedString::from(tr::dialogs_shared_folder_question(
+                games_dir,
+            )));
         self.ui.set_shared_ask_open(true);
     }
 
@@ -289,13 +437,12 @@ impl SlintLauncher {
         self.ui.get_play_row_text().to_string()
     }
 
-    /// Whether the game sheet shows the rows of the settings, the saves and the patches.
+    /// Whether the game sheet shows the saves and the patches of its game.
     #[cfg(test)]
-    pub(super) fn sheet_rows_shown(&self) -> (bool, bool, bool) {
+    pub(super) fn sheet_parts_shown(&self) -> (bool, bool) {
         (
-            self.ui.get_game_settings_row_shown(),
-            self.ui.get_saves_row_shown(),
-            self.ui.get_patches_row_shown(),
+            self.ui.get_sheet_saves_shown(),
+            self.ui.get_sheet_patches_shown(),
         )
     }
 
@@ -309,6 +456,7 @@ impl SlintLauncher {
     pub fn has_dialog(&self) -> bool {
         let ui = &self.ui;
         ui.get_action_open()
+            || ui.get_menu_open()
             || ui.get_confirm_remove_open()
             || ui.get_add_open()
             || ui.get_options_open()
@@ -335,8 +483,6 @@ impl SlintLauncher {
             ui.get_edit_open(),
             ui.get_export_open(),
             ui.get_drop_open(),
-            ui.get_saves_game() >= 0,
-            ui.get_patches_game() >= 0,
             ui.get_confirm_saves_open(),
             ui.get_shared_ask_open(),
             ui.get_post_extract_archive_open(),
@@ -367,6 +513,11 @@ impl SlintLauncher {
         self.cues.take()
     }
 
+    /// The note under the question about saves that is up.
+    pub fn saves_note(&self) -> String {
+        self.ui.get_confirm_saves_detail().to_string()
+    }
+
     /// The words of the question or sheet that is up, empty when none has any: what the player is
     /// asked, the removal's note, or where the games are kept on the add sheet.
     pub fn dialog_text(&self) -> String {
@@ -376,10 +527,7 @@ impl SlintLauncher {
         } else if ui.get_confirm_saves_open() {
             self.texts.confirm_saves_title.clone()
         } else if ui.get_post_extract_archive_open() {
-            format!(
-                "'{}' is installed and ready to play. Delete the original archive file to free storage space?",
-                self.texts.post_extract_game
-            )
+            tr::dialogs_installed_delete_archive_question(&self.texts.post_extract_game)
         } else if ui.get_shared_ask_open() {
             ui.get_shared_ask_text().to_string()
         } else if ui.get_confirm_remove_open() {
@@ -394,9 +542,20 @@ impl SlintLauncher {
     /// The Back key: closes the sheet that is up, or asks to cancel the work that runs. False
     /// when the library shows alone, so that Back leaves the app.
     pub fn back(&mut self) -> bool {
+        (!self.has_dialog() && self.leave_update()) || self.close_top()
+    }
+
+    /// Closes the menu, sheet or question that is on top. True when one was.
+    fn close_top(&mut self) -> bool {
+        if self.close_in_sheet() {
+            self.fresh = true;
+            return true;
+        }
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
-        if ui.get_duplicate_open() {
+        if ui.get_menu_open() {
+            ui.set_menu_open(false);
+        } else if ui.get_duplicate_open() {
             ui.set_duplicate_open(false);
             events.push(LauncherUiEvent::DuplicateCancel);
         } else if ui.get_confirm_saves_open() {
@@ -421,14 +580,6 @@ impl SlintLauncher {
             ui.set_confirm_remove_patch(-1);
         } else if ui.get_confirm_remove_open() {
             ui.set_confirm_remove_open(false);
-        } else if ui.get_add_patch_open() && ui.get_patches_game() >= 0 {
-            ui.set_add_patch_open(false);
-        } else if ui.get_import_saves_open() && ui.get_saves_game() >= 0 {
-            ui.set_import_saves_open(false);
-        } else if ui.get_saves_game() >= 0 {
-            ui.set_saves_game(-1);
-        } else if ui.get_patches_game() >= 0 {
-            ui.set_patches_game(-1);
         } else if ui.get_add_open() {
             ui.set_add_open(false);
         } else if ui.get_options_open() {
@@ -448,12 +599,48 @@ impl SlintLauncher {
         true
     }
 
+    /// Closes what is on top of the game sheet's content, then the sheet itself, when none of
+    /// the questions that lie over a sheet is up. True when something was closed.
+    fn close_in_sheet(&self) -> bool {
+        let ui = &self.ui;
+        let covered = ui.get_menu_open()
+            || ui.get_duplicate_open()
+            || ui.get_confirm_saves_open()
+            || ui.get_post_extract_archive_open()
+            || ui.get_shared_ask_open()
+            || ui.get_export_open()
+            || ui.get_drop_open()
+            || ui.get_edit_open()
+            || ui.get_confirm_remove_patch() >= 0
+            || ui.get_confirm_remove_open();
+        if covered {
+            return false;
+        }
+        if ui.get_add_patch_open() && ui.get_patches_game() >= 0 {
+            ui.set_add_patch_open(false);
+        } else if ui.get_import_saves_open() && ui.get_saves_game() >= 0 {
+            ui.set_import_saves_open(false);
+        } else if ui.global::<SheetKeys<'_>>().get_menu_patch() >= 0 {
+            ui.global::<SheetKeys<'_>>().set_menu_patch(-1);
+        } else if ui.get_sheet_asked() >= 0 {
+            ui.set_sheet_asked(-1);
+        } else if ui.get_saves_game() >= 0 || ui.get_patches_game() >= 0 {
+            ui.set_saves_game(-1);
+            ui.set_patches_game(-1);
+            ui.set_action_open(false);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// What the player pressed since the last call.
     pub fn take_events(&mut self) -> Vec<LauncherUiEvent> {
         let mut events = std::mem::take(&mut *self.events.borrow_mut());
         self.cues.extend(events.iter().filter_map(cue_of));
         self.apply_search();
         // The details sheet coming up is one event, however long it stays.
+        self.announce_sheet(&mut events);
         let editing = self.ui.get_edit_open();
         if editing && !self.details_announced {
             self.details_announced = true;

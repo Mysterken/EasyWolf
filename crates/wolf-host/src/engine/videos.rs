@@ -9,16 +9,16 @@
 //! video hands over its planes instead, which the renderer converts to RGB as
 //! it draws them; the picture's texture then keeps only the video's size, and
 //! its pixels are converted when something on the CPU reads them
-//! ([`EngineHost::sync_video_textures`]).
+//! (`sync_video_textures`).
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::video_worker::{AsyncVideoPlayer, Poll};
 use super::*;
-use crate::video::{DecodedVideoAudio, Video, VideoPlayer};
 use std::sync::Arc;
 use wolf_core::picture_effect::VideoPlayback;
 use wolf_core::{VideoAudio, VideoAudioClip, VideoAudioState};
 use wolf_render::{TextureStream, YuvFrame, yuv};
+use wolf_video::{DecodedVideoAudio, Video, VideoPlayer};
 
 /// System variable holding the game's sound effect volume in percent, which scales the volume
 /// of a video's own sound.
@@ -71,6 +71,9 @@ struct VideoRequest {
     /// A seek of command 290 type 19, in milliseconds, not carried out yet.
     seek_ms: Option<i32>,
 }
+
+/// The units of a video's clock in a millisecond ([`VideoPlayer::clock_units`]).
+const CLOCK_UNITS_PER_MS: u64 = 6000;
 
 /// Whether a video repeats: Game.exe loops the files named `..._loop.ext`.
 fn loops(file: &str) -> bool {
@@ -317,6 +320,27 @@ impl Videos {
         self.audio_probed.clear();
     }
 
+    /// Where each video is, in 1/6000 ms, by file name.
+    pub(super) fn places(&self) -> Vec<(String, u64)> {
+        let units = |units: u128| u64::try_from(units).unwrap_or(u64::MAX);
+        let mut places: Vec<(String, u64)> = self
+            .players
+            .iter()
+            .map(|(file, player)| (file.clone(), units(player.clock_units())))
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // A worker's player tells its position in whole milliseconds.
+            let positions = self.positions.borrow();
+            places.extend(self.async_players.keys().filter_map(|file| {
+                let ms = u64::try_from(*positions.get(file)?).unwrap_or(0);
+                Some((file.clone(), ms.saturating_mul(CLOCK_UNITS_PER_MS)))
+            }));
+        }
+        places.sort();
+        places
+    }
+
     /// The sound track of the playing video `file`, once, when it has one.
     fn take_clip(&mut self, file: &str) -> Option<VideoAudioClip> {
         if let Some(player) = self.players.get(file) {
@@ -446,14 +470,14 @@ impl EngineHost {
     /// Brings the textures of [`Self::picture_textures`] up to the frames their videos show. A
     /// video the GPU draws from its planes converts them to RGB only here; every other texture
     /// is current already.
-    pub fn sync_video_textures(&mut self) {
+    pub(crate) fn sync_video_textures(&mut self) {
         let files: Vec<String> = self.videos.planes.keys().cloned().collect();
         for file in files {
             self.sync_video_texture(&file);
         }
     }
 
-    /// [`Self::sync_video_textures`] for the video `file`.
+    /// `sync_video_textures` for the video `file`.
     fn sync_video_texture(&mut self, file: &str) {
         let Some(picture) = self
             .videos
@@ -566,6 +590,46 @@ impl EngineHost {
         #[cfg(not(target_arch = "wasm32"))]
         self.step_async_videos(&fresh, &requests);
         self.forward_video_audio(&requests);
+    }
+
+    /// Puts the videos back where [`Videos::places`] read them: what plays now is dropped,
+    /// and each video of `saved` a restored picture shows starts again at its place.
+    pub(super) fn restore_videos(&mut self, saved: &[(String, u64)]) {
+        for file in self.videos.playing() {
+            self.videos.stop(&file, self.audio.as_ref());
+            self.bilinear_cache.get_mut().invalidate(&file);
+            self.filtered_pictures.invalidate(&file);
+        }
+        self.videos.positions.borrow_mut().clear();
+        let Some(files) = self.files.clone() else {
+            return;
+        };
+        let mut requests = self.video_requests();
+        requests.retain(|file, _| saved.iter().any(|(saved, _)| saved == file));
+        self.start_new_videos(files.as_ref(), &requests);
+        for (file, units) in saved {
+            let ms = i32::try_from(units / CLOCK_UNITS_PER_MS).unwrap_or(i32::MAX);
+            let planar = self.wants_planar_video();
+            let frame = match self.videos.players.get_mut(file) {
+                Some(player) => {
+                    player.set_clock_units(u128::from(*units));
+                    player_frame(player, &mut self.videos.spare, planar)
+                }
+                None => None,
+            };
+            if let Some(frame) = frame {
+                for replaced in self.show_video_frame(file, frame).into_iter().flatten() {
+                    self.videos.spare.recycle_frame(replaced);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(player) = self.videos.async_players.get_mut(file) {
+                player.seek_ms(ms);
+            }
+            if requests.contains_key(file) {
+                self.videos.positions.borrow_mut().insert(file.clone(), ms);
+            }
+        }
     }
 
     /// Starts the videos in `requests` that do not play yet, on a worker thread or here; the

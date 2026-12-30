@@ -7,6 +7,7 @@ use wolf_host::custom_controls::{ButtonBehavior, ButtonShape};
 
 use super::*;
 use crate::input::PadItemKind;
+use wolf_host_ui::PresetCard;
 
 const LANDSCAPE: (u32, u32) = (2400, 1080);
 const PORTRAIT: (u32, u32) = (1080, 2400);
@@ -40,6 +41,8 @@ fn setup(stored: Option<OrientationLayout>) -> EditorSetup {
         screen: LANDSCAPE,
         game_keys: Vec::new(),
         preset_dir: None,
+        preset: TouchPreset::Automatic,
+        walk_by_tap_locked_off: false,
     }
 }
 
@@ -642,28 +645,117 @@ fn deleting_removes_the_selected_control() {
     );
 }
 
+/// The preset cards of the chooser.
+fn cards(editor: &mut TouchEditor) -> Vec<PresetCard> {
+    editor.event(EditorEvent::Presets);
+    let cards = popup(editor).cards;
+    editor.event(EditorEvent::Dismiss);
+    cards
+}
+
+fn choose(editor: &mut TouchEditor, preset: TouchPreset) {
+    editor.event(EditorEvent::Presets);
+    editor.event(EditorEvent::Pick(
+        TouchPreset::ALL.iter().position(|p| *p == preset).unwrap(),
+    ));
+}
+
 #[test]
-fn a_builtin_preset_replaces_the_layout_and_auto_gives_the_games_own_back() {
+fn a_preset_changes_the_controls_and_is_marked_until_one_is_moved() {
     let mut editor = editor();
-    editor.event(EditorEvent::Presets);
-    let items = editor.chrome().popup.unwrap().items;
-    assert_eq!(
-        items[..4],
-        ["Auto", "Classic RPG", "Action / Horror", "Touch First"]
-    );
-    assert_eq!(items.last().map(String::as_str), Some("Save as Preset"));
-    editor.event(EditorEvent::Pick(3));
-    assert_eq!(
-        editor.pad().items().len(),
-        2,
-        "Touch First: Confirm and Cancel"
-    );
+    let marked = |editor: &mut TouchEditor| -> Vec<bool> {
+        cards(editor).iter().map(|card| card.chosen).collect()
+    };
+    assert_eq!(marked(&mut editor), [true, false, false, false]);
+
+    choose(&mut editor, TouchPreset::Simple);
+    assert_eq!(editor.pad().items().len(), 3, "the pad, Z and X");
+    assert_eq!(editor.preset(), TouchPreset::Simple);
+    assert_eq!(editor.result(), None, "its places are the standard ones");
+    assert_eq!(marked(&mut editor), [false, true, false, false]);
+
+    choose(&mut editor, TouchPreset::TapToWalk);
     assert!(editor.pad().dpad().is_none());
-    assert!(editor.result().is_some());
-    editor.event(EditorEvent::Presets);
-    editor.event(EditorEvent::Pick(0));
+    assert_eq!(editor.pad().items().len(), 2);
+
+    let confirm = button_id(&editor, ControlTarget::Confirm);
+    let from = centre(&editor, confirm);
+    drag(&mut editor, from, (from.0 - 200.0, from.1 - 200.0));
+    assert!(editor.result().is_some(), "the layout is the player's now");
+    assert_eq!(
+        editor.preset(),
+        TouchPreset::TapToWalk,
+        "still walked by tapping"
+    );
+    assert_eq!(marked(&mut editor), [false; 4]);
+
+    choose(&mut editor, TouchPreset::Automatic);
     assert_eq!(editor.pad().items().len(), 5);
-    assert_eq!(editor.result(), None, "Auto clears the override");
+    assert_eq!(editor.result(), None);
+}
+
+#[test]
+fn a_dash_that_stays_on_is_a_toggle_once_the_layout_is_the_players() {
+    let mut editor = editor();
+    choose(&mut editor, TouchPreset::DashStaysOn);
+    let dash = editor
+        .pad()
+        .item(button_id(&editor, ControlTarget::Dash))
+        .unwrap()
+        .button();
+    assert_eq!(dash, Some((ControlTarget::Dash, ButtonBehavior::Toggle)));
+}
+
+#[test]
+fn the_presets_that_cannot_be_what_they_say_are_not_offered() {
+    let mut editor = TouchEditor::new(EditorSetup {
+        mode: PadMode::Three,
+        walk_by_tap_locked_off: true,
+        ..setup(None)
+    });
+    let shown = cards(&mut editor);
+    assert_eq!(
+        shown.iter().map(|card| card.enabled).collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
+    assert_eq!(shown[2].note, "This game has no dash");
+    choose(&mut editor, TouchPreset::DashStaysOn);
+    assert_eq!(editor.preset(), TouchPreset::Automatic);
+}
+
+#[test]
+fn each_picture_shows_where_that_preset_puts_the_controls_for_the_hand() {
+    let mut editor = TouchEditor::new(EditorSetup {
+        options: PadOptions {
+            left_handed: true,
+            confirm_right: true,
+            ..PadOptions::default()
+        },
+        ..setup(None)
+    });
+    let shown = cards(&mut editor);
+    let at = |card: &PresetCard, text: &str| {
+        let found = card.dots.iter().find(|dot| dot.text == text).unwrap();
+        (found.x, found.y)
+    };
+    for card in &shown[..3] {
+        let (z, x) = (at(card, "Z"), at(card, "X"));
+        assert!(
+            z.0 < 0.5 && x.0 < 0.5,
+            "left-handed: the buttons are on the left"
+        );
+        assert!(z.0 > x.0 && z.1 < x.1, "Confirm on the right of Cancel");
+    }
+    assert!(
+        !shown[3].dots.iter().any(|dot| dot.pad),
+        "Tap to walk has no pad"
+    );
+    assert!(
+        shown[2]
+            .dots
+            .iter()
+            .any(|dot| dot.text == "\u{2191}" && dot.filled)
+    );
 }
 
 #[test]
@@ -775,9 +867,12 @@ fn rotating_lets_go_of_a_selection_the_other_list_does_not_have() {
 
 #[test]
 fn a_stored_layout_is_what_the_editor_opens_on() {
-    let stored = wolf_host::custom_controls::BuiltInPreset::TouchFirst
-        .touch_layout(false)
-        .unwrap();
+    let stored = baseline_layout(
+        &PadOptions::default(),
+        PadMode::Two,
+        LANDSCAPE,
+        TouchPreset::Automatic,
+    );
     let editor = TouchEditor::new(setup(Some(stored.clone())));
     assert_eq!(editor.layout(), &stored);
     assert_eq!(editor.result(), Some(stored.sanitized()));
@@ -842,7 +937,8 @@ fn the_starting_layout_looks_like_the_standard_pad() {
         PadMode::Four,
     ] {
         for screen in [LANDSCAPE, PORTRAIT] {
-            let layout = baseline_layout(&PadOptions::default(), mode, screen);
+            let layout =
+                baseline_layout(&PadOptions::default(), mode, screen, TouchPreset::Automatic);
             let standard = pad_picture(screen, mode, None);
             let custom = pad_picture(screen, mode, Some(layout));
             // The layout keeps its offsets as `f32`, which rounds an edge pixel by one level.

@@ -8,6 +8,7 @@ Because EasyWolf parses untrusted binary files (`.dat`, `.mps`, `.wolf`, `.sav`)
 - **`fuzz_map`**: Fuzzes map bytecode, autotile layers, and event command argument buffers.
 - **`fuzz_save`**: Fuzzes save state deserializers, variable dumps, and picture record stacks.
 - **`fuzz_dx_archive`**: Fuzzes game package container headers and entry tables for bounds safety and panic resistance.
+- **`fuzz_savestate`**: Fuzzes the savestate reader, which must answer any bytes with an error and never a panic.
 
 ### Fast Smoke Testing (Stable Toolchain)
 Verify that all fuzz targets compile and execute cleanly on dummy buffers without requiring nightly:

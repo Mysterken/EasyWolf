@@ -823,7 +823,7 @@ pub const MAX_QUICK_KEYS: usize = 6;
 /// The first pad button a quick key is offered for: the touch pad shows buttons 1 to 3 (or 4).
 const QUICK_PAD_FIRST: u8 = 4;
 
-/// One key a touch player can hold from the Quick Actions edge pill.
+/// One key a touch player can hold from the quick bar island.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuickKey {
     /// The Sub key (key code 12), with Left Shift held for the keyboard device.
@@ -966,7 +966,7 @@ impl KeyRequirements {
         }
     }
 
-    /// The keys worth a button on the Quick Actions edge pill, at most [`MAX_QUICK_KEYS`], each
+    /// The keys worth a button on the quick bar island, at most [`MAX_QUICK_KEYS`], each
     /// once and always in the same order: Ctrl when the game reads either Ctrl key, Sub when it
     /// reads Sub, then its other named keyboard keys by `DirectInput` code and its pad buttons 4
     /// to 15 by number.

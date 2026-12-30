@@ -26,7 +26,7 @@ fn without_an_accent_the_overlay_keeps_its_own_colours() {
 fn an_accent_takes_the_place_of_the_blue() {
     let ink = Ink::of(&policy(ROSE));
     assert_eq!(ink.tab_top, Color::rgb(0xe1, 0x1d, 0x48));
-    // The pill is a little deeper at the bottom, and its label reads on it.
+    // The island is a little deeper at the bottom, and its label reads on it.
     assert!(ink.tab_bottom.r < ink.tab_top.r);
     assert_eq!(ink.on_tab, Color::rgb(0xf8, 0xfa, 0xfc));
     assert_eq!(ink.toggle_on, ink.tab_top);

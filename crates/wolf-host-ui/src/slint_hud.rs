@@ -27,7 +27,7 @@ use wolf_render::overlay::{
 use wolf_render::{Color, FontEngine, HudPanel, HudRow, HudSnapshot, HudTab, HudTone};
 
 use crate::slint_launcher::{cell_scale_for, is_embedded_text, text_art};
-use crate::slint_overlay::scale_for;
+use crate::slint_overlay::{island_scale, scale_for};
 use crate::slint_platform;
 use crate::slint_ui::{DeveloperHud, Env, HudCellData, HudRowData};
 
@@ -350,6 +350,7 @@ impl SlintHud {
             HudCorner::BottomRight => (far(window.0, size.0), far(window.1, size.1)),
         };
         self.origin = (origin.0.unwrap_or(0), origin.1.unwrap_or(0));
+        self.origin = below_the_handle(self.origin, size, window, corner);
         if self.panel {
             // The pill is redrawn part by part over what the buffer holds: start it empty.
             self.buffer.clear();
@@ -1048,6 +1049,27 @@ fn sync_rows(
     held.extend_from_slice(wanted);
     true
 }
+/// A top corner's pill at `origin` that reaches under the middle of the top edge, where the
+/// island's handle hangs, moves below the handle.
+fn below_the_handle(
+    origin: (i32, i32),
+    size: (u32, u32),
+    window: (u32, u32),
+    corner: HudCorner,
+) -> (i32, i32) {
+    if !matches!(corner, HudCorner::TopLeft | HudCorner::TopRight) {
+        return origin;
+    }
+    let scale = island_scale(window.0, window.1, 1.0);
+    let (half, height) = (pixels(32.0 * scale), pixels(32.0 * scale));
+    let middle = i64::from(window.0 / 2);
+    let left = i64::from(origin.0);
+    if left >= middle + i64::from(half) || left + i64::from(size.0) <= middle - i64::from(half) {
+        return origin;
+    }
+    (origin.0, i32::try_from(height).unwrap_or(origin.1))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -1124,6 +1146,29 @@ mod tests {
     }
 
     #[test]
+    fn a_top_corner_pill_that_reaches_the_middle_drops_below_the_islands_handle() {
+        let mut hud = SlintHud::new();
+        let bar = crate::quick_bar::QuickBar::new();
+        for window in [(780, 1688), (1688, 780), (1280, 720)] {
+            let scale = island_scale(window.0, window.1, 1.0);
+            let handle = bar.layout(window.0, window.1, scale, scale).handle;
+            for mode in [HudMode::Minimal, HudMode::Standard, HudMode::Detailed] {
+                for corner in [HudCorner::TopLeft, HudCorner::TopRight] {
+                    assert!(hud.show_pill(window, 1.0, mode, corner, &stats()));
+                    let pill = hud.bounds();
+                    let apart_x = pill.x + pill.width as i32 <= handle.x
+                        || handle.x + handle.width as i32 <= pill.x;
+                    let below = pill.y >= handle.y + handle.height as i32;
+                    assert!(
+                        apart_x || below,
+                        "{window:?} {mode:?} {corner:?}: {pill:?} {handle:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_pill_is_as_large_as_its_mode_and_sits_in_its_corner() {
         let mut hud = SlintHud::new();
         let window = (1280, 720);
@@ -1137,9 +1182,16 @@ mod tests {
             let bounds = hud.bounds();
             assert_eq!(bounds.width, pixels(width * scale), "{mode:?}");
             assert_eq!(bounds.height, pixels(height * scale), "{mode:?}");
+            // The detailed pill reaches the middle here, so it sits below the island's handle.
+            let top = if mode == HudMode::Detailed {
+                pixels(32.0 * island_scale(window.0, window.1, 1.0))
+            } else {
+                pixels(12.0 * scale)
+            };
             assert_eq!(
                 (bounds.x, bounds.y),
-                (pixels(12.0 * scale) as i32, pixels(12.0 * scale) as i32)
+                (pixels(12.0 * scale) as i32, top as i32),
+                "{mode:?}"
             );
         }
         assert!(hud.show_pill(

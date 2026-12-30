@@ -151,7 +151,7 @@ fn the_title_shows_the_fog_and_a_load_of_a_save_without_one_leaves_without_it() 
     let (mut title, _) = session(Some(saves));
     set_fog(&mut title, FOG_ROW);
     support::run(&mut title, 5);
-    assert!(title.fog.is_drawn(), "no dust on the title");
+    assert!(title.fog().is_drawn(), "no dust on the title");
     let dusty = frame(&mut title);
     let apart = pixels_apart(&clear, &dusty);
     assert!(apart >= DUST_CHANGES_AT_LEAST, "{apart} dust pixels");
@@ -164,7 +164,7 @@ fn the_title_shows_the_fog_and_a_load_of_a_save_without_one_leaves_without_it() 
         saved_fog,
         "the fog variables after the load"
     );
-    assert!(!title.fog.is_drawn(), "the dust is still drawn");
+    assert!(!title.fog().is_drawn(), "the dust is still drawn");
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn a_save_made_with_the_dust_on_shows_it_again_after_its_load() {
     // An event turns the dust on (variable 61), the game saves into slot 4.
     set_fog(&mut host, FOG_ROW);
     support::run(&mut host, 5);
-    assert!(host.fog.is_drawn());
+    assert!(host.fog().is_drawn());
     let with_dust = fog_of(&host);
     assert_eq!(with_dust[0], FOG_ROW);
     assert_eq!((with_dust[1], with_dust[2]), DUST_SPEED, "the row's speeds");
@@ -195,11 +195,11 @@ fn a_save_made_with_the_dust_on_shows_it_again_after_its_load() {
     // The fog goes off, then slot 4 loads: the dust is back, with the speeds it was saved with.
     set_fog(&mut host, NO_FOG);
     support::run(&mut host, 5);
-    assert!(!host.fog.is_drawn());
+    assert!(!host.fog().is_drawn());
     support::load_from(&mut host, 4);
     support::run(&mut host, 5);
     assert_eq!(fog_of(&host), with_dust);
-    assert!(host.fog.is_drawn(), "the dust is not drawn again");
+    assert!(host.fog().is_drawn(), "the dust is not drawn again");
     let again = frame(&mut host);
     assert!(pixels_apart(&clear, &again) >= DUST_CHANGES_AT_LEAST);
 
@@ -207,5 +207,5 @@ fn a_save_made_with_the_dust_on_shows_it_again_after_its_load() {
     support::load_from(&mut host, 1);
     support::run(&mut host, 5);
     assert_eq!(fog_of(&host), saved_fog);
-    assert!(!host.fog.is_drawn());
+    assert!(!host.fog().is_drawn());
 }

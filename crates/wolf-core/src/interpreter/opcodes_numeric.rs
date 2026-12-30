@@ -118,6 +118,47 @@ pub(super) fn truncate(value: f64) -> i32 {
     )]
     saturate(value.trunc() as i64)
 }
+/// How close to the next whole number (away from 0) a real-number result counts as it.
+const REAL_SNAP: f64 = 0.999_999_999;
+/// The real-number result `x` as a variable holds it: truncated toward 0 and saturated,
+/// except that games from 3.69 take a result within a billionth of the next whole number as
+/// that number, so that `100000 *= 115/100` gives 115000 and not 114999. Builds 3.694 to
+/// 3.739 take the whole part through 32 bits first, so a result beyond them changes sign.
+fn real_to_int(x: f64, compat: CompatProfile) -> i32 {
+    if !compat.real_results_snap || x.is_nan() {
+        return truncate(x);
+    }
+    #[allow(
+        clippy::as_conversions,
+        reason = "an i64 bound of two thousand million is exact in f64"
+    )]
+    let limit = VARIABLE_LIMIT as f64;
+    let x = if compat.real_results_flip {
+        x
+    } else {
+        x.clamp(-limit, limit)
+    };
+    // The 32-bit conversion answers the lowest value for anything it cannot hold.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "the range is checked first"
+    )]
+    let whole = if x < 2_147_483_648.0 && x > -2_147_483_649.0 {
+        x as i32
+    } else {
+        i32::MIN
+    };
+    let fraction = x - f64::from(whole);
+    let whole = if x >= 0.0 && fraction > REAL_SNAP {
+        whole.wrapping_add(1)
+    } else if x < 0.0 && fraction < -REAL_SNAP {
+        whole.wrapping_sub(1)
+    } else {
+        whole
+    };
+    saturate(i64::from(whole))
+}
 /// The divisor Game.exe uses for `divisor`: 0 divides by 1.
 pub(super) fn nonzero(divisor: i32) -> i32 {
     if divisor == 0 { 1 } else { divisor }
@@ -201,7 +242,8 @@ pub(super) fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> 
     })
 }
 /// [`assign_variable`] in real numbers (as Game.exe assigns real numbers), the value `value` a
-/// double, every result truncated toward 0 and saturated:
+/// double, every result truncated toward 0 and saturated ([`real_to_int`] takes one next to a
+/// whole number as that number):
 ///
 /// - `0..=4` `= += -= *= /=` in doubles (a `*=` by a factor that saturates multiplies by 1, a
 ///   `/=` by 0 divides by 1);
@@ -218,34 +260,34 @@ pub(super) fn assign_variable(op: i32, current: i32, value: i32) -> Option<i32> 
     clippy::arithmetic_side_effects,
     reason = "`wrapping_rem` panics only on a zero divisor, which `nonzero` rules out"
 )]
-pub(super) fn assign_real(op: i32, current: i32, value: f64) -> Option<i32> {
+pub(super) fn assign_real(op: i32, current: i32, value: f64, compat: CompatProfile) -> Option<i32> {
     let current_real = f64::from(current);
     let radians = value * ANGLE_PI / 1800.0;
+    let held = |x| real_to_int(x, compat);
     Some(match op {
-        0 => truncate(value),
-        1 => truncate(current_real + value),
-        2 => truncate(current_real - value),
+        0 => held(value),
+        1 => held(current_real + value),
+        2 => held(current_real - value),
         3 => {
             let factor = if i64::from(truncate(value)).abs() == VARIABLE_LIMIT {
                 1.0
             } else {
                 value
             };
-            truncate(current_real * factor)
+            held(current_real * factor)
         }
-        4 => truncate(current_real / if value == 0.0 { 1.0 } else { value }),
+        4 => held(current_real / if value == 0.0 { 1.0 } else { value }),
         // The remainder keeps the dividend's sign; a divisor of 0 acts as 1.
         5 => current.wrapping_rem(nonzero(truncate(value))),
-        6 if value > current_real => truncate(value),
-        7 if current_real > value => truncate(value),
+        6 if value > current_real => held(value),
+        7 if current_real > value => held(value),
         6 | 7 => current,
-        // `truncate` saturates to ±2,000,000,000, so the negation fits.
-        8 if value < 0.0 => truncate(value).wrapping_neg(),
-        8 => truncate(value),
-        10 => truncate(radians.sin() * 1000.0),
-        11 => truncate(radians.cos() * 1000.0),
+        8 if value < 0.0 => held(-value),
+        8 => held(value),
+        10 => held(radians.sin() * 1000.0),
+        11 => held(radians.cos() * 1000.0),
         12 if value < 0.0 => 0,
-        12 => truncate(value.sqrt() * 1000.0),
+        12 => held(value.sqrt() * 1000.0),
         _ => return None,
     })
 }
@@ -380,7 +422,7 @@ impl VariableOps {
                 Some(angle_of_full_turn(a, self.angle_b(b)))
             }
             ASSIGN_ANGLE => Some(angle_of(a, self.angle_b(b))),
-            _ => assign_real(self.assign_op, current, value),
+            _ => assign_real(self.assign_op, current, value, compat),
         })
     }
 

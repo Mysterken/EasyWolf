@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use wolf_host::custom_controls::ControlTarget;
 use wolf_host::overlay_layer::OverlayLayer;
 use wolf_host::pack_config::ControlMode;
-use wolf_host_ui::{EditorEvent, SlintTouchEditor};
+use wolf_host::scaler::Viewport;
+use wolf_host_ui::{EditorEvent, EditorPicture, SlintTouchEditor};
 
 use super::touch_editor::{EditorSetup, Outcome, TouchEditor};
 use super::*;
@@ -27,6 +28,8 @@ const SNAP_DP: f32 = 16.0;
 const SNAP_DP_SMALL: f32 = 8.0;
 /// A window whose short side is under this many logical pixels takes the smaller grid.
 const SMALL_WINDOW_DP: f32 = 480.0;
+/// The width of the game's picture on a preset card, at most.
+const PICTURE_WIDTH: u32 = 400;
 
 /// A session of the editor: its state, its chrome, and the fingers that landed on the chrome.
 pub(super) struct EditorRun {
@@ -35,12 +38,15 @@ pub(super) struct EditorRun {
     /// The fingers that went down on the toolbar, the inspector or a picker, where they landed:
     /// the chrome owns them until they lift, and a lift that stays put is a press.
     chrome_fingers: HashMap<u64, (f64, f64)>,
+    /// Window pixels at the top that a camera cutout takes.
+    pub(super) safe_top: u32,
 }
 
 impl EditorRun {
     fn new(state: TouchEditor) -> Self {
         Self {
             state,
+            safe_top: 0,
             ui: SlintTouchEditor::new(),
             chrome_fingers: HashMap::new(),
         }
@@ -50,6 +56,7 @@ impl EditorRun {
     /// game's frame.
     pub(super) fn compose(&mut self, screen: (u32, u32), ui_scale: f32) -> &OverlayLayer {
         self.ui.resize(screen.0, screen.1, ui_scale);
+        self.ui.set_safe_top(self.safe_top);
         self.state.set_snap_step(snap_step(self.ui.scale(), screen));
         self.ui.set_chrome(&self.state.chrome());
         self.ui.compose(screen.0, screen.1, ui_scale)
@@ -211,7 +218,7 @@ impl MobileApp {
 
     /// Whether the game stands still: the settings are open, or the editor is.
     pub(super) fn game_stands_still(&self) -> bool {
-        self.session.freezes_game() || self.editor.is_some()
+        self.session.freezes_game() || self.editor.is_some() || self.switch_to.is_some()
     }
 
     /// The folder of the player's presets: beside the settings file.
@@ -241,7 +248,8 @@ impl MobileApp {
             return;
         }
         self.release_touches();
-        let stored = self.stored_controls().and_then(|profile| profile.touch);
+        let profile = self.stored_controls().unwrap_or_default();
+        let stored = profile.touch;
         let options = *self.tracker.options();
         let state = TouchEditor::new(EditorSetup {
             stored,
@@ -250,8 +258,12 @@ impl MobileApp {
             screen: self.screen,
             game_keys: self.scanned_targets(),
             preset_dir: self.presets_dir(),
+            preset: profile.preset,
+            walk_by_tap_locked_off: self.session.policy().locked_value("tap_to_walk") == Some("0"),
         });
-        self.editor = Some(EditorRun::new(state));
+        let mut run = EditorRun::new(state);
+        run.safe_top = self.safe_top.as_ref().map_or(0, |read| read());
+        self.editor = Some(run);
         self.sync_quick_bar();
         self.sync_editor_layout();
         self.apply_settings();
@@ -266,13 +278,15 @@ impl MobileApp {
         let Some(run) = self.editor.take() else {
             return;
         };
-        let kept = if save {
+        let (kept, preset) = if save {
             let result = run.state.result();
-            self.write_touch_layout(result.as_ref());
-            result
+            self.write_touch_layout(result.as_ref(), run.state.preset());
+            (result, run.state.preset())
         } else {
-            self.stored_controls().and_then(|profile| profile.touch)
+            let profile = self.stored_controls().unwrap_or_default();
+            (profile.touch, profile.preset)
         };
+        self.tracker.set_preset(preset);
         self.tracker.set_custom_layout(kept);
         self.release_touches();
         self.sync_quick_bar();
@@ -289,6 +303,73 @@ impl MobileApp {
             self.tracker
                 .set_custom_layout(Some(run.state.layout().clone()));
         }
+    }
+
+    /// Gives the editor the paused game, small, the first time its preset cards are asked for.
+    fn sync_editor_picture(&mut self) {
+        if !self
+            .editor
+            .as_ref()
+            .is_some_and(|run| run.state.wants_picture())
+        {
+            return;
+        }
+        if let Some(picture) = self.paused_picture()
+            && let Some(run) = &mut self.editor
+        {
+            run.state.set_picture(picture);
+        }
+    }
+
+    /// The game's last frame at [`PICTURE_WIDTH`], with where a sideways window would draw it.
+    fn paused_picture(&mut self) -> Option<EditorPicture> {
+        // The graphics card draws the game on a phone and leaves the CPU's frame as it was:
+        // fetch the card's before reading it.
+        self.host.sync_cpu_frame();
+        let frame = self.host.presentation();
+        if frame.width == 0 || frame.height == 0 {
+            return None;
+        }
+        let (width, height) = (
+            PICTURE_WIDTH.min(frame.width),
+            (frame.height * PICTURE_WIDTH.min(frame.width) / frame.width).max(1),
+        );
+        let source = frame.to_rgba_bytes();
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let (sx, sy) = (x * frame.width / width, y * frame.height / height);
+                let at = ((sy * frame.width + sx) * 4) as usize;
+                rgba.extend_from_slice(source.get(at..at + 3)?);
+                rgba.push(u8::MAX);
+            }
+        }
+        let window = (
+            self.screen.0.max(self.screen.1),
+            self.screen.0.min(self.screen.1),
+        );
+        let settings = self.session.settings();
+        let view = Viewport::for_mode(
+            settings.scale_mode,
+            settings.portrait_position,
+            frame.width,
+            frame.height,
+            window.0,
+            window.1,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let part = |value: u32, of: u32| value as f32 / of.max(1) as f32;
+        Some(EditorPicture {
+            width,
+            height,
+            rgba: std::sync::Arc::new(rgba),
+            at: [
+                part(view.x, window.0),
+                part(view.y, window.1),
+                part(view.width, window.0),
+                part(view.height, window.1),
+            ],
+        })
     }
 
     /// Hands the pad's options to the editor, which places the controls by them.
@@ -312,6 +393,7 @@ impl MobileApp {
     fn after_editor(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Stay => {
+                self.sync_editor_picture();
                 self.sync_editor_layout();
                 self.overlay_dirty = true;
             }

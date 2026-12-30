@@ -28,9 +28,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import release_files  # noqa: E402
 TARGETS_DIR = ROOT / ".targets"
 
-# Mirrors the aliases of crates/wolf-tools/src/bin/explore_game.rs.
+# Mirrors the aliases of crates/wolf-tools/src/bin/explore_game/main.rs.
 TARGETS = {
     "sample": "wolf_game_v3691_en",
     "v3691": "wolf_game_v3691_en",
@@ -138,10 +141,15 @@ def package(args):
     package_dir.mkdir(parents=True)
 
     shutil.copy2(executable, package_dir / executable.name)
-    if args.link:
-        (package_dir / "Data").symlink_to(data_dir.resolve(), target_is_directory=True)
+    release_files.report(data_dir, args.include_saves)
+    if not args.link:
+        shutil.copytree(data_dir, package_dir / "Data",
+                        ignore=release_files.ignore(data_dir, args.include_saves))
+    elif release_files.holds_left_out(data_dir, args.include_saves):
+        # A link to the whole folder would carry them: one link per file instead.
+        release_files.link_tree(data_dir, package_dir / "Data", args.include_saves)
     else:
-        shutil.copytree(data_dir, package_dir / "Data")
+        (package_dir / "Data").symlink_to(data_dir.resolve(), target_is_directory=True)
     soundfonts = find_soundfonts(game_dir, args.soundfont)
     for soundfont in soundfonts:
         shutil.copy2(soundfont, package_dir / soundfont.name)
@@ -160,7 +168,11 @@ def package(args):
 
 def smoke_check(package_dir, source_data, args):
     # 1. The package holds exactly the source Data.
-    packaged, source = tree_stats(package_dir / "Data"), tree_stats(source_data)
+    packaged = tree_stats(package_dir / "Data")
+    skip = release_files.ignore(source_data, args.include_saves)
+    kept = [Path(current) / name for current, _, names in os.walk(source_data)
+            for name in set(names) - set(skip(current, names))]
+    source = (len(kept), sum(path.stat().st_size for path in kept))
     if packaged != source:
         fail(f"packaged Data differs from {source_data}: {packaged} vs {source}")
     executable = package_dir / (BINARY_NAME + (".exe" if os.name == "nt" else ""))
@@ -191,6 +203,8 @@ def main():
     parser.add_argument("--soundfont", type=Path,
                         help="a .sf2 to bundle in addition to any beside the game")
     parser.add_argument("--max-ticks", type=int, default=30)
+    parser.add_argument("--include-saves", action="store_true", default=release_files.asked(),
+                        help=release_files.HELP)
     parser.add_argument("--no-smoke", action="store_true", help="skip the smoke check")
     package(parser.parse_args())
 

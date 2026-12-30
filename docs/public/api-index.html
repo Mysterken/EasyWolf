@@ -394,7 +394,7 @@
       <p>Clean-room, memory-safe Rust reimplementation of the WOLF RPG Editor runtime (Game.exe). Explore the typed crates comprising the engine pipeline.</p>
       <div class="hero-meta">
         <div class="meta-pill">Architecture: <strong>Cross-Platform Clean-Room</strong></div>
-        <div class="meta-pill">Workspace: <strong>11 Modular Crates</strong></div>
+        <div class="meta-pill">Workspace: <strong>13 Modular Crates</strong></div>
         <div class="meta-pill">Targets: <strong>Android, WASM, Desktop, Consoles</strong></div>
       </div>
     </section>
@@ -419,6 +419,7 @@
         <div class="pipeline-arrow">↙ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↓ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ↘</div>
         <div class="pipeline-row">
           <a href="wolf_render/index.html" class="pipeline-node">🎨 wolf-render (2D Rasterizer)</a>
+          <a href="wolf_video/index.html" class="pipeline-node">🎞️ wolf-video (Video Decoders)</a>
           <a href="wolf_host/index.html" class="pipeline-node">🖥️ wolf-host (PAL, Audio, VFS)</a>
           <a href="wolf_ui/index.html" class="pipeline-node">🧩 wolf-ui (Compiled Slint UI)</a>
           <a href="wolf_host_ui/index.html" class="pipeline-node">🪟 wolf-host-ui (Slint Bridges)</a>
@@ -426,6 +427,7 @@
         </div>
         <div class="pipeline-arrow">↓</div>
         <div class="pipeline-row">
+          <a href="wolf_native/index.html" class="pipeline-node">🔊 wolf-native (Sound Player)</a>
           <a href="wolf_desktop/index.html" class="pipeline-node">💻 wolf-desktop</a>
           <a href="wolf_web/index.html" class="pipeline-node">🌐 wolf-web</a>
           <a href="main/index.html" class="pipeline-node">📱 wolf-android (main)</a>
@@ -521,6 +523,30 @@
         <a href="wolf_render/index.html" class="crate-btn">Explore wolf_render API →</a>
       </article>
 
+      <!-- wolf_video -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">🎞️</span>
+              <h2 class="crate-title">wolf_video</h2>
+            </div>
+            <span class="crate-card-badge badge-tooling">Media</span>
+          </div>
+          <div class="crate-role">Video Decoders &amp; Player</div>
+          <p class="crate-desc">Pure-Rust decoders of Ogg Theora, H.264 MP4 and uncompressed AVI, and the player that paces them by the engine's frames.</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Key Modules</div>
+            <div class="module-tags">
+              <span class="module-tag">Video</span>
+              <span class="module-tag">VideoPlayer</span>
+              <span class="module-tag">Decoder</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_video/index.html" class="crate-btn">Explore wolf_video API →</a>
+      </article>
+
       <!-- wolf_host -->
       <article class="crate-card">
         <div>
@@ -542,7 +568,6 @@
               <span class="module-tag">patches</span>
               <span class="module-tag">custom_controls</span>
               <span class="module-tag">pack_config</span>
-              <span class="module-tag">video</span>
             </div>
           </div>
         </div>
@@ -560,7 +585,7 @@
             <span class="crate-card-badge badge-tooling">Slint Bridge</span>
           </div>
           <div class="crate-role">Slint UI Overlay & Launcher Bridges</div>
-          <p class="crate-desc">Bridges the compiled <code>wolf_ui</code> Slint screens onto <code>wolf_host</code>'s pixel overlay layer for the launcher shelf, settings modal, Quick Bar, Developer HUD, and Touch Layout Editor while keeping headless tools Slint-free.</p>
+          <p class="crate-desc">Bridges the compiled <code>wolf_ui</code> Slint screens onto <code>wolf_host</code>'s pixel overlay layer for the launcher shelf, settings modal, Quick Actions, Developer HUD, and Touch Layout Editor while keeping headless tools Slint-free.</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Key Modules</div>
             <div class="module-tags">
@@ -630,6 +655,29 @@
           </div>
         </div>
         <a href="wolf_packer/index.html" class="crate-btn">Explore wolf_packer API →</a>
+      </article>
+
+      <!-- wolf_native -->
+      <article class="crate-card">
+        <div>
+          <div class="crate-card-header">
+            <div class="crate-name-wrap">
+              <span class="crate-icon">🔊</span>
+              <h2 class="crate-title">wolf_native</h2>
+            </div>
+            <span class="crate-card-badge badge-tooling">Media</span>
+          </div>
+          <div class="crate-role">Shared Native Front-End Code</div>
+          <p class="crate-desc">The sound player of the desktop and Android apps: music, sound effects and video tracks on whatever output stream the app hands it.</p>
+          <div class="crate-modules">
+            <div class="crate-modules-title">Key Modules</div>
+            <div class="module-tags">
+              <span class="module-tag">sound</span>
+              <span class="module-tag">SoundPlayer</span>
+            </div>
+          </div>
+        </div>
+        <a href="wolf_native/index.html" class="crate-btn">Explore wolf_native API →</a>
       </article>
 
       <!-- wolf_desktop -->
@@ -724,7 +772,7 @@
             <span class="crate-card-badge badge-tooling">QA Tools</span>
           </div>
           <div class="crate-role">Headless Verification, Audits &amp; Benchmarks</div>
-          <p class="crate-desc">Shared helpers and 21 offline QA CLI binaries (static bytecode/asset audits, map sweeps, bot fuzzer, golden frame comparison, typography calibration, savestate replay, and headless benchmarks).</p>
+          <p class="crate-desc">Shared helpers and 22 offline QA CLI binaries (static bytecode/asset audits, map sweeps, bot fuzzer, golden frame comparison, typography calibration, savestate replay, and headless benchmarks).</p>
           <div class="crate-modules">
             <div class="crate-modules-title">Library Modules &amp; CLI Binaries</div>
             <div class="module-tags">

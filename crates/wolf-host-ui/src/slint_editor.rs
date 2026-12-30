@@ -14,7 +14,10 @@ use std::rc::Rc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent, update_timers_and_animations};
-use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Image, LogicalPosition, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
+    SharedString, VecModel,
+};
 use wolf_host::overlay_layer::OverlayLayer;
 use wolf_render::Color;
 use wolf_render::overlay::HudBounds;
@@ -72,6 +75,36 @@ impl PopupKind {
     }
 }
 
+/// The arrow of a Shift button in a preset's picture, drawn rather than written.
+pub const PRESET_ARROW: &str = "\u{2191}";
+
+fn card_data(card: &PresetCard) -> wolf_ui::PresetCardData {
+    let dots: Vec<wolf_ui::PresetDot> = card
+        .dots
+        .iter()
+        .map(|dot| {
+            let arrow = dot.text == PRESET_ARROW;
+            wolf_ui::PresetDot {
+                x: dot.x,
+                y: dot.y,
+                r: dot.radius,
+                text: if arrow { "" } else { dot.text.as_str() }.into(),
+                pad: dot.pad,
+                arrow,
+                filled: dot.filled,
+                tap: dot.tap,
+            }
+        })
+        .collect();
+    wolf_ui::PresetCardData {
+        name: card.name.as_str().into(),
+        note: card.note.as_str().into(),
+        chosen: card.chosen,
+        enabled: card.enabled,
+        dots: ModelRc::new(VecModel::from(dots)),
+    }
+}
+
 /// The selected control's outline: a rectangle in window pixels, its corners rounded by `radius`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditorSelection {
@@ -108,9 +141,62 @@ pub struct EditorInspector {
     pub opacity: String,
 }
 
+/// One control of a preset's picture, its middle and radius as fractions of the picture's width
+/// and height (the radius of the width).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PresetDot {
+    /// Its middle, as a fraction of the width.
+    pub x: f32,
+    /// Its middle, as a fraction of the height.
+    pub y: f32,
+    /// Its radius, as a fraction of the width.
+    pub radius: f32,
+    /// The button's letter or arrow; empty for the pad.
+    pub text: String,
+    /// The directional pad.
+    pub pad: bool,
+    /// Drawn filled: the Dash that stays on.
+    pub filled: bool,
+    /// The mark of a tap on the game.
+    pub tap: bool,
+}
+
+/// One of the preset cards.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PresetCard {
+    /// The preset's name.
+    pub name: String,
+    /// What it is, or why it cannot be chosen.
+    pub note: String,
+    /// The preset in force, marked.
+    pub chosen: bool,
+    /// Whether the game and its pack allow it.
+    pub enabled: bool,
+    /// The controls it puts on the screen.
+    pub dots: Vec<PresetDot>,
+}
+
+/// The paused game, small, and where the app would draw it in a sideways window, as fractions
+/// `[x, y, width, height]` of that window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorPicture {
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// Its pixels, row by row.
+    pub rgba: std::sync::Arc<Vec<u8>>,
+    /// Where it sits in the window.
+    pub at: [f32; 4],
+}
+
 /// A picker sheet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EditorPopup {
+    /// The preset cards, on the presets picker.
+    pub cards: Vec<PresetCard>,
+    /// The game behind them.
+    pub picture: Option<EditorPicture>,
     /// What it is for.
     pub kind: PopupKind,
     /// Its title.
@@ -296,6 +382,16 @@ impl SlintTouchEditor {
         self.scale
     }
 
+    /// Keeps the toolbar under a camera cutout or system bar reaching `top` window pixels down.
+    pub fn set_safe_top(&mut self, top: u32) {
+        #[allow(clippy::cast_precision_loss)]
+        let top = top as f32 / self.scale.max(f32::EPSILON);
+        if (self.ui.get_safe_top() - top).abs() > f32::EPSILON {
+            self.ui.set_safe_top(top);
+            self.fresh = true;
+        }
+    }
+
     /// Sizes the chrome for a `width` x `height` window with the player's `ui_scale`; a new size
     /// draws it again in full.
     pub fn resize(&mut self, width: u32, height: u32, ui_scale: f32) {
@@ -393,6 +489,30 @@ impl SlintTouchEditor {
         }
     }
 
+    /// The preset cards and the game behind them.
+    fn put_presets(&self, popup: &EditorPopup) {
+        let ui = &self.ui;
+        let (width, height) = self.size;
+        #[allow(clippy::cast_precision_loss)]
+        ui.set_preset_phone_ratio(width.min(height) as f32 / width.max(height).max(1) as f32);
+        let cards: Vec<wolf_ui::PresetCardData> = popup.cards.iter().map(card_data).collect();
+        ui.set_preset_cards(ModelRc::new(VecModel::from(cards)));
+        ui.set_preset_has_picture(popup.picture.is_some());
+        if let Some(picture) = &popup.picture {
+            let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                &picture.rgba,
+                picture.width,
+                picture.height,
+            );
+            ui.set_preset_picture(Image::from_rgba8(pixels));
+            let [x, y, w, h] = picture.at;
+            ui.set_preset_picture_x(x);
+            ui.set_preset_picture_y(y);
+            ui.set_preset_picture_w(w);
+            ui.set_preset_picture_h(h);
+        }
+    }
+
     /// The picker sheet: its chips, and how many fit a page of the window.
     fn put_popup(&self, chrome: &EditorChrome, was: Option<&EditorPopup>) {
         let ui = &self.ui;
@@ -403,6 +523,9 @@ impl SlintTouchEditor {
             return;
         };
         let (width, height) = self.logical();
+        if popup.kind == PopupKind::Presets {
+            self.put_presets(popup);
+        }
         let sheet_width = (width - 2.0 * SHEET_MARGIN).clamp(120.0, SHEET_MAX_WIDTH);
         let sheet_height = (height - 2.0 * SHEET_MARGIN).clamp(120.0, SHEET_MAX_HEIGHT);
         let chip = popup.kind.chip_width();
@@ -511,6 +634,7 @@ impl SlintTouchEditor {
         if self.buffer.is_empty() {
             return false;
         }
+        crate::slint_platform::follow_language(&self.ui.global::<wolf_ui::Tr<'_>>());
         update_timers_and_animations();
         let stride = self.size.0 as usize;
         let buffer = &mut self.buffer;

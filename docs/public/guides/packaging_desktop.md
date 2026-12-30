@@ -4,7 +4,7 @@ Package an EasyWolf game into a portable standalone release for Windows, Linux, 
 
 ## Plug-and-Play Packaging (`wolf-desktop --pack`)
 
-You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry (in `<game>-linux/`, so it never replaces the Windows build `<game>/` of the same run), macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents.
+You need no Rust, Python, Android SDK or `llvm-rc`: `wolf-desktop` repacks the released EasyWolf runtimes itself, in pure Rust. Windows gets `Game.exe` with the game's own icon injected into its resources, Linux a `Game` binary with `icon.png` and a `.desktop` entry (in `<game>-linux/`, so it never replaces the Windows build `<game>/` of the same run), macOS a `<Title>.app` bundle, each beside the game's `Data/`, `.wolf` archives, `Game.ini` and documents. On Linux the `Game` binary needs `libxkbcommon-x11` installed under X11 (`libxkbcommon-x11-0` on Debian and Ubuntu) and glibc 2.35 or newer.
 
 ```bash
 # Build the Windows and macOS versions, headless
@@ -25,14 +25,15 @@ wolf-desktop --pack path/to/MyGame
 
 | Flag | Meaning |
 | :--- | :--- |
-| `--pack [GAME]` | Package the game **folder**, or the `.zip`, `.7z` or `.rar` **archive**, `GAME`. An archive is unpacked to a temporary folder (the `Data/` folder, `.wolf` archives, `Game.exe`, `Game.ini`, SoundFonts and documents; saves and other files are left out) and that folder is deleted when the run ends; the archive is never changed. Without `--targets` (or without `GAME`) the Console Shelf opens on its Export sheet. |
+| `--pack [GAME]` | Package the game **folder**, or the `.zip`, `.7z` or `.rar` **archive**, `GAME`. An archive is unpacked to a temporary folder (the `Data/` folder, `.wolf` archives, `Game.exe`, `Game.ini`, SoundFonts and documents; other files are left out) and that folder is deleted when the run ends; the archive is never changed. Without `--targets` (or without `GAME`) the Console Shelf opens on its Export sheet. |
 | `--targets LIST` | `windows`, `linux`, `macos`, `android`, `web`, comma-separated, or `all`. |
 | `--out DIR` | Output folder. Default `EasyWolf-Exports/<game>` on the Desktop, else beside the game. |
 | `--template-dir DIR` | Read the release files from `DIR` (named as in the release) instead of downloading; a `SHA256SUMS.txt` there is checked. |
 | `--release-tag TAG` | Download the templates of that release (default: the newest; `EASYWOLF_RELEASE_TAG`). |
 | `--android-key PEM` | Sign the APK with your own ECDSA P-256 PEM key instead of the automatic creator key (see [Keep Your Android Signing Key](../tutorials/package_your_game.md#keep-your-android-signing-key)). |
-| `--config PATH` | Bundle a custom `easywolf.toml` distribution manifest controlling presets, locked/default settings, visible Settings rows, Dev HUD, Quick Bar, `[platform.desktop.window]` startup options (`fullscreen`, `window_scale`, `resizable`, `allow_fullscreen_toggle`), and `[controls]` (control mode, WASD movement, `[controls.keys]` remaps, `[controls.labels]`, on-screen `pad_buttons`, and `quick_bar_keys`). If omitted, `<game>/easywolf.toml` is auto-discovered. Environment: `EASYWOLF_PACK_CONFIG`. |
-| `--preset full\|commercial\|minimal\|kiosk` | Select or override the distribution preset (`commercial` strips dev tools and update checks; `minimal` shows a single-page Settings sheet; `kiosk` disables Settings/Quick Bar/Dev HUD). Environment: `EASYWOLF_PACK_PRESET`. |
+| `--include-saves` | Pack the save (`.sav`) files too, for a game that ships a starter save. See [Save files and private files](#save-files-and-private-files). Environment: `EASYWOLF_PACK_INCLUDE_SAVES`. |
+| `--config PATH` | Bundle a custom `easywolf.toml` distribution manifest controlling presets, locked/default settings, visible Settings rows, Dev HUD, Quick Actions, `[platform.desktop.window]` startup options (`fullscreen`, `window_scale`, `resizable`, `allow_fullscreen_toggle`), and `[controls]` (control mode, WASD movement, `[controls.keys]` remaps, `[controls.labels]`, on-screen `pad_buttons`, and `quick_bar_keys`). If omitted, `<game>/easywolf.toml` is auto-discovered. Environment: `EASYWOLF_PACK_CONFIG`. |
+| `--preset full\|commercial\|minimal\|kiosk` | Select or override the distribution preset (`commercial` strips dev tools and update checks; `minimal` shows a single-page Settings sheet; `kiosk` disables Settings/Quick Actions/Dev HUD). Environment: `EASYWOLF_PACK_PRESET`. |
 | `--compress none\|lossless\|balanced\|lossy` | Recompresses the assets of every target (default `none`: files as they are). `lossless` rewrites `Data/` PNGs smaller without changing a pixel, `balanced` adds a lossless audio remux through `ffmpeg` (Windows, Linux and macOS builds; skipped when `ffmpeg` is not on the `PATH`), `lossy` also reduces PNGs outside `MapChip/` and `TileSet/` to 256 colors. See [Packaging & Compression](packaging_and_compression.md). Environment: `EASYWOLF_PACK_COMPRESS`. |
 | `--arch x86_64\|x86\|arm64` | The processor of the Windows (all three) and Linux (`x86_64`, `arm64`) runtimes; default `x86_64`. A Linux build for `x86` fails with a message (there is no 32-bit Linux runtime) while the other targets are still built. macOS, Android and Web use one file for all. Environment: `EASYWOLF_PACK_ARCH`. |
 
@@ -73,6 +74,14 @@ python3 tools/package_desktop.py --game path/to/MyGame [--platform windows|linux
    - **System Junk:** `.DS_Store`, `Thumbs.db`, `desktop.ini`.
    - **Prohibited Root Extensions:** `.bat`, `.cmd`, `.ps1`, `.sh`, `.log`, `.csv`, `.pdb`.
    - **Runtime Logs:** Any file matching keywords like `log`, `debug`, `crash`, `error`, `output`, or `trace`.
+
+### Save files and private files
+
+Every way of packaging (`wolf-desktop --pack`, the Export sheet, the [packager image](packaging_and_compression.md#headless-docker-packaging), the scripts in `tools/` and `crates/wolf-web/build.sh`) treats every `.sav` file in the game folder as a save, so your own playthrough does not ship with your game. Other files that sit in a save folder, such as pictures or data, are packed as usual. The run prints one line naming the saves it left out.
+
+- If your game ships a save on purpose, such as a starter save, add `--include-saves` or turn on **Include Save Files** (under **Distribution Profile** on the Export sheet). This packs all `.sav` files, so delete your own saves first. Android and Web builds take only the saves inside `Data/`.
+- EasyWolf's signing key folder, save backups, earlier copies of saves and settings files are never packed, with or without `--include-saves`.
+- A save that your game writes under a name not ending in `.sav` is not recognised, and saves inside `.wolf` archives are packed as part of the archive. Check for both before you share a build.
 
 ## Platform Distribution Bundles
 

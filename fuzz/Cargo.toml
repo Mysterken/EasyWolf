@@ -20,6 +20,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+wolf-core = { path = "../crates/wolf-core" }
 wolf-parsers = { path = "../crates/wolf-parsers" }
 
 [[bin]]
@@ -39,6 +40,13 @@ bench = false
 [[bin]]
 name = "fuzz_dx_archive"
 path = "fuzz_targets/fuzz_dx_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_savestate"
+path = "fuzz_targets/fuzz_savestate.rs"
 test = false
 doc = false
 bench = false

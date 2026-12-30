@@ -24,9 +24,11 @@
 //! unhinted outlines against Game.exe's captures, so hinting the outlines needs that table fitted
 //! again.
 
+use std::collections::HashMap;
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::font_data::FontData;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions, OutlinePen};
 use skrifa::raw::tables::cmap::Cmap;
@@ -83,7 +85,7 @@ pub struct GlyphBitmap {
 
 /// One face of a font file. Cheap to share behind an `Arc`: drawing takes `&self`.
 pub struct FontFace {
-    bytes: Arc<Vec<u8>>,
+    bytes: FontData,
     index: u32,
     name: Option<String>,
     /// The horizontal line metrics in font units, and the font's units per em.
@@ -108,6 +110,52 @@ pub struct FontFace {
     glyphs: Vec<(char, NonZeroU16)>,
     /// The hinting state of the last sizes drawn hinted, by pixels per em.
     hinters: Mutex<Vec<(u32, HintingInstance)>>,
+    /// Where the Japanese letters the face lacks come from.
+    japanese: Option<Arc<Japanese>>,
+}
+
+/// The face behind another for Japanese letters, loaded by the first letter that needs it.
+struct Japanese {
+    load: Box<dyn Fn() -> Option<FontFace> + Send + Sync>,
+    face: OnceLock<Option<FontFace>>,
+    /// The unhinted glyphs drawn, by letter and pixels per em (its bits): a library of
+    /// Japanese titles repeats its letters many times over.
+    drawn: Mutex<HashMap<(char, u32), GlyphBitmap>>,
+    /// The advances asked for, in font units.
+    advances: Mutex<HashMap<char, f32>>,
+}
+
+/// More distinct glyphs than the titles on a screen hold; the cache starts over when it is full.
+const DRAWN_GLYPHS: usize = 2048;
+
+impl Japanese {
+    /// `c` of `face` at `px` pixels per em, drawn once and copied afterwards.
+    fn glyph(&self, face: &FontFace, c: char, px: f32) -> GlyphBitmap {
+        let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(glyph) = drawn.get(&(c, px.to_bits())) {
+            return glyph.clone();
+        }
+        let glyph = face.rasterize(c, px);
+        if drawn.len() >= DRAWN_GLYPHS {
+            drawn.clear();
+        }
+        drawn.insert((c, px.to_bits()), glyph.clone());
+        glyph
+    }
+}
+
+/// Whether Japanese text writes `c`: kana, ideographs, their punctuation and full-width forms,
+/// and the stars, shapes and notes a Japanese font draws.
+const fn is_japanese(c: char) -> bool {
+    matches!(c,
+        '\u{25a0}'..='\u{266f}'
+        | '\u{3000}'..='\u{30ff}'
+        | '\u{31f0}'..='\u{33ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ffef}'
+        | '\u{20000}'..='\u{2ffff}')
 }
 
 impl std::fmt::Debug for FontFace {
@@ -129,6 +177,11 @@ impl FontFace {
 
     /// [`Self::from_bytes`] keeping `bytes` without a copy.
     pub fn from_vec(bytes: Vec<u8>, index: u32) -> Result<Self, FaceError> {
+        Self::from_data(bytes.into(), index)
+    }
+
+    /// [`Self::from_bytes`] sharing `bytes`.
+    pub fn from_data(bytes: FontData, index: u32) -> Result<Self, FaceError> {
         let font = FontRef::from_index(&bytes, index).map_err(|e| FaceError(e.to_string()))?;
         let units_per_em = font
             .head()
@@ -179,8 +232,44 @@ impl FontFace {
             has_vdmx: font.table_data(Tag::new(b"VDMX")).is_some(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
-            bytes: Arc::new(bytes),
+            japanese: None,
+            bytes,
         })
+    }
+
+    /// This face with the Japanese letters it lacks drawn by the face `load` gives, asked for
+    /// once, when the first such letter is measured or drawn. The lines keep this face's
+    /// metrics. `load` giving none leaves the face as it is.
+    #[must_use]
+    pub fn with_japanese_fallback(
+        mut self,
+        load: impl Fn() -> Option<Self> + Send + Sync + 'static,
+    ) -> Self {
+        self.japanese = Some(Arc::new(Japanese {
+            load: Box::new(load),
+            face: OnceLock::new(),
+            drawn: Mutex::new(HashMap::new()),
+            advances: Mutex::new(HashMap::new()),
+        }));
+        self
+    }
+
+    /// The Japanese face, when it is what draws `c`.
+    fn japanese_for(&self, c: char) -> Option<&Self> {
+        let japanese = self.japanese.as_ref()?;
+        if !is_japanese(c) || self.glyph_index(c) != 0 {
+            return None;
+        }
+        japanese
+            .face
+            .get_or_init(|| (japanese.load)())
+            .as_ref()
+            .filter(|face| face.glyph_index(c) != 0)
+    }
+
+    /// The file the face is parsed from.
+    pub(crate) fn data(&self) -> FontData {
+        self.bytes.clone()
     }
 
     /// This face with its printable ASCII drawn by the half-width forms its `hwid` feature
@@ -197,10 +286,11 @@ impl FontFace {
             }
         }
         Self {
-            bytes: Arc::clone(&self.bytes),
+            bytes: self.bytes.clone(),
             name: self.name.clone(),
             glyphs,
             hinters: Mutex::new(Vec::new()),
+            japanese: self.japanese.clone(),
             ..*self
         }
     }
@@ -381,9 +471,15 @@ impl FontFace {
             .map_or(0, |at| self.glyphs[at].1.get())
     }
 
-    /// Whether the face has a glyph of its own for `c`.
+    /// Whether `c` is drawn by the Japanese fallback face, whose letters are as tall as the pixel
+    /// size asked, where a Latin capital is about seven tenths of it.
+    pub fn borrows(&self, c: char) -> bool {
+        self.japanese_for(c).is_some()
+    }
+
+    /// Whether the face has a glyph for `c`: its own, or its Japanese fallback's.
     pub fn has_glyph(&self, c: char) -> bool {
-        self.glyph_index(c) != 0
+        self.glyph_index(c) != 0 || self.japanese_for(c).is_some()
     }
 
     /// How far `c` moves the pen at `px` pixels per em, unhinted: the glyph's `hmtx` advance
@@ -391,20 +487,36 @@ impl FontFace {
     /// product, up to 1/80 pixel away at the 128 pixels per em text is measured at). The advance
     /// of glyph 0 for a character the face lacks.
     pub fn advance_width(&self, c: char, px: f32) -> f32 {
+        if let (Some(face), Some(japanese)) = (self.japanese_for(c), &self.japanese) {
+            let mut advances = japanese
+                .advances
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let units = *advances.entry(c).or_insert_with(|| face.advance_units(c));
+            return units * (px / face.units_per_em);
+        }
+        self.advance_units(c) * (px / self.units_per_em)
+    }
+
+    /// The `hmtx` advance of the face's own glyph for `c`, in font units.
+    fn advance_units(&self, c: char) -> f32 {
         let Some(font) = self.font() else {
             return 0.0;
         };
-        let units = font
-            .glyph_metrics(Size::unscaled(), LocationRef::default())
+        font.glyph_metrics(Size::unscaled(), LocationRef::default())
             .advance_width(GlyphId::new(u32::from(self.glyph_index(c))))
-            .unwrap_or(0.0);
-        units * (px / self.units_per_em)
+            .unwrap_or(0.0)
     }
 
     /// The bytes the face holds: the file and the character map (the hinting state of the sizes
     /// drawn hinted is not counted).
     pub fn held_bytes(&self) -> usize {
-        self.bytes.capacity() + self.glyphs.capacity() * size_of::<(char, NonZeroU16)>()
+        let file = if self.bytes.is_mapped() {
+            0
+        } else {
+            self.bytes.len()
+        };
+        file + self.glyphs.capacity() * size_of::<(char, NonZeroU16)>()
     }
 
     /// `c` outlined at `px` pixels per em and filled, unhinted. A character the face lacks is drawn
@@ -416,17 +528,28 @@ impl FontFace {
     /// [`Self::rasterize`] with the outline hinted as `hinting` asks. A face without hints, or
     /// whose hints fail to run, is drawn unhinted.
     pub fn rasterize_with(&self, c: char, px: f32, hinting: Hinting) -> GlyphBitmap {
-        self.rasterize_dropped(c, px, hinting, 0.0)
+        self.rasterize_placed(c, px, hinting, 0.0, 1)
     }
 
-    /// [`Self::rasterize_with`], the outline moved `drop` pixels down the pixel grid.
-    pub(crate) fn rasterize_dropped(
+    /// [`Self::rasterize_with`] for game text: the outline moved `drop` pixels down the pixel
+    /// grid and, where Game.exe draws the glyph `supersample` times larger and reduces it, moved
+    /// sideways to where that puts it ([`reduced_left`]).
+    pub(crate) fn rasterize_placed(
         &self,
         c: char,
         px: f32,
         hinting: Hinting,
         drop: f32,
+        supersample: i32,
     ) -> GlyphBitmap {
+        if let Some(face) = self.japanese_for(c) {
+            return match (hinting, &self.japanese) {
+                (Hinting::None, Some(japanese)) if drop == 0.0 && supersample == 1 => {
+                    japanese.glyph(face, c, px)
+                }
+                _ => face.rasterize_placed(c, px, hinting, drop, supersample),
+            };
+        }
         let advance_width = self.advance_width(c, px);
         let mut bitmap = GlyphBitmap {
             advance_width,
@@ -461,9 +584,11 @@ impl FontFace {
         if pen.path.is_empty() {
             return bitmap;
         }
+        let slide = pen.slide_to_reduced_left(supersample);
         // The pen's path holds moves and lines alone, its curves already cut.
         for command in &mut pen.path {
             if let Command::MoveTo(point) | Command::LineTo(point) = command {
+                point.x += slide;
                 point.y += drop;
             }
         }
@@ -717,12 +842,50 @@ const FLATNESS: f32 = 1.0 / 64.0;
 /// The most lines one curve is cut into.
 const MAX_CURVE_LINES: f32 = 256.0;
 
+/// The pixel a glyph's left column lands on when its bitmap starts `origin` supersampled pixels
+/// right of the pen: the bitmap is reduced from its own left edge and placed at the nearest
+/// quarter-biased whole pixel, so the fraction of the left bearing is rounded away. A glyph
+/// reaching left of the pen rounds down too, not toward the pen.
+pub(crate) fn reduced_left(origin: i32, supersample: i32) -> i32 {
+    origin
+        .saturating_add(supersample / 4)
+        .div_euclid(supersample)
+}
+
 /// Collects an outline as a `zeno` path of lines, y-down (the outline is y-up).
 #[derive(Default)]
 struct ZenoPen {
     path: Vec<Command>,
     /// Where the pen is, y-down.
     at: Vector,
+}
+
+impl ZenoPen {
+    /// How far right to move the path, in pixels, so that its left edge
+    /// lands on the pixel [`reduced_left`] gives for its supersampled column; 0 when the glyph is not supersampled.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "glyph coordinates are a few thousand pixels at most"
+    )]
+    fn slide_to_reduced_left(&self, supersample: i32) -> f32 {
+        let left = self
+            .path
+            .iter()
+            .filter_map(|command| match command {
+                Command::MoveTo(point) | Command::LineTo(point) => Some(point.x),
+                _ => None,
+            })
+            .reduce(f32::min);
+        match left {
+            Some(left) if supersample > 1 => {
+                let n = supersample as f32;
+                let origin = (left * n).floor() as i32;
+                reduced_left(origin, supersample) as f32 - left
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 impl ZenoPen {

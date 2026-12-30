@@ -24,12 +24,17 @@ use crate::interpreter::FrameSource;
 #[derive(Debug, Default)]
 pub struct Writer {
     bytes: Vec<u8>,
+    maps: BTreeSet<u32>,
 }
 
 impl Writer {
     /// An empty writer.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn maps(&self) -> impl Iterator<Item = u32> + '_ {
+        self.maps.iter().copied()
     }
 
     /// The bytes written so far.
@@ -79,6 +84,12 @@ impl Writer {
         self.u16(tag);
         self.count(body.bytes.len());
         self.raw(&body.bytes);
+        self.maps.extend(body.maps);
+    }
+
+    /// Notes that what is written reads the commands of map `map_id`.
+    pub(crate) fn note_map(&mut self, map_id: u32) {
+        self.maps.insert(map_id);
     }
 }
 

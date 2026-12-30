@@ -83,6 +83,29 @@ pub const SPEED_SAVED_POSITION_VERSION: i32 = 360;
 /// The first v3 executable build (3.273) that drops part of a `\sp[n]`'s overshoot.
 pub const SPEED_DELTA_CLAMP_FIRST_BUILD: u16 = 273;
 
+/// The first v3 executable build (3.739) that wraps a map edge only on a looping axis and
+/// reads command 124's effect option.
+pub const EVENT_EDGE_FIX_BUILD: u16 = 739;
+/// Data saved by an editor before this word may run on a build older than
+/// [`EVENT_EDGE_FIX_BUILD`]; 3.736 and 3.740 both write it, so without a readable executable
+/// it counts as the newer one.
+pub const EVENT_EDGE_FIX_VERSION: i32 = 373;
+/// `Game.dat` version from which command 124's passability reads can take an event's feet
+/// row ([`CompatProfile::passability_feet_row`]).
+pub const FEET_ROW_VERSION: i32 = 340;
+/// The first v3 executable build (3.553) that takes it; before, an event without "1x1
+/// Hitbox" was in the way on its head row.
+pub const FEET_ROW_FIRST_BUILD: u16 = 553;
+/// The first v3 executable build (3.736) with command 124's character fields 31 and 32.
+pub const DIRECTION_ABOVE_FIRST_BUILD: u16 = 736;
+/// `Game.dat` version from which real-number results snap to the next whole number.
+pub const REAL_SNAP_VERSION: i32 = 369;
+/// The v3 executable builds whose real-number results can flip their sign: 3.694 up to
+/// 3.739.
+pub const REAL_SNAP_FIRST_BUILD: u16 = 694;
+/// The build (3.740) that limits a real-number result before snapping it.
+pub const REAL_FLIP_FIX_BUILD: u16 = 740;
+
 /// The first v3 executable build (3.600) that drops all of it.
 pub const SPEED_SAVED_POSITION_FIRST_BUILD: u16 = 600;
 
@@ -156,6 +179,14 @@ pub const RUBY_WHOLE_MESSAGE_VERSION: i32 = 226;
 /// Below this version (3.66) a line holding nothing takes no line spacing.
 pub const EMPTY_LINE_SPACING_VERSION: i32 = 366;
 
+/// First `adjusted_version` (3.66) whose `\ay[n]` and `\my[n]` record the line before they move
+/// the pen, on an executable that knows the rule ([`CompatProfile::pen_y_records_before_move`]).
+pub const PEN_Y_RECORDS_BEFORE_MOVE_VERSION: i32 = 366;
+
+/// First Ver 3 build seen with that order: 3.666 and earlier record after the move whatever the
+/// data says.
+pub const PEN_Y_RECORDS_BEFORE_MOVE_FIRST_BUILD: u16 = 678;
+
 /// First `adjusted_version` (3.34) whose stand-in for a font name the host does not know is the
 /// UI face rather than the fixed-pitch Japanese one. Below it the runtime hands the name to GDI
 /// with a fixed-pitch request, as a 3.27 game shows; the data of 3.34 is the oldest seen to take
@@ -228,6 +259,28 @@ pub const REAL_ANGLE_FULL_TURN_VERSION: i32 = FIND_PATH_LOOP_VERSION;
     reason = "a capability table: one independent confirmed gate per field"
 )]
 pub struct CompatProfile {
+    /// An event half a step off the edge of a map is also in the way across it on a side
+    /// that does not loop: every 3.x build before [`EVENT_EDGE_FIX_VERSION`].
+    pub event_edges_wrap_every_side: bool,
+    /// Command 124's passability reads take a solid event as two half tiles wide, from its
+    /// position and the half tile before it: every 3.x build. Otherwise they compare its
+    /// exact position.
+    pub passability_footprint: bool,
+    /// In those reads an event without "1x1 Hitbox" takes the row at its feet
+    /// ([`FEET_ROW_VERSION`], build [`FEET_ROW_FIRST_BUILD`]); before, the row at its
+    /// position.
+    pub passability_feet_row: bool,
+    /// Command 124 has the character fields 31 and 32 (3.736).
+    pub direction_above_fields: bool,
+    /// Command 124 reads "get the value without effect correction" (3.739); a runtime known
+    /// to be older ignores it.
+    pub info_effect_option: bool,
+    /// A real-number result within a billionth of the next whole number is that number
+    /// ([`REAL_SNAP_VERSION`]).
+    pub real_results_snap: bool,
+    /// Such a result beyond the 32-bit range comes out with its sign flipped, as 3.694 to
+    /// 3.739 compute it.
+    pub real_results_flip: bool,
     /// The map event self variables a common event reads and writes are those of the map shown
     /// now ([`SELF_VARS_FOLLOW_MAP_VERSION`], or the executable's build from
     /// [`SELF_VARS_FOLLOW_MAP_FIRST_BUILD`]); before, those of the map shown when that common
@@ -338,6 +391,10 @@ pub struct CompatProfile {
     /// A line with no character, image or pen move takes no line spacing
     /// ([`EMPTY_LINE_SPACING_VERSION`]).
     pub empty_line_skips_spacing: bool,
+    /// `\ay[n]` and `\my[n]` record the line's top and height before they move the pen rather
+    /// than after, which sets how tall a text box is when a line ends in one
+    /// ([`PEN_Y_RECORDS_BEFORE_MOVE_VERSION`], [`PEN_Y_RECORDS_BEFORE_MOVE_FIRST_BUILD`]).
+    pub pen_y_records_before_move: bool,
     /// A named font found nowhere takes the UI face before the fixed-pitch Japanese one
     /// ([`UI_FONT_STAND_IN_VERSION`]); below it the fixed-pitch face comes first.
     pub unknown_font_takes_ui_face: bool,
@@ -465,7 +522,15 @@ impl CompatProfile {
     pub const fn from_adjusted_version(adjusted_version: i32, footer_byte: u8) -> Self {
         let legacy_choice_window =
             footer_byte == V2_GAME_DAT_FOOTER || adjusted_version < CHOICE_MARGIN_VERSION;
+        let before_3739 = adjusted_version < EVENT_EDGE_FIX_VERSION;
         Self {
+            event_edges_wrap_every_side: adjusted_version >= 300 && before_3739,
+            info_effect_option: true,
+            passability_footprint: adjusted_version >= 300,
+            passability_feet_row: adjusted_version >= FEET_ROW_VERSION,
+            direction_above_fields: true,
+            real_results_snap: adjusted_version >= REAL_SNAP_VERSION,
+            real_results_flip: adjusted_version >= REAL_SNAP_VERSION && before_3739,
             common_events_follow_map: adjusted_version >= SELF_VARS_FOLLOW_MAP_VERSION,
             erase_halts_move_route: adjusted_version >= ERASE_HALTS_ROUTE_VERSION,
             erase_resets_effects: adjusted_version >= ERASE_RESETS_EFFECTS_VERSION,
@@ -498,6 +563,7 @@ impl CompatProfile {
             space_advance_half_round: false,
             ay_resets_line_height: adjusted_version >= AY_RESETS_LINE_HEIGHT_VERSION,
             empty_line_skips_spacing: adjusted_version < EMPTY_LINE_SPACING_VERSION,
+            pen_y_records_before_move: adjusted_version >= PEN_Y_RECORDS_BEFORE_MOVE_VERSION,
             unknown_font_takes_ui_face: adjusted_version >= UI_FONT_STAND_IN_VERSION,
             moving_grace_window: adjusted_version >= MOVING_GRACE_VERSION,
             scripts_read_start_facing: adjusted_version >= START_FACING_READ_VERSION,
@@ -572,6 +638,23 @@ impl CompatProfile {
             self.pre_v220_system_variables = version.is_pre_v220_game();
             self.pre_v220_ansi_fonts = version.is_pre_v220_game();
             self.v3_executable_fonts = version.major == 3;
+            if version.major == 3 {
+                self.event_edges_wrap_every_side = version.minor < EVENT_EDGE_FIX_BUILD;
+                self.passability_footprint = true;
+                self.passability_feet_row &= version.minor >= FEET_ROW_FIRST_BUILD;
+                self.direction_above_fields = version.minor >= DIRECTION_ABOVE_FIRST_BUILD;
+                self.info_effect_option = version.minor >= EVENT_EDGE_FIX_BUILD;
+                self.real_results_snap &= version.minor >= REAL_SNAP_FIRST_BUILD;
+                self.real_results_flip =
+                    self.real_results_snap && version.minor < REAL_FLIP_FIX_BUILD;
+            } else if version.major == 2 || version.is_pre_v220_game() {
+                self.event_edges_wrap_every_side = false;
+                self.passability_footprint = false;
+                self.passability_feet_row = false;
+                self.direction_above_fields = false;
+                self.info_effect_option = false;
+                self.real_results_flip = false;
+            }
             // Other versions name no runtime (the engine's own executable, for one).
             if version.major == 3 {
                 self.common_events_follow_map = version.minor >= SELF_VARS_FOLLOW_MAP_FIRST_BUILD;
@@ -604,6 +687,12 @@ impl CompatProfile {
                 };
             }
             self.nearest_pixel_centre = version.major >= 3;
+            if version.is_pre_v220_game()
+                || version.major == 2
+                || (version.major == 3 && version.minor < PEN_Y_RECORDS_BEFORE_MOVE_FIRST_BUILD)
+            {
+                self.pen_y_records_before_move = false;
+            }
             if version.major > 3 || (version.major == 3 && version.minor >= PMA_PICTURE_FIRST_BUILD)
             {
                 self.pma_picture_textures = true;

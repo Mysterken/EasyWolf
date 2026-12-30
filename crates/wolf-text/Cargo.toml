@@ -1,0 +1,24 @@
+[package]
+name = "wolf-text"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+# No Slint here: `wolf-ui`'s build script depends on this crate to write the menus' text.
+[features]
+# Reading a table, for `wolf-ui`'s build script and for tests. A program only calls `tr`.
+table = ["dep:toml"]
+
+[dependencies]
+toml = { version = "1", optional = true }
+
+[build-dependencies]
+toml = "1"
+
+[dev-dependencies]
+pretty_assertions = "1"
+toml = "1"
+
+[lints]
+workspace = true

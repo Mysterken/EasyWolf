@@ -74,6 +74,9 @@ impl MobileApp {
             scene.set_theme(settings.theme_mode, self.system_light);
             scene.advance(elapsed);
         }
+        // A long press that ran out opened a sheet: it asks for its rows now, not at the
+        // next touch.
+        self.run_launcher_events();
         self.poll_picker();
         self.poll_start();
         self.poll_import();
@@ -84,6 +87,7 @@ impl MobileApp {
         self.poll_saves_import();
         self.poll_saves_export();
         self.poll_soundfont();
+        self.poll_check();
     }
 
     pub(super) fn request_redraw(&self) {
@@ -102,13 +106,20 @@ impl MobileApp {
     pub(super) fn redraw_game(&mut self) {
         self.sync_extend_aspect();
         // Before the frame is drawn: its display size follows where the presenter places it.
+        let top = self.game_top();
         if let Some(presenter) = &mut self.presenter {
             let settings = self.session.settings();
             presenter.set_display(
                 settings.scale_mode,
                 settings.portrait_position,
                 settings.filter_mode,
+                top,
             );
+        }
+        // The list of moments can be opened by ways that change no setting: it is told the
+        // time before it is first drawn, or it dates them as of 1970, in UTC.
+        if self.session.panel().is_some() {
+            self.stamp_moment_time();
         }
         self.draw_game_frame();
         let Some(presenter) = &mut self.presenter else {
@@ -248,6 +259,7 @@ impl MobileApp {
     /// resting.
     pub fn tick(&mut self, now: Instant) -> TickReport {
         self.poll_update_check();
+        self.poll_shortcut();
         self.repeat_stick();
         // When the first of the ticks this wake-up runs is due.
         let due = self.timestep.next_tick();
@@ -307,7 +319,11 @@ impl MobileApp {
             });
             // The game's ExitGame ends the game, not the app, when there is a library to return to.
             if self.host.should_exit && self.library.is_some() {
+                let halted = self.host.halted_by();
                 self.show_library();
+                if let Some(refusal) = halted {
+                    self.say(refusal.to_string());
+                }
                 return TickReport {
                     ticks,
                     text_entry: None,

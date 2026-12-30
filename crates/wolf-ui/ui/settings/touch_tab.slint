@@ -3,6 +3,7 @@
 
 import { Shown, SliderTrack } from "../palette.slint";
 import { ChoiceRow, Divider, FocusFrame, MonoSwitch, Page, Row, Section, SliderTile } from "../widgets.slint";
+import { Tr } from "tr.slint";
 
 export component TouchTab inherits Page {
     // The row a pad or a keyboard has selected, as the overlay numbers its rows of this page
@@ -24,7 +25,7 @@ export component TouchTab inherits Page {
     in-out property <bool> tap-to-interact;
     in-out property <bool> tap-to-walk;
     in-out property <bool> two-finger-cancel;
-    // The Quick Actions edge pill (SET, FF, CTRL, SUB and the game's own keys).
+    // The quick bar island (SET, FF, CTRL, SUB and the game's own keys).
     in-out property <bool> quick-bar;
 
     // Set by the slider tiles themselves while they exist.
@@ -32,14 +33,14 @@ export component TouchTab inherits Page {
     in-out property <SliderTrack> swipe-step-track;
 
     if Shown.tap-assist || Shown.tap-to-walk || Shown.tap-dash || Shown.tap-to-interact || Shown.probe-taps || Shown.margin-taps: Section {
-        title: "TAP";
+        title: Tr.settings-tap-caps;
         if Shown.tap-assist: FocusFrame {
             focused: root.focused-row == 0;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
-                label: "Tap Assist";
+                label: Tr.settings-tap-assist;
                 MonoSwitch {
                     focused: root.focused-row == 0;
                     checked <=> root.tap-assist;
@@ -53,7 +54,7 @@ export component TouchTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Tap to Walk";
+                label: Tr.settings-tap-to-walk;
                 MonoSwitch {
                     focused: root.focused-row == 1;
                     checked <=> root.tap-to-walk;
@@ -69,8 +70,8 @@ export component TouchTab inherits Page {
             ChoiceRow {
                 focused: root.focused-row == 2;
                 avail: root.row-width;
-                label: "Tap-to-Walk Dash";
-                options: ["Off", "Double-Tap", "Auto Far"];
+                label: Tr.settings-tap-to-walk-dash;
+                options: [Tr.settings-off, Tr.settings-double-tap, Tr.settings-auto-far];
                 current-index <=> root.tap-dash-mode;
             }
         }
@@ -81,7 +82,7 @@ export component TouchTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Tap to Interact";
+                label: Tr.settings-tap-to-interact;
                 MonoSwitch {
                     focused: root.focused-row == 3;
                     checked <=> root.tap-to-interact;
@@ -95,7 +96,7 @@ export component TouchTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Menu Tap Probing";
+                label: Tr.settings-menu-tap-probing;
                 MonoSwitch {
                     focused: root.focused-row == 4;
                     checked <=> root.probe-taps;
@@ -109,7 +110,7 @@ export component TouchTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Margin Tap to Advance";
+                label: Tr.settings-margin-tap-to-advance;
                 MonoSwitch {
                     focused: root.focused-row == 5;
                     checked <=> root.margin-taps;
@@ -118,7 +119,7 @@ export component TouchTab inherits Page {
         }
     }
     if Shown.long-press || Shown.swipe-step || Shown.two-finger-cancel: Section {
-        title: "GESTURES";
+        title: Tr.settings-gestures-caps;
         if Shown.long-press: FocusFrame {
             focused: root.focused-row == 6;
             revealed(y, h) => {
@@ -127,7 +128,7 @@ export component TouchTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 6;
                 reported <=> root.long-press-track;
-                label: "Long Press";
+                label: Tr.settings-long-press;
                 min-label: "200ms";
                 max-label: "2000ms";
                 value-text: Math.round(root.long-press-ms) + "ms";
@@ -145,7 +146,7 @@ export component TouchTab inherits Page {
             SliderTile {
                 focused: root.focused-row == 7;
                 reported <=> root.swipe-step-track;
-                label: "Swipe Sensitivity";
+                label: Tr.settings-swipe-sensitivity;
                 min-label: "4mm";
                 max-label: "16mm";
                 value-text: Math.round(root.swipe-step-mm) + "mm";
@@ -161,7 +162,7 @@ export component TouchTab inherits Page {
                 root.reveal(y, h);
             }
             Row {
-                label: "Two-Finger Cancel";
+                label: Tr.settings-two-finger-cancel;
                 MonoSwitch {
                     focused: root.focused-row == 8;
                     checked <=> root.two-finger-cancel;
@@ -170,14 +171,14 @@ export component TouchTab inherits Page {
         }
     }
     if Shown.quick-bar: Section {
-        title: "QUICK ACTIONS";
+        title: Tr.settings-quick-actions-caps;
         if Shown.quick-bar: FocusFrame {
             focused: root.focused-row == 9;
             revealed(y, h) => {
                 root.reveal(y, h);
             }
             Row {
-                label: "Quick Actions";
+                label: Tr.settings-quick-actions;
                 MonoSwitch {
                     focused: root.focused-row == 9;
                     checked <=> root.quick-bar;

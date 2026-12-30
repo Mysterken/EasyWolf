@@ -512,7 +512,7 @@ fn run_map(game: &Game, map_id: u32, ticks: u32, overrides: &[Assignment], resul
             Some(tile)
         }
         _ => {
-            let collision = MapCollision::new(&host.map, &host.tileset);
+            let collision = MapCollision::new(&host.map, host.tileset());
             let solid = host.events.solid_event_tiles(&host.map.events);
             find_sweep_spawn(&host.map, &collision, &solid)
         }

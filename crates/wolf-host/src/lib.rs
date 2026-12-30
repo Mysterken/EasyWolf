@@ -80,6 +80,7 @@ pub mod game_controls;
 pub mod game_metadata;
 pub mod game_source;
 pub mod gamepad;
+pub mod history;
 mod image_pixels;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod import;
@@ -91,10 +92,13 @@ pub mod log_filter;
 pub mod mem_budget;
 #[cfg(feature = "mem-stats")]
 pub mod mem_stats;
+pub mod moments;
 #[cfg(feature = "native-audio")]
 pub mod native_audio;
 pub mod opt_out;
 pub mod overlay_layer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod own_saves;
 pub mod pacing;
 pub mod pack_config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -102,6 +106,8 @@ pub mod patches;
 pub mod perf_hint;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod picker;
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+pub mod pipeline_cache;
 pub mod pointer;
 pub mod precise_wait;
 pub mod preferences;
@@ -112,6 +118,8 @@ pub mod process_memory;
 pub mod rar_source;
 pub mod refusal;
 pub mod reopen;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod save_history;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod saves;
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,7 +142,6 @@ pub mod timestep;
 mod touch_map;
 pub mod ui_feedback;
 pub mod update_check;
-pub mod video;
 pub mod vorbis_comments;
 pub mod vsync_steps;
 mod warm_files;
@@ -159,11 +166,13 @@ pub use containers::{
 };
 pub use engine::{
     BUG_BUNDLE_SCHEMA_VERSION, BUNDLE_INPUT, BUNDLE_MANIFEST, BUNDLE_MOUSE, BUNDLE_PRE_STATE,
-    BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, COMPRESSED_STATE_MAGIC,
-    EngineHost, EnginePrep, INPUT_RING_CAPACITY, InputRing, MemoryPressureLevel,
-    PRE_STATE_INTERVAL_TICKS, PendingTransfer, REPLAY_TICKS_PER_STEP, StateRestoreError,
-    StateRestoreReport, TRACE_RING_CAPACITY, TapInteraction, TraceRingSink, TransferError,
-    WarningSink, extract_state_from_bundle, is_bug_bundle,
+    BUNDLE_REPORT, BUNDLE_SCREENSHOT, BUNDLE_STATE, BundleExtract, BundleStart,
+    COMPRESSED_STATE_MAGIC, DebugOptions, EngineHost, EnginePrep, INPUT_RING_CAPACITY, InputRing,
+    MemoryPressureLevel, PRE_STATE_INTERVAL_TICKS, PendingTransfer, REPLAY_TICKS_PER_STEP,
+    START_RECORDING_MAX_BYTES, START_RECORDING_MAX_TICKS, StartAction, StateRestoreError,
+    StateRestoreReport, TRACE_RING_CAPACITY, TapInteraction, TestStart, TraceRingSink,
+    TransferError, WarningSink, extract_start_from_bundle, extract_state_from_bundle,
+    is_bug_bundle,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_source::FileSource;
@@ -206,9 +215,9 @@ pub use refusal::{
     renamed_data_beside_gamepro_reading,
 };
 pub use settings::{
-    CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout, PlayerSettings,
-    PortraitPosition, ScaleMode, Settings, SettingsNav, SoundFontChoice, TapDashMode, ThemeMode,
-    UiSize, VsyncMode,
+    ButtonLayout, CameraSmoothing, DpadStyle, FilterMode, HudCorner, HudMode, PadLayout,
+    PlayerSettings, PortraitPosition, ScaleMode, Settings, SettingsNav, SoundFontChoice,
+    TapDashMode, ThemeMode, UiSize, VsyncMode,
 };
 pub use speech::{NullSpeech, SpeechEngine};
 pub use text_entry::{Composition, EntryKey, TextEntry};

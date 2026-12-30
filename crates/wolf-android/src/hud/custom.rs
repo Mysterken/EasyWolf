@@ -1,14 +1,12 @@
-//! The player's own touch layout drawn in the glass of the standard pad: the D-pad in the
-//! player's style, and buttons as circles or pills with the standard pad's glyph or their own
-//! label ([`super::custom_glyph`]), lit while held or latched. Everything is a shade of gray with an alpha, as the GPU's mask needs, so a lit control
-//! is told by its fill, its halo and a ring around it, not by a hue.
+//! The player's own touch layout drawn as the standard pad is: the D-pad in the player's style,
+//! and buttons as circles or pills with the standard pad's glyph or their own label
+//! ([`super::custom_glyph`]), lit in amber while held or latched.
 
 use wolf_host::DpadStyle;
 
 use super::{
-    Canvas, DpadView, Glyph, HALO, HELD_FILL, HELD_GLOW, HELD_LABEL, HELD_RIM, IDLE_FILL,
-    IDLE_INNER_FILL, IDLE_LABEL, IDLE_RIM, IDLE_SPECULAR, PRESS_DEPTH, custom_glyph, draw_button,
-    draw_dpad_at, draw_glyph, px,
+    AMBER, AMBER_FILL, AMBER_GLOW, Canvas, DISC_FILL, DISC_RIM, DpadView, Glyph, HALO, INK,
+    PRESS_DEPTH, custom_glyph, draw_button, draw_dpad_at, draw_glyph, px,
 };
 use crate::input::{Circle, PadItem, PadItemKind};
 
@@ -18,8 +16,6 @@ const FONT_CELL: f64 = 8.0;
 const LABEL_HEIGHT: f64 = 0.5;
 /// The widest a label may run, as a share of the button's width.
 const LABEL_WIDTH: f64 = 0.78;
-/// The ring around a lit button, in button radii from its middle.
-const RING_AT: f64 = 1.1;
 
 /// A control of the layout as it is drawn now.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,27 +64,22 @@ fn draw_round(
     active: bool,
 ) {
     draw_button(canvas, circle, glyph, active);
-    let ink = if active { HELD_LABEL } else { IDLE_LABEL };
-    let radius = if active {
-        circle.radius * PRESS_DEPTH
-    } else {
-        circle.radius
-    };
     if glyph.is_none() {
+        let radius = if active {
+            circle.radius * PRESS_DEPTH
+        } else {
+            circle.radius
+        };
         canvas.label(
             label,
             (circle.x, circle.y),
             (radius * 2.0, radius * 2.0),
-            ink,
+            INK,
         );
-    }
-    if active {
-        let width = (circle.radius * 0.05).max(2.0);
-        canvas.ring(circle.x, circle.y, circle.radius * RING_AT, width, HELD_RIM);
     }
 }
 
-/// A pill: a wide capsule with a glyph or a label, lit like a round button.
+/// An island: a wide capsule with a glyph or a label, lit like a round button.
 fn draw_pill(canvas: &mut Canvas, item: &PadItem, glyph: Option<Glyph>, label: &str, active: bool) {
     let Circle { x, y, radius } = item.circle;
     let half = item.half_width;
@@ -100,33 +91,24 @@ fn draw_pill(canvas: &mut Canvas, item: &PadItem, glyph: Option<Glyph>, label: &
             px(y + radius + grow),
         )
     };
-    let ink = if active {
+    if active {
         let halo = radius * (HALO - 1.0);
-        canvas.capsule(rect(halo), HELD_GLOW, None);
-        let sunk = PRESS_DEPTH;
+        canvas.capsule(rect(halo), AMBER_GLOW, None);
         let body = (
-            px(x - half * sunk),
-            px(y - radius * sunk),
-            px(x + half * sunk),
-            px(y + radius * sunk),
+            px(x - half * PRESS_DEPTH),
+            px(y - radius * PRESS_DEPTH),
+            px(x + half * PRESS_DEPTH),
+            px(y + radius * PRESS_DEPTH),
         );
-        canvas.capsule(body, HELD_FILL, Some(HELD_RIM));
-        let ring = rect(radius * (RING_AT - 1.0));
-        canvas.capsule(ring, [0, 0, 0, 0], Some(HELD_RIM));
-        HELD_LABEL
+        canvas.capsule(body, AMBER_FILL, Some(AMBER));
     } else {
-        canvas.capsule(rect(0.0), IDLE_FILL, Some(IDLE_RIM));
-        let inset = radius * 0.1;
-        canvas.capsule(rect(-inset), IDLE_INNER_FILL, None);
-        let thin = radius * 0.16;
-        canvas.capsule(rect(-thin), [0, 0, 0, 0], Some(IDLE_SPECULAR));
-        IDLE_LABEL
-    };
+        canvas.capsule(rect(0.0), DISC_FILL, Some(DISC_RIM));
+    }
     if let Some(glyph) = glyph {
         let radius = if active { radius * PRESS_DEPTH } else { radius };
-        draw_glyph(canvas, (x, y), radius, glyph, ink);
+        draw_glyph(canvas, (x, y), radius, glyph);
     } else {
-        canvas.label(label, (x, y), (half * 2.0, radius * 2.0), ink);
+        canvas.label(label, (x, y), (half * 2.0, radius * 2.0), INK);
     }
 }
 

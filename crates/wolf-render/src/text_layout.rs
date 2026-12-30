@@ -783,21 +783,35 @@ fn apply(fonts: &FontEngine, code: LayoutCode, pen: &mut Pen, extent: &mut LineE
             pen.x = pen.x.saturating_add(pen_units(fonts, dx, pen.scale));
             pen.record(extent);
         }
+        // A line keeps what was last recorded for it, so whether `\ay` and `\my` record
+        // before or after the move sets the box height of a line ending in one of them.
         LayoutCode::PenY(y) => {
-            pen.record(extent);
+            let before = fonts.pen_y_records_before_move;
+            if before {
+                pen.record(extent);
+            }
             pen.y = pen_units(fonts, y, pen.scale);
             if fonts.ay_resets_line_height() {
                 pen.line_height = 0;
-                // Game.exe records the zero height over the line, so in data before
-                // Ver 3.66 the line break after it takes no line spacing.
-                if fonts.empty_line_skips_spacing() {
-                    extent.recorded = false;
-                }
+            }
+            if !before {
+                pen.record(extent);
+            }
+            // Game.exe records the zero height over the line, so in data before
+            // Ver 3.66 the line break after it takes no line spacing.
+            if fonts.ay_resets_line_height() && fonts.empty_line_skips_spacing() {
+                extent.recorded = false;
             }
         }
         LayoutCode::MoveY(dy) => {
-            pen.record(extent);
+            let before = fonts.pen_y_records_before_move;
+            if before {
+                pen.record(extent);
+            }
             pen.y = pen.y.saturating_add(pen_units(fonts, dy, pen.scale));
+            if !before {
+                pen.record(extent);
+            }
         }
         LayoutCode::IconSize(percent) => pen.icon_size = percent,
     }
@@ -1084,9 +1098,25 @@ mod tests {
             positions(&text),
             [('H', 1, 1), ('P', 11, 1), ('2', 25, -1), ('0', 34, -1)]
         );
-        // Line 1 is 8 tall; line 2 was last recorded at y -2 (before
-        // "\\my[2]").
+        // Both lines are 8 tall and end at y 0.
         assert_eq!((text.width, text.height), (42, 8));
+    }
+
+    /// A status panel's rows: a label, then the value moved back up onto its line. Recorded
+    /// after the move the box is 2 px taller than recorded before it.
+    #[test]
+    fn the_order_of_record_and_move_sets_the_box_height() {
+        let hp = "\\f[14]HP\\ax[112]\n<R>\\-[1]\\f[19]\\ay[0]\\my[-2]32\\my[2]";
+        let tp = "\\f[14]TP\\ax[112]\n<R>\\-[1]\\f[19]\\my[-2]\\ay[0]100\\my[2]";
+        let mut fonts = bitmap();
+        let height =
+            |fonts: &FontEngine, raw: &str| layout(fonts, &expand(raw, |_, _| None)).height;
+        assert_eq!((height(&fonts, hp), height(&fonts, tp)), (19, 21));
+        // A closing `\ay` alone reaches down to where it left the pen.
+        assert_eq!(height(&fonts, "a\\ay[60]"), 60);
+        fonts.set_pen_y_records_before_move(true);
+        assert_eq!((height(&fonts, hp), height(&fonts, tp)), (17, 19));
+        assert!(height(&fonts, "a\\ay[60]") < 60);
     }
 
     #[test]

@@ -36,7 +36,7 @@ fn ink_in_lower_rows(sample: &str) -> Option<usize> {
         (None, MessageOrigin::default()),
         None,
         WindowStyle {
-            skin: &host.window_skin,
+            skin: host.window_skin(),
             images: &images,
             fonts: &fonts,
             scale: scale.max(1),

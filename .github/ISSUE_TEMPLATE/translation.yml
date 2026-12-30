@@ -1,0 +1,36 @@
+name: Translation correction
+description: A word or a sentence in the menus is wrong or unnatural. / メニューの日本語の訂正
+labels: [translation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Write in Japanese or English, whichever you prefer.
+        ありがとうございます。日本語でも英語でも構いません。
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language / 言語
+      options:
+        - 日本語 (Japanese)
+        - Another language (say which below)
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: The text now / 今の表示
+      description: Copy it, or describe where it shows.
+    validations:
+      required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: What it should say / こう直してほしい
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Anything else (optional) / 補足（任意）
+      description: Where you saw it, why it reads oddly, or a screenshot. Please do not attach game files.

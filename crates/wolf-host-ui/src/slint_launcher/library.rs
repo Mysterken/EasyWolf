@@ -2,14 +2,19 @@
 //! the list is drawn with.
 
 use super::*;
+use wolf_text::tr;
 
 impl SlintLauncher {
     /// Shows the cards the search field's text selects, in the order chosen, when either changed.
     pub(super) fn apply_search(&mut self) {
+        self.sync_selection();
+        let view = self.view();
+        let viewed = self.desktop && view != self.shown_view;
         let typed = self.ui.get_search_text().to_string();
         let sort = self.ui.get_sort_mode();
         let favorites_only = self.ui.get_favorites_only();
-        if typed != self.shown_query
+        if viewed
+            || typed != self.shown_query
             || sort != self.shown_sort
             || favorites_only != self.shown_favorites_only
         {
@@ -21,7 +26,7 @@ impl SlintLauncher {
     }
 
     /// `text` as the component shows it: itself when Slint's glyphs draw it, else an image of it.
-    pub(super) fn label(&self, text: &str, logical_size: f32, color: Color) -> Label {
+    pub(super) fn label(&self, text: &str, logical_size: f32) -> Label {
         if is_embedded_text(text) || !art_draws(text, self.font.as_deref()) {
             return Label {
                 text: SharedString::from(text),
@@ -32,16 +37,34 @@ impl SlintLauncher {
         let cells = cell_scale_for(logical_size, self.scale, self.font.is_some());
         Label {
             text: SharedString::from(text),
-            art: text_art(text, self.font.as_deref(), cells, color),
+            art: blank_art(text, self.font.as_deref(), cells),
             has_art: true,
         }
     }
 
     /// The component's item for game `at` of the list, its title drawn for `title_size` pixels.
     pub(super) fn game_item(&self, at: usize, game: &Game, title_size: f32) -> GameItem {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let played = super::desktop::played_text(game.last_played, now);
+        let last_played = match game.last_played {
+            Some(_) => tr::library_last_played_at(played.to_lowercase()),
+            None => tr::library_never_played().to_owned(),
+        };
+        let (played, details) = if self.desktop {
+            let details = Self::details_line(game, &played);
+            (played, details)
+        } else {
+            (String::new(), String::new())
+        };
         GameItem {
+            location: SharedString::from(shortened(&game.path)),
+            last_played: SharedString::from(last_played),
+            played: SharedString::from(played),
+            details: SharedString::from(details),
             id: index(at),
-            title: self.label(&game.title, title_size, self.text_color()),
+            title: self.label(&game.title, title_size),
             source_label: SharedString::from(game.source_label),
             path: SharedString::from(game.path.as_str()),
             engine_label: SharedString::from(if game.engine.is_empty() {
@@ -93,6 +116,10 @@ impl SlintLauncher {
     /// The cards the search selects, in the order chosen, in the component. Each card keeps the
     /// place of its game in the library as its id, so that a tap on a sorted card reaches that game.
     pub(super) fn rebuild_games(&mut self) {
+        if self.desktop {
+            self.rebuild_for_desktop();
+            return;
+        }
         let needle = self.shown_query.to_lowercase();
         let mode = LauncherSortMode::from_index(self.ui.get_sort_mode());
         self.shown_sort = self.ui.get_sort_mode();
@@ -142,6 +169,23 @@ impl SlintLauncher {
         self.fresh = true;
     }
 
+    /// [`Self::rebuild_games`] on a computer: the section chosen, the column's order, and the
+    /// selection kept on its game.
+    fn rebuild_for_desktop(&mut self) {
+        let selected = self.selected_game();
+        self.shown_view = self.view();
+        let items: Vec<GameItem> = self
+            .desktop_order()
+            .into_iter()
+            .map(|(at, game)| self.game_item(at, game, 15.0))
+            .collect();
+        self.ui.set_games(ModelRc::new(VecModel::from(items)));
+        self.leave_update();
+        self.keep_selection(selected);
+        self.refresh_action_game();
+        self.fresh = true;
+    }
+
     /// The patch rows of the sheet, in the component.
     pub(super) fn rebuild_patches(&mut self) {
         let items: Vec<PatchItem> = self
@@ -150,7 +194,7 @@ impl SlintLauncher {
             .enumerate()
             .map(|(at, patch)| PatchItem {
                 id: index(at),
-                name: self.label(&patch.name, 14.0, self.text_color()),
+                name: self.label(&patch.name, 14.0),
                 enabled: patch.enabled,
                 order: index(at),
             })
@@ -164,42 +208,30 @@ impl SlintLauncher {
         self.rebuild_games();
         self.rebuild_patches();
         let import = self.texts.import_title.clone();
-        self.ui
-            .set_import_title(self.label(&import, 15.0, self.text_color()));
+        self.ui.set_import_title(self.label(&import, 15.0));
         let message = self.texts.message.clone();
-        self.ui.set_message(self.label(&message, 13.0, WHITE));
+        self.ui.set_message(self.label(&message, 13.0));
         let ask = self.texts.confirm_saves_title.clone();
-        self.ui
-            .set_confirm_saves_title(self.label(&ask, 17.0, self.text_color()));
+        self.ui.set_confirm_saves_title(self.label(&ask, 17.0));
         let duplicate = self.texts.duplicate_message.clone();
-        self.ui
-            .set_duplicate_message(self.label(&duplicate, 13.0, self.text_color()));
+        self.ui.set_duplicate_message(self.label(&duplicate, 13.0));
         // The cards a sheet was opened for keep the title they had; they are shown again.
         let mut action = self.ui.get_action_item();
         if let Some(game) = place(action.id).and_then(|at| self.games.get(at)) {
-            action.title = self.label(&game.title, 19.0, self.text_color());
+            action.title = self.label(&game.title, 19.0);
             self.ui.set_action_item(action);
         }
         let mut confirm = self.ui.get_confirm_item();
         if let Some(game) = place(confirm.id).and_then(|at| self.games.get(at)) {
-            confirm.title = self.label(&game.title, 19.0, self.text_color());
+            confirm.title = self.label(&game.title, 19.0);
             self.ui.set_confirm_item(confirm);
         }
     }
 
     // ----- theme -----
 
-    /// The color of the main text in the theme shown.
-    pub(super) fn text_color(&self) -> Color {
-        if self.theme.is_light(self.system_light) {
-            LIGHT_TEXT_COLOR
-        } else {
-            TEXT_COLOR
-        }
-    }
-
     /// Takes `mode` as the player's theme and, if the palette it gives differs from the one shown,
-    /// applies it and rasterizes the text again in its color.
+    /// applies it.
     pub fn set_theme(&mut self, mode: ThemeMode) {
         self.theme = mode;
         self.apply_theme();
@@ -217,7 +249,6 @@ impl SlintLauncher {
         let pal = self.ui.global::<Pal>();
         if pal.get_light() != light {
             pal.set_light(light);
-            self.rebuild_texts();
             self.fresh = true;
         }
     }
@@ -252,11 +283,24 @@ impl SlintLauncher {
     }
 }
 
-/// The color of the main text, baked into the images of text rasterized here, in the dark theme
-/// and in the light one.
-pub(super) const TEXT_COLOR: Color = Color::rgba(0xf8, 0xfa, 0xfc, 255);
-
-pub(super) const LIGHT_TEXT_COLOR: Color = Color::rgba(0x11, 0x13, 0x18, 255);
-
-/// White, for the text on the message strip.
-pub(super) const WHITE: Color = Color::rgba(255, 255, 255, 255);
+/// `path` with its folders left out from the front until it is short enough for one line: the end
+/// is what tells one game from another.
+fn shortened(path: &str) -> String {
+    const LONGEST: usize = 44;
+    let mut rest = path;
+    while rest.chars().count() > LONGEST {
+        let Some((at, _)) = rest
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| matches!(c, '/' | '\\'))
+        else {
+            break;
+        };
+        rest = &rest[at..];
+    }
+    if rest.len() < path.len() {
+        format!("\u{2026}{rest}")
+    } else {
+        path.to_owned()
+    }
+}

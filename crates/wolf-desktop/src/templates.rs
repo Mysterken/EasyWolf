@@ -186,6 +186,12 @@ pub struct Http {
 impl Http {
     /// A client that follows the redirects GitHub answers downloads with, and only over HTTPS.
     pub fn new() -> Self {
+        Self::bounded(DOWNLOAD_TIMEOUT, "easywolf-packer")
+    }
+
+    /// Like [`Self::new`], for a request that names itself `user_agent` and gives up after
+    /// `timeout`.
+    pub fn bounded(timeout: Duration, user_agent: &str) -> Self {
         let certs: Vec<ureq::tls::Certificate<'static>> = rustls_native_certs::load_native_certs()
             .certs
             .iter()
@@ -203,8 +209,8 @@ impl Http {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .https_only(true)
-            .timeout_global(Some(DOWNLOAD_TIMEOUT))
-            .user_agent("easywolf-packer")
+            .timeout_global(Some(timeout))
+            .user_agent(user_agent)
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
@@ -403,6 +409,17 @@ fn from_dir(dir: &Path, artifact: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_server_that_never_answers_is_given_up_on() {
+        use super::Fetch as _;
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/", silent.local_addr().unwrap());
+        let began = std::time::Instant::now();
+        let http = super::Http::bounded(std::time::Duration::from_millis(300), "EasyWolf");
+        assert!(http.get(&url, 16).is_err());
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    }
+
     use std::cell::Cell;
     use std::collections::HashMap;
 

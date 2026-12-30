@@ -10,14 +10,15 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use wolf_text::tr;
 
 use wolf_parsers::protection::{
-    PROTECTED_MESSAGE, WolfxKind, dat_is_protected, is_wolfx, is_wolfx_font_name, wolfx_kind,
+    WolfxKind, dat_is_protected, is_wolfx, is_wolfx_font_name, wolfx_kind,
 };
 
 use crate::containers::ArchiveNames;
 use crate::files::GameFiles;
-use crate::opt_out::{OPT_OUT, OPT_OUT_MESSAGE, OptOut, files_opted_out};
+use crate::opt_out::{OPT_OUT, OptOut, files_opted_out};
 
 /// Why a game is not played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,11 +46,11 @@ impl Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Protected => PROTECTED_MESSAGE,
+            Self::Protected => tr::messages_pro_protection(),
             Self::UnsupportedVersion => "unsupported archive version",
-            Self::NeedsKey => "This game is locked with a passphrase chosen by its creator. Give the game passphrase to play it.",
-            Self::WrongKey => "The game passphrase given does not open this game.",
-            Self::OptedOut => OPT_OUT_MESSAGE,
+            Self::NeedsKey => tr::messages_needs_passphrase(),
+            Self::WrongKey => tr::messages_wrong_passphrase(),
+            Self::OptedOut => tr::messages_opted_out(),
         })
     }
 }
@@ -444,6 +445,7 @@ fn renamed_archives_in_data_folder(paths: &[&str], folder: &str, names: ArchiveN
 mod tests {
     use super::*;
     use crate::files::MemoryFiles;
+    use crate::opt_out::OPT_OUT_MESSAGE;
     use pretty_assertions::assert_eq;
 
     #[test]

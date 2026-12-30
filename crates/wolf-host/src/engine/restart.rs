@@ -57,10 +57,16 @@ impl EngineHost {
     /// game.
     fn adopt_host_settings(&mut self, mut old: EngineHost) {
         // Before anything moves out of `old`, which this borrows whole.
+        let window_active = old.window_active();
         #[cfg(feature = "gpu")]
         if let Some(renderer) = old.detach_gpu_renderer() {
             self.attach_gpu_renderer(renderer);
         }
+        // The developer's recording goes on through a restart, which it marks.
+        self.developer_recording = old.developer_recording.take();
+        self.reset_developer_recording();
+        self.record_action(StartAction::Restart);
+        self.sync_load_copy();
         // The saves and the files the game wrote, with the voice they speak with.
         let capacities = self.events.world.databases.bank_capacities();
         self.events.world.strings = std::mem::take(&mut old.events.world.strings);
@@ -75,6 +81,9 @@ impl EngineHost {
             .variables
             .keep_clock_tape(old.events.world.variables.clock_tape());
         self.speech = std::mem::take(&mut old.speech);
+        // What the player was told is theirs to read on.
+        old.collect_history();
+        self.history = std::mem::take(&mut old.history);
         if let Some(clock) = old.clock.take() {
             self.set_clock(clock);
         }
@@ -113,6 +122,13 @@ impl EngineHost {
         self.probe_taps = old.probe_taps;
         self.replay_ticks_per_step = old.replay_ticks_per_step;
         self.haptics = old.haptics;
+        self.touch_navigation = old.touch_navigation;
+        self.audio_levels = old.audio_levels;
+        self.events.world.no_clip = old.events.world.no_clip;
+        self.set_texture_budget(old.picture_budget.limit());
+        self.set_repeated_frames_detected(old.motion.repeated.is_some());
+        self.set_trace_ring_enabled(old.trace_ring.is_some());
+        self.set_window_active(window_active);
         self.title_returns = old.title_returns.wrapping_add(1);
         self.set_ui_scale(old.ui_scale);
         self.set_extend_aspect(old.extend_aspect);

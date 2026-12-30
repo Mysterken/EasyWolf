@@ -9,7 +9,7 @@
 //! # Modules
 //!
 //! - [`settings_overlay`]: the in-game settings modal and its keyboard, pointer and gamepad input.
-//! - [`quick_bar`]: the Quick Actions edge pill (Settings, Fast-Forward, held Ctrl, Sub and the
+//! - [`quick_bar`]: the quick bar island (Settings, Fast-Forward, held Ctrl, Sub and the
 //!   game's extra keys), drawn without Slint.
 //! - [`settings_session`]: the modal's edits applied to a running [`wolf_host::EngineHost`].
 //! - [`slint_overlay`]: the Slint settings modal drawn into the overlay.
@@ -48,23 +48,27 @@ pub mod slint_editor;
 pub mod slint_hud;
 pub mod slint_launcher;
 pub mod slint_overlay;
+mod slint_panel;
 mod slint_platform;
 mod slint_ui;
 
-pub use quick_bar::{QuickBar, QuickBarLayout, QuickBarPolicy, QuickButton, QuickHit};
+pub use quick_bar::{
+    QuickBar, QuickBarLayout, QuickBarPolicy, QuickButton, QuickHit, QuickRelease,
+};
 pub use settings_overlay::{SettingsNav, SettingsOverlay, SettingsOverlayState, SettingsTab};
 pub use settings_session::{
-    GamepadRemapSetup, HudClip, SettingsContext, SettingsSession, StorageRequest,
+    GamepadRemapSetup, HudClip, MomentFilesDebug, PlayPanelKind, SettingsContext, SettingsSession,
+    StorageRequest,
 };
 pub use slint_editor::{
-    EditorChrome, EditorEvent, EditorInspector, EditorPopup, EditorSelection, PopupKind,
-    SlintTouchEditor,
+    EditorChrome, EditorEvent, EditorInspector, EditorPicture, EditorPopup, EditorSelection,
+    PRESET_ARROW, PopupKind, PresetCard, PresetDot, SlintTouchEditor,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use slint_launcher::{DetailsForm, IconEdit};
 pub use slint_launcher::{
     ExportProfile, ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent,
-    LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher,
+    LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher, SortColumn,
 };
 pub use slint_overlay::{
     About, GamepadPickerView, GamepadRemapRow, ModalSpot, PointerPhase, SettingsPresentation,

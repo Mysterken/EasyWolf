@@ -325,8 +325,8 @@ fn snapshot(host: &mut EngineHost, magic: u16) -> Snapshot {
     let actor = &host.events.actors[0];
     let cself = world.common_selves.get(COMMON);
     Snapshot {
-        bgm: host.mixer.bgm().cloned(),
-        bgs: host.mixer.bgs(0).cloned(),
+        bgm: host.mixer().bgm().cloned(),
+        bgs: host.mixer().bgs(0).cloned(),
         pictures: [1, 2, 3, 4]
             .iter()
             .filter_map(|&id| {

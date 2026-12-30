@@ -437,6 +437,9 @@ impl SettingsSession {
     /// The pointer or finger that pressed the modal came up at window pixel `(x, y)`: a button,
     /// a switch or a tab is activated here. True when the open modal took it.
     pub fn release(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.panel_pointer(x, y, PointerPhase::Release) {
+            return true;
+        }
         let asked_before = self.take_keyboard_request();
         let taken = self.slint_pointer(x, y, width, height, PointerPhase::Release);
         let asked_now = self.take_keyboard_request();

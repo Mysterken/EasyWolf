@@ -201,7 +201,7 @@
     const presetDesc = {
       commercial: 'Hides developer tools and update checks for commercial distribution.',
       minimal: 'Switches Settings to a compact single-page layout.',
-      kiosk: 'Disables Settings, Quick Bar, and Developer HUD for locked kiosk setups.'
+      kiosk: 'Disables Settings, Quick Actions, and Developer HUD for locked kiosk setups.'
     };
     const compressDesc = {
       lossless: 'Recompresses PNG files smaller without changing any pixel.',
@@ -2211,8 +2211,19 @@
         bounds: 'Zero GPU/window dependencies by default; optional gpu feature targets offscreen textures only.',
         inv: 'Deterministic pixel blitting; 4096-glyph cache; authentic 7-slot picture z-ordering.',
         up: 'wolf-core, wolf-parsers',
-        down: 'wolf-host, wolf-host-ui, all frontends',
+        down: 'wolf-video, wolf-host, wolf-host-ui, all frontends',
         link: 'explanation/internals_render.html'
+      },
+      'wolf-video': {
+        name: 'wolf-video',
+        cat: 'media',
+        desc: 'Pure-Rust video decoders (Ogg Theora, H.264 MP4 with AAC, uncompressed AVI) and their 60 Hz player',
+        entry: 'Video::open(), VideoPlayer::tick()',
+        bounds: 'No OS I/O, threads or clock; a video is opened from its bytes.',
+        inv: 'Same pictures on every target; damaged streams are errors, never panics.',
+        up: 'wolf-render',
+        down: 'wolf-host',
+        link: 'explanation/internals_host.html'
       },
       'wolf-host': {
         name: 'wolf-host',
@@ -2221,7 +2232,7 @@
         entry: 'EngineHost::step(), EngineHost::render(), LayeredFiles, ContainerRegistry',
         bounds: 'Bridges OS primitives without UI toolkit dependencies (Slint lives in wolf-host-ui).',
         inv: 'Thread-safe audio buffering; case-insensitive VFS layering; atomic save writes.',
-        up: 'wolf-core, wolf-render, wolf-parsers',
+        up: 'wolf-core, wolf-render, wolf-video, wolf-parsers',
         down: 'wolf-host-ui, wolf-desktop, wolf-android, wolf-web, wolf-tools',
         link: 'explanation/internals_host.html'
       },
@@ -2272,13 +2283,24 @@
       'wolf-host-ui': {
         name: 'wolf-host-ui',
         cat: 'tooling',
-        desc: 'Bridges wolf-ui Slint components onto wolf-host OverlayLayer (settings modal, DevHUD, launcher, Quick Bar, Touch Editor)',
+        desc: 'Bridges wolf-ui Slint components onto wolf-host OverlayLayer (settings modal, DevHUD, launcher, Quick Actions, Touch Editor)',
         entry: 'SlintLauncher, SlintOverlay, SlintTouchEditor, HudCopy',
         bounds: 'Owns all Slint integration; headless wolf-tools and wolf-host stay completely free of slint.',
         inv: 'Zero window/GPU context ownership; dirty-rect software overlay rendering.',
         up: 'wolf-ui, wolf-host, wolf-render, wolf-core',
         down: 'wolf-desktop, wolf-android, wolf-web',
         link: 'explanation/internals_host.html#declarative-ui-wolf-host-ui--overlaylayer'
+      },
+      'wolf-native': {
+        name: 'wolf-native',
+        cat: 'media',
+        desc: 'What the desktop and Android front ends share: the sound player',
+        entry: 'SoundPlayer, SoundOutput, forward_audio_engine!',
+        bounds: 'Opens no window and no device; a front end hands it its output stream.',
+        inv: 'Each front end keeps its own output stream, files and SoundFont search.',
+        up: 'wolf-host, wolf-core',
+        down: 'wolf-desktop, wolf-android',
+        link: 'explanation/internals_host.html'
       },
       'wolf-packer': {
         name: 'wolf-packer',
@@ -2294,7 +2316,7 @@
       'wolf-tools': {
         name: 'wolf-tools',
         cat: 'tooling',
-        desc: '21 offline QA, corpus audit, bot fuzzing, visual golden comparison, typography, and benchmark CLI binaries',
+        desc: '22 offline QA, corpus audit, bot fuzzing, visual golden comparison, typography, and benchmark CLI binaries',
         entry: 'audit_game_static, sweep_maps, explore_game, replay_state, golden_compare, inspect_typography, bench',
         bounds: 'Depends on wolf-host without wolf-host-ui or slint for fast headless execution.',
         inv: 'Deterministic trace output (trace.jsonl); automated zero-fault and typography parity gates.',
@@ -2338,6 +2360,176 @@
     selectCrate('wolf-core');
   }
 
+  // The address ranges of a variable reference, both ends included, each with what the
+  // resolver says about an address in it. A missing clamp or save takes the default.
+  const VAR_SYS_NAMES = {
+    8: 'Base Font Size',
+    12: 'Message Showing',
+    13: 'Event Active',
+    29: 'Play Time',
+    95: 'BGM Volume',
+    108: 'Frame Commands',
+    110: 'PRNG Seed',
+    116: 'Screen Width',
+    117: 'Screen Height'
+  };
+
+  const describeLiteral = num => ({
+    scope: 'Literal Constant (Immediate Integer)',
+    badgeClass: 'literal',
+    target: 'Direct Value: ' + num,
+    clamp: 'Literal Evaluation (No Clamp)',
+    save: 'Transient / Not Stored',
+    rust: 'VarRef::Literal(raw) in EventInterpreter'
+  });
+
+  const describeMapSelf = num => {
+    const offset = num - 1000000;
+    return {
+      scope: 'Map Event Self Variable',
+      badgeClass: 'map-self',
+      target: `Map Event ID #${Math.floor(offset / 10)} → Self[${offset % 10}]`,
+      rust: 'EventWorld.variables.self_vars (FxHashMap<(u32, u32), ...>)'
+    };
+  };
+
+  const describeThisSelf = num => ({
+    scope: 'Active Event Self Variable',
+    badgeClass: 'this-self',
+    target: `Current Executing Event → Self[${num - 1100000}]`,
+    rust: 'EventWorld.variables.self_vars (Current Map Event Scope)'
+  });
+
+  const describeCommonSelf = num => ({
+    scope: 'Common Event Self Variable',
+    badgeClass: 'common-self',
+    target: `Current Common Event → C[${num - 1600000}]`,
+    rust: 'EventWorld.common_selves (Frame Context)'
+  });
+
+  const describeGlobalInt = num => ({
+    scope: 'Global / Spare Integer Variable',
+    badgeClass: 'normal',
+    target: `Global Register V[${num - 2000000}]`,
+    clamp: '±2,000,000,000 (or ±999,999 with CLAMP flag)',
+    rust: 'EventWorld.variables.globals (VarTable<i32>)'
+  });
+
+  const describeGlobalString = num => ({
+    scope: 'Global String Variable',
+    badgeClass: 'normal',
+    target: `String Register S[${num - 3000000}]`,
+    clamp: 'UTF-8 / Shift-JIS String',
+    rust: 'EventWorld.variables.strings (VarTable<String>)'
+  });
+
+  const describeRandom = num => ({
+    scope: 'Dynamic Random Number (Read-Only)',
+    badgeClass: 'literal',
+    target: `Random integer in 0..=${num - 8000000}`,
+    clamp: 'MINSTD 16807 PRNG',
+    save: 'RNG Seed Persisted in .sav',
+    rust: 'VarRef::Random(max) -> SeededRandom'
+  });
+
+  const describeSystem = num => {
+    const slot = num - 9000000;
+    return {
+      scope: 'System Register',
+      badgeClass: 'system',
+      target: `Sys[${slot}]` + (VAR_SYS_NAMES[slot] ? ` (${VAR_SYS_NAMES[slot]})` : ''),
+      save: 'Partially Persisted / System-Bound',
+      rust: 'EventWorld.variables.system (VarTable<i32>)'
+    };
+  };
+
+  const describeCharacterField = target => ({
+    scope: 'Character / Event Field',
+    badgeClass: 'system',
+    target,
+    save: 'Bound to Active Actor / Party State',
+    rust: 'VarRef::CharacterField (EventActor / Party)'
+  });
+
+  const describeMapEventField = num => {
+    const offset = num - 9100000;
+    return describeCharacterField(`Map Event #${Math.floor(offset / 10)} → Field ${offset % 10}`);
+  };
+
+  const describePartyField = num => {
+    const offset = num - 9180000;
+    const charIdx = Math.floor(offset / 10);
+    const who = charIdx === 0 ? 'Hero' : 'Follower ' + charIdx;
+    return describeCharacterField(`${who} → Field ${offset % 10}`);
+  };
+
+  const describeThisEventField = num => describeCharacterField(`This Event → Field ${num - 9190000}`);
+
+  const describeSystemString = num => ({
+    scope: 'System String Register',
+    badgeClass: 'system',
+    target: `SysStr[${num - 9900000}]`,
+    clamp: 'UTF-8 / Shift-JIS String',
+    save: 'Partially Persisted / Engine-Bound',
+    rust: 'EventWorld.variables.system_strings (VarTable<String>)'
+  });
+
+  const describeOtherCommonSelf = num => {
+    const offset = num - 15000000;
+    return {
+      scope: 'Other Common Event Self Variable',
+      badgeClass: 'other-common',
+      target: `Common Event #${Math.floor(offset / 100)} → C[${offset % 100}]`,
+      rust: 'EventWorld.common_selves (CommonSelves)'
+    };
+  };
+
+  const describeDbCell = (dbName, save) => num => {
+    const r = num % 100000000;
+    const typeIdx = Math.floor(r / 1000000);
+    const dataIdx = Math.floor((r % 1000000) / 100);
+    return {
+      scope: `Direct Database Cell (${dbName})`,
+      badgeClass: 'normal',
+      target: `${dbName} [Type ${typeIdx}, Data ${dataIdx}, Field ${r % 100}]`,
+      save,
+      rust: 'VarRef::Db(DbRef) -> EventWorld.databases'
+    };
+  };
+
+  const describeUnmapped = num => ({
+    scope: 'Unmapped Address',
+    badgeClass: 'literal',
+    target: `Raw Address: ${num}`,
+    save: 'Not Mapped',
+    rust: 'VarRef::decode(raw) -> literal/fallback'
+  });
+
+  const VAR_RANGES = [
+    [-Infinity, 999999, describeLiteral],
+    [1000000, 1099999, describeMapSelf],
+    [1100000, 1100009, describeThisSelf],
+    [1600000, 1600099, describeCommonSelf],
+    [2000000, 2999999, describeGlobalInt],
+    [3000000, 3099999, describeGlobalString],
+    [8000000, 8999999, describeRandom],
+    [9000000, 9099999, describeSystem],
+    [9100000, 9179999, describeMapEventField],
+    [9180000, 9189999, describePartyField],
+    [9190000, 9199999, describeThisEventField],
+    [9900000, 9999999, describeSystemString],
+    [15000000, 15999999, describeOtherCommonSelf],
+    [1000000000, 1099999999, describeDbCell('User DB (UDB)', 'Loaded from BasicData/*.dat')],
+    [1100000000, 1199999999, describeDbCell('Changeable DB (CDB)', 'Included in .sav (CDB)')],
+    [1300000000, 1399999999, describeDbCell('System DB (SysDB)', 'Loaded from BasicData/*.dat')]
+  ];
+
+  function describeAddr(num) {
+    const range = VAR_RANGES.find(([start, end]) => num >= start && num <= end);
+    const describe = range ? range[2] : describeUnmapped;
+    return { clamp: '±2,000,000,000 (VARIABLE_LIMIT)', save: 'Included in .sav', ...describe(num) };
+  }
+
   // 22. Archive Matrix Inspector (internals_parsers.md)
   // 23. Variable Address Resolver & Scope Inspector (internals_core.md)
   function initVarResolver() {
@@ -2353,148 +2545,25 @@
     const saveEl = container.querySelector('.var-metric-save');
     const rustEl = container.querySelector('.var-metric-rust');
 
+    const setText = (el, text) => {
+      if (el) el.textContent = text;
+    };
+
     function resolveAddr(val) {
       const num = parseInt(String(val).replace(/[,_\s]/g, ''), 10);
       if (isNaN(num)) {
-        if (scopeEl) scopeEl.textContent = 'Invalid Numeric Input';
+        setText(scopeEl, 'Invalid Numeric Input');
         return;
       }
 
-      let scope = '', badgeClass = '', target = '', clamp = '±2,000,000,000 (VARIABLE_LIMIT)', save = 'Included in .sav', rust = '';
-
-      if (num < 1000000) {
-        scope = 'Literal Constant (Immediate Integer)';
-        badgeClass = 'literal';
-        target = 'Direct Value: ' + num;
-        clamp = 'Literal Evaluation (No Clamp)';
-        save = 'Transient / Not Stored';
-        rust = 'VarRef::Literal(raw) in EventInterpreter';
-      } else if (num >= 1000000 && num <= 1099999) {
-        const offset = num - 1000000;
-        const evId = Math.floor(offset / 10);
-        const slot = offset % 10;
-        scope = 'Map Event Self Variable';
-        badgeClass = 'map-self';
-        target = `Map Event ID #${evId} → Self[${slot}]`;
-        rust = 'EventWorld.variables.self_vars (FxHashMap<(u32, u32), ...>)';
-      } else if (num >= 1100000 && num <= 1100009) {
-        const slot = num - 1100000;
-        scope = 'Active Event Self Variable';
-        badgeClass = 'this-self';
-        target = `Current Executing Event → Self[${slot}]`;
-        rust = 'EventWorld.variables.self_vars (Current Map Event Scope)';
-      } else if (num >= 1600000 && num <= 1600099) {
-        const slot = num - 1600000;
-        scope = 'Common Event Self Variable';
-        badgeClass = 'common-self';
-        target = `Current Common Event → C[${slot}]`;
-        rust = 'EventWorld.common_selves (Frame Context)';
-      } else if (num >= 2000000 && num <= 2999999) {
-        const slot = num - 2000000;
-        scope = 'Global / Spare Integer Variable';
-        badgeClass = 'normal';
-        target = `Global Register V[${slot}]`;
-        clamp = '±2,000,000,000 (or ±999,999 with CLAMP flag)';
-        rust = 'EventWorld.variables.globals (VarTable<i32>)';
-      } else if (num >= 3000000 && num <= 3099999) {
-        const slot = num - 3000000;
-        scope = 'Global String Variable';
-        badgeClass = 'normal';
-        target = `String Register S[${slot}]`;
-        clamp = 'UTF-8 / Shift-JIS String';
-        rust = 'EventWorld.variables.strings (VarTable<String>)';
-      } else if (num >= 8000000 && num <= 8999999) {
-        const maxVal = num - 8000000;
-        scope = 'Dynamic Random Number (Read-Only)';
-        badgeClass = 'literal';
-        target = `Random integer in 0..=${maxVal}`;
-        clamp = 'MINSTD 16807 PRNG';
-        save = 'RNG Seed Persisted in .sav';
-        rust = 'VarRef::Random(max) -> SeededRandom';
-      } else if (num >= 9000000 && num <= 9099999) {
-        const slot = num - 9000000;
-        scope = 'System Register';
-        badgeClass = 'system';
-        const sysNames = {
-          8: 'Base Font Size',
-          12: 'Message Showing',
-          13: 'Event Active',
-          29: 'Play Time',
-          95: 'BGM Volume',
-          108: 'Frame Commands',
-          110: 'PRNG Seed',
-          116: 'Screen Width',
-          117: 'Screen Height'
-        };
-        target = `Sys[${slot}]` + (sysNames[slot] ? ` (${sysNames[slot]})` : '');
-        save = 'Partially Persisted / System-Bound';
-        rust = 'EventWorld.variables.system (VarTable<i32>)';
-      } else if (num >= 9100000 && num <= 9199999) {
-        scope = 'Character / Event Field';
-        badgeClass = 'system';
-        if (num >= 9190000) {
-          target = `This Event → Field ${num - 9190000}`;
-        } else if (num >= 9180000) {
-          const offset = num - 9180000;
-          const charIdx = Math.floor(offset / 10);
-          const field = offset % 10;
-          target = `${charIdx === 0 ? 'Hero' : 'Follower ' + charIdx} → Field ${field}`;
-        } else {
-          const offset = num - 9100000;
-          const evId = Math.floor(offset / 10);
-          const field = offset % 10;
-          target = `Map Event #${evId} → Field ${field}`;
-        }
-        save = 'Bound to Active Actor / Party State';
-        rust = 'VarRef::CharacterField (EventActor / Party)';
-      } else if (num >= 9900000 && num <= 9999999) {
-        const slot = num - 9900000;
-        scope = 'System String Register';
-        badgeClass = 'system';
-        target = `SysStr[${slot}]`;
-        clamp = 'UTF-8 / Shift-JIS String';
-        save = 'Partially Persisted / Engine-Bound';
-        rust = 'EventWorld.variables.system_strings (VarTable<String>)';
-      } else if (num >= 15000000 && num <= 15999999) {
-        const offset = num - 15000000;
-        const commId = Math.floor(offset / 100);
-        const slot = offset % 100;
-        scope = 'Other Common Event Self Variable';
-        badgeClass = 'other-common';
-        target = `Common Event #${commId} → C[${slot}]`;
-        rust = 'EventWorld.common_selves (CommonSelves)';
-      } else if (
-        (num >= 1000000000 && num <= 1099999999) ||
-        (num >= 1100000000 && num <= 1199999999) ||
-        (num >= 1300000000 && num <= 1399999999)
-      ) {
-        const dbName = num < 1100000000 ? 'User DB (UDB)' : (num < 1200000000 ? 'Changeable DB (CDB)' : 'System DB (SysDB)');
-        const r = num % 100000000;
-        const typeIdx = Math.floor(r / 1000000);
-        const dataIdx = Math.floor((r % 1000000) / 100);
-        const fieldIdx = r % 100;
-        scope = `Direct Database Cell (${dbName})`;
-        badgeClass = 'normal';
-        target = `${dbName} [Type ${typeIdx}, Data ${dataIdx}, Field ${fieldIdx}]`;
-        save = num >= 1100000000 && num < 1200000000 ? 'Included in .sav (CDB)' : 'Loaded from BasicData/*.dat';
-        rust = 'VarRef::Db(DbRef) -> EventWorld.databases';
-      } else {
-        scope = 'Unmapped Address';
-        badgeClass = 'literal';
-        target = `Raw Address: ${num}`;
-        save = 'Not Mapped';
-        rust = 'VarRef::decode(raw) -> literal/fallback';
-      }
-
-      if (badgeEl) {
-        badgeEl.className = 'var-result-badge ' + badgeClass;
-        badgeEl.textContent = scope;
-      }
-      if (scopeEl) scopeEl.textContent = scope;
-      if (targetEl) targetEl.textContent = target;
-      if (clampEl) clampEl.textContent = clamp;
-      if (saveEl) saveEl.textContent = save;
-      if (rustEl) rustEl.textContent = rust;
+      const { scope, badgeClass, target, clamp, save, rust } = describeAddr(num);
+      if (badgeEl) badgeEl.className = 'var-result-badge ' + badgeClass;
+      setText(badgeEl, scope);
+      setText(scopeEl, scope);
+      setText(targetEl, target);
+      setText(clampEl, clamp);
+      setText(saveEl, save);
+      setText(rustEl, rust);
     }
 
     if (input) {
