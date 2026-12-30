@@ -7141,6 +7141,7 @@ dependencies = [
  "wolf-plugin",
  "wolf-render",
  "wolf-text",
+ "xkbcommon-dl",
 ]
 
 [[package]]

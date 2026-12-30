@@ -102,6 +102,9 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gilrs = { version = "0.11.2", optional = true }
+# Already in the build through winit, which loads these libraries while it runs: asked here
+# whether they load, to say which one is missing before the window is created.
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 
 [dev-dependencies]
 pretty_assertions = "1.4"

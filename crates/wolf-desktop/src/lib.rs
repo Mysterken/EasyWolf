@@ -88,6 +88,8 @@ mod ui_feedback;
 mod unpack;
 mod wgpu_presenter;
 mod window_scale;
+#[cfg(any(target_os = "linux", test))]
+mod x11_libs;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -790,18 +792,19 @@ fn needs_shelf(registry: &ContainerRegistry) -> bool {
 
 /// The window system's event loop. On Linux it is X11's whenever there is an X server to talk to
 /// (`DISPLAY`): `WSLg`'s Wayland compositor drops its socket (`Broken pipe`) while a window is
-/// being resized, which `XWayland` survives. Without `DISPLAY` winit chooses as it always did.
-fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+/// being resized, which `XWayland` survives. Without `DISPLAY` winit chooses as it always did, as
+/// it does when an X11 keyboard library is missing and there is a Wayland session ([`x11_libs`]).
+fn event_loop() -> Result<EventLoop<()>, Box<dyn std::error::Error>> {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut builder = EventLoop::builder();
     #[cfg(target_os = "linux")]
     {
         use winit::platform::x11::EventLoopBuilderExtX11;
-        if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
+        if x11_libs::use_x11()? {
             builder.with_x11();
         }
     }
-    builder.build()
+    Ok(builder.build()?)
 }
 
 /// The fonts text is drawn with, for the boot log: each slot's family, the
