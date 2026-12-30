@@ -86,6 +86,9 @@ changes on every system.
   meanwhile. Listing the games is also much quicker on every system.
 - On Android a game starts sooner: the graphics are set up while it is read, and
   what the graphics driver prepares is kept for the next time.
+- A playing game uses less processor time where it shows a video or plays
+  music: in the rain scene at the start of one measured game, on one Android
+  phone, 77 % of a processor core where the same build took 93 % before.
 
 ## Fixed
 
