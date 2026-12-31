@@ -26,7 +26,7 @@ fn a_phones_columns_follow_its_width() {
         (960, 7),
         (1280, 9),
     ] {
-        let mut launcher = phone(width);
+        let launcher = phone(width);
         assert_eq!(launcher.columns(), columns, "{width} wide");
         let least = if width < 960 { 94.0 } else { 116.0 };
         let (tile, _) = launcher.tile_and_icon();
