@@ -68,3 +68,32 @@ fn a_computers_icon_follows_the_tiles_at_every_size_of_the_slider() {
     }
     assert!(tiles[0] < tiles[1] && tiles[1] < tiles[2], "{tiles:?}");
 }
+
+/// How many pixels of the library's frame are exactly `color`.
+fn pixels_of(launcher: &mut SlintLauncher, color: u32) -> usize {
+    let (width, height) = launcher.size();
+    let mut frame = vec![0u32; width as usize * height as usize];
+    launcher.render(&mut frame, width, height);
+    frame.iter().filter(|&&pixel| pixel == color).count()
+}
+
+#[test]
+fn a_card_has_a_light_for_a_new_game_and_none_for_saves_or_patches() {
+    const AMBER: u32 = 0x00f5_9e0b;
+    const GREEN: u32 = 0x0010_b981;
+    for layout in [LayoutMode::Grid, LayoutMode::List] {
+        for new in [false, true] {
+            let mut launcher = SlintLauncher::new();
+            let mut list = games(2);
+            list[1].is_new = new;
+            launcher.set_games(&list, vec![String::new(); 2]);
+            launcher.set_counts(&[3, 0], &[1, 0]);
+            launcher.set_layout_mode(layout);
+            launcher.resize(SIZES[0].0, SIZES[0].1);
+            launcher.refresh();
+            let what = format!("{layout:?}, new {new}");
+            assert_eq!(pixels_of(&mut launcher, AMBER), 0, "{what}");
+            assert_eq!(pixels_of(&mut launcher, GREEN) > 0, new, "{what}");
+        }
+    }
+}
