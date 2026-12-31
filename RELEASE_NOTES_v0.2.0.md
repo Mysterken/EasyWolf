@@ -100,6 +100,9 @@ changes on every system.
 
 ## Fixed
 
+- A dialogue box meant to open above the speaking character no longer sits on top
+  of them. Events can now read which picture a character is drawn with, which
+  games use to measure how tall the character is.
 - A zipped game with many thousands of files starts in seconds. One with 40,000
   took well over a minute before its first picture.
 - A game with no `Game.exe`, or a renamed one, shows its own icon again, also

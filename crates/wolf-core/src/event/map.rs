@@ -395,6 +395,10 @@ impl EventRunner {
     /// the same positions as [`EventWorld::map_info`]; a common event measuring its caller's
     /// distance to the hero needs them.
     fn refresh_event_fields(&mut self, events: &[WolfMapEvent]) {
+        let sprites = &mut self.world.variables.event_sprites;
+        sprites.clear();
+        let names = self.world.map_info.graphics.iter();
+        sprites.extend(events.iter().map(|event| event.id).zip(names.cloned()));
         let fields = &mut self.world.variables.event_fields;
         fields.clear();
         fields.extend(self.actors.iter().zip(events).map(|(actor, event)| {
