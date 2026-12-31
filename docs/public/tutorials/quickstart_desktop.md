@@ -170,7 +170,7 @@ The **Settings → System** page opens both too. Moments are stored beside the g
 
 Press `F2`, press `Start` on a controller, or swipe three fingers down on a touchscreen to open Settings:
 
-- **Controls:** Switch **Confirm Button** between Xbox (`A` confirms) and Nintendo (`B` confirms) under **Controller**, rebind Confirm/Cancel/Sub under **Keyboard**, or toggle touch pad options.
+- **Controls:** Switch **Confirm Button** between Xbox (`A` confirms) and Nintendo (`B` confirms) under **Controller**, rebind Confirm/Cancel/Sub under **Keyboard**, or toggle touch pad options. Some games move Confirm and Cancel to other controller buttons. In such a game a controller follows the game, and **Confirm Button** exchanges the two.
 
 - **Touch:** Tune tap-to-walk, **Tap-to-Walk Dash** (`Off`, `Double-Tap`, or `Auto Far`), long-press timing, and two-finger cancel (these also work with a mouse).
 

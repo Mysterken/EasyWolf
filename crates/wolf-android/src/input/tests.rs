@@ -469,6 +469,7 @@ fn fingers_net_independently() {
             sub: true,
             // Confirm is pad button 1; Dash is no pad button.
             pad_buttons: 0b1,
+            keyed_pad_buttons: 0b1,
             ..InputSnapshot::default()
         }
     );

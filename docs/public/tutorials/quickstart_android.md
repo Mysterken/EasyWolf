@@ -121,6 +121,8 @@ USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir,
 | **Select** | Message history |
 | **Right stick press** | Save anywhere |
 
+Some games move Confirm and Cancel to other controller buttons. In such a game a controller follows the game, and **Confirm Button** exchanges the two.
+
 A button you rebound keeps the job you gave it.
 
 **Per-Game Gamepad Remapping:** Open **Settings → Controls → Gamepad Remapping** while playing to rebind any controller button to game-detected keys, core actions, any keyboard key (`A–Z`, `0–9`, `F1–F12`, `Space`, `Tab`, `LCtrl`, etc.), WOLF RPG virtual pad buttons (`P1–P15`, used by games that check extra controller slots), **Fast-Forward**, or **Settings**. Tap **`+ Add Key`** to pick or type/press a key, then press the controller button you want to assign, with optional **Hold / Toggle** latching.

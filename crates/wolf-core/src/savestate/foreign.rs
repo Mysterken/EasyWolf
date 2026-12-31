@@ -127,6 +127,8 @@ persist_struct!(InputSnapshot {
     keys,
     pad_buttons,
     mouse
+} skip {
+    keyed_pad_buttons
 });
 persist_struct!(DirectionCodes {
     eight,

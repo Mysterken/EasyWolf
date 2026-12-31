@@ -4196,39 +4196,38 @@ fn rebinding_the_key_config_moves_confirm_cancel_sub() {
 }
 
 #[test]
-fn the_pad_button_sent_with_a_key_follows_the_pad_key_config() {
+fn a_press_is_confirm_or_cancel_once_whatever_the_pad_key_config_holds() {
     let mut runner = runner_with(&[]);
     let (map, tileset) = floor();
     let world = MapCollision::new(&map, &tileset);
-    let mut pad_seen = |runner: &mut EventRunner, input: InputSnapshot| {
+    let seen = |runner: &mut EventRunner, input: InputSnapshot| {
         runner.tick(&mut Player::new(4, 4), &input, &[], &world);
-        runner.keys.previous.pad_buttons
+        let seen = runner.keys.previous;
+        (seen.action, seen.cancel, seen.pad_buttons)
     };
-    // What a host sends: each key with pad button 1, 2 or 3 beside it.
+    // A key or an on-screen button: the host sends a pad button beside it.
     let confirm = InputSnapshot {
         action: true,
         pad_buttons: 0b001,
+        keyed_pad_buttons: 0b001,
         ..InputSnapshot::default()
     };
-    let cancel = InputSnapshot {
-        cancel: true,
-        pad_buttons: 0b010,
-        ..InputSnapshot::default()
+    // The first button of a real controller, which hosts also read as Confirm.
+    let first = InputSnapshot {
+        keyed_pad_buttons: 0,
+        ..confirm
     };
-    assert_eq!(pad_seen(&mut runner, confirm), 0b001);
-    // A game that binds Confirm to pad button 2 swaps the two.
+    assert_eq!(seen(&mut runner, confirm), (true, false, 0b001));
+    assert_eq!(seen(&mut runner, first), (true, false, 0b001));
+    // A game that binds Confirm to pad button 2, and so Cancel to button 1.
     runner
         .world
         .variables
         .set_int(trigger_scope(1), 9_000_055, 302);
-    assert_eq!(pad_seen(&mut runner, confirm), 0b010);
-    assert_eq!(pad_seen(&mut runner, cancel), 0b001);
-    // A pad button pressed on its own stays itself.
-    let button = InputSnapshot {
-        pad_buttons: 0b001,
-        ..InputSnapshot::default()
-    };
-    assert_eq!(pad_seen(&mut runner, button), 0b001);
+    // The key stays Confirm, and the button beside it follows.
+    assert_eq!(seen(&mut runner, confirm), (true, false, 0b010));
+    // The controller's button stays itself, and is what the game binds to it.
+    assert_eq!(seen(&mut runner, first), (false, true, 0b001));
 }
 
 #[test]

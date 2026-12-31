@@ -334,6 +334,10 @@ pub struct InputSnapshot {
     /// Gamepad buttons for command 123's pad device: bit `n` is pad button
     /// `n + 1` (code `301 + n`).
     pub pad_buttons: u16,
+    /// The bits of `pad_buttons` 1, 2 and 3 that a key or an on-screen button sends beside
+    /// Confirm, Cancel and Sub. They go to whichever button the game binds to that key; the
+    /// other bits are buttons of a controller and stay as they are.
+    pub keyed_pad_buttons: u16,
     /// The pointer, for command 123's mouse device and system variables 71 /
     /// 72. A touch screen reports its tap as the left button.
     pub mouse: MouseState,
@@ -394,6 +398,7 @@ impl InputSnapshot {
         sub: false,
         keys: KeyboardKeys::NONE,
         pad_buttons: 0,
+        keyed_pad_buttons: 0,
         mouse: MouseState::NONE,
     };
 
@@ -411,6 +416,7 @@ impl InputSnapshot {
             sub: pressed(self.sub, before.sub),
             keys: self.keys.pressed_since(&before.keys),
             pad_buttons: self.pad_buttons & !before.pad_buttons,
+            keyed_pad_buttons: self.keyed_pad_buttons & !before.keyed_pad_buttons,
             // The pointer stays where it is; only the buttons are edges.
             mouse: MouseState {
                 left: pressed(self.mouse.left, before.mouse.left),

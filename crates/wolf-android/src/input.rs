@@ -1303,6 +1303,7 @@ impl TouchTracker {
                 | u16::from(cancel) << 1
                 | u16::from(sub) << 2
                 | u16::from(button_4) << 3,
+            keyed_pad_buttons: u16::from(confirm) | u16::from(cancel) << 1 | u16::from(sub) << 2,
             ..dpad.snapshot()
         };
         let keys = [
@@ -1332,9 +1333,11 @@ impl TouchTracker {
             }
         }
         // Pad buttons 1 to 3 are the confirm, cancel and sub keys, however they were pressed.
-        snapshot.pad_buttons |= u16::from(snapshot.action)
+        let beside = u16::from(snapshot.action)
             | u16::from(snapshot.cancel) << 1
             | u16::from(snapshot.sub) << 2;
+        snapshot.pad_buttons |= beside;
+        snapshot.keyed_pad_buttons |= beside;
     }
 }
 
