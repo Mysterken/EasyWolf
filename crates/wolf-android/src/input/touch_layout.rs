@@ -20,11 +20,15 @@ const ARC_DEGREES: [f64; 4] = [30.0, 0.0, 90.0, 60.0];
 const ROW_PITCH: f64 = 1.1;
 
 /// How far the pad's and the buttons' outer rims stand from the side edges and the bottom, out of
-/// a phone of 390 logical pixels across: about 6 mm from the sides held sideways and 5 mm
-/// elsewhere. Dash then still covers under 4 mm of a 4:3 picture on a phone as long as the design's.
-const SIDEWAYS_SIDE: f64 = 35.0;
+/// a phone of 390 logical pixels across. Held sideways the hands are at the middle of the short
+/// edges, so they rest about 8 mm from the sides and 11 mm from the bottom; upright about 5 mm.
+const SIDEWAYS_SIDE: f64 = 47.0;
+const SIDEWAYS_BOTTOM: f64 = 64.0;
 const UPRIGHT_SIDE: f64 = 28.0;
-const BOTTOM: f64 = 29.0;
+const UPRIGHT_BOTTOM: f64 = 29.0;
+/// What an arc or a row too wide to move in keeps from the side edges held sideways, where the
+/// pad leaves room for it.
+const CROWDED_SIDE: f64 = 35.0;
 /// What the side edges leave between the pad and the buttons when the window is narrow.
 const BETWEEN: f64 = 18.0;
 
@@ -72,9 +76,25 @@ impl Places {
         } else if upright {
             (side(left, UPRIGHT_SIDE), side(right, UPRIGHT_SIDE))
         } else {
-            (side(left, SIDEWAYS_SIDE), side(right, SIDEWAYS_SIDE))
+            // An arc and a row are wider than the diamond, so they stop moving in sooner.
+            let across = match arrangement {
+                ButtonArrangement::Diamond => 2.0 * reach,
+                ButtonArrangement::Arc => button_radius * 2.0 * (ARC_RADIUS + 1.0),
+                ButtonArrangement::Row => button_radius * 2.0 * (3.0 * ROW_PITCH + 1.0),
+            };
+            let free = (width - 2.0 * dpad_radius - across - unit * BETWEEN / 390.0) / 2.0;
+            let farther = |least: f64| {
+                let near = side(least, CROWDED_SIDE);
+                free.min(unit * SIDEWAYS_SIDE / 390.0).max(near)
+            };
+            (farther(left), farther(right))
         };
-        let bottom = unit * BOTTOM / 390.0;
+        let bottom =
+            unit * if upright {
+                UPRIGHT_BOTTOM
+            } else {
+                SIDEWAYS_BOTTOM
+            } / 390.0;
         // Where an arc or a row kept from both edges, and keeps from the side held upright.
         let corner = unit * 11.0 / 390.0;
         let (dpad_y, buttons_y) = if upright {
