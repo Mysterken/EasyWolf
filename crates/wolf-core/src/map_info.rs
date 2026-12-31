@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use wolf_parsers::tileset::passability;
+use wolf_parsers::tileset::{PAST_END_FLAGS, passability};
 
 use crate::character_shadow::{CharacterShadows, shadow_info_value};
 use crate::collision::{
@@ -278,6 +278,8 @@ pub struct MapGrid {
     /// The tileset's chip files and passability flags, as a save holds them;
     /// `None` when the tileset lacks the 31 auto-tile files of the build.
     pub tileset: Option<MapTileset>,
+    /// The tileset's [`wolf_parsers::WolfTileSet::past_end_passes`].
+    pub past_end_passes: bool,
 }
 
 impl MapGrid {
@@ -290,6 +292,7 @@ impl MapGrid {
             layers: self.layers,
             tiles: &self.tiles,
             flags: PassabilityFlags::Signed(&tileset.passability),
+            past_end_passes: self.past_end_passes,
         })
     }
 
@@ -337,7 +340,8 @@ impl MapGrid {
                 let raw = *self.tiles.get(at(layer)?)?;
                 (!is_empty_tile(raw, layer)).then(|| MapCollision::tile_slot(raw))
             }));
-            let open = stack_fully_passable(slots, PassabilityFlags::Signed(&tileset.passability));
+            let flags = PassabilityFlags::Signed(&tileset.passability);
+            let open = stack_fully_passable(slots, flags, self.past_end_passes);
             *self.passable.get_mut(cell)? = open;
         }
         Some(())
@@ -680,11 +684,14 @@ impl MapInfo {
                 .filter_map(|slot| usize::try_from(slot).ok()),
         );
         for slot in slots {
-            // A slot the tileset does not define blocks.
-            let Some(&flags) = tileset.passability.get(slot) else {
+            // A slot the tileset does not define blocks, unless the set passes.
+            let listed = tileset
+                .passability
+                .get(slot)
+                .map(|&flags| flags.cast_unsigned());
+            let Some(flags) = listed.or(grid.past_end_passes.then_some(PAST_END_FLAGS)) else {
                 return false;
             };
-            let flags = flags.cast_unsigned();
             if flags & passability::ALL_BLOCKED == passability::ALL_BLOCKED {
                 return false;
             }
@@ -1356,6 +1363,7 @@ mod tests {
                 passable,
                 tag_numbers: Arc::default(),
                 tileset: None,
+                past_end_passes: false,
             }),
             events: vec![
                 CharacterInfo {

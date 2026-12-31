@@ -91,11 +91,28 @@ pub struct WolfTileSet {
     pub tag_numbers: Vec<u8>,
     /// One [`passability`] bitmask per tile, indexed by tile ID.
     pub passability_flags: Vec<u32>,
+    /// Not in the file: whoever runs the game sets it for a game whose player is stopped by no
+    /// tile past the end of this set ([`Self::flags_of`]).
+    pub past_end_passes: bool,
 }
 
+/// What [`WolfTileSet::flags_of`] answers past the end of a set whose player is not stopped
+/// there: nothing of its own, the layer below decides.
+pub const PAST_END_FLAGS: u32 = passability::MATCH_LAYER_BELOW;
+
 /// Passability and attribute queries by tile index. A tile index beyond the
-/// tileset's flags counts as blocked in every direction with no attributes.
+/// tileset's flags counts as blocked in every direction with no attributes, unless
+/// [`WolfTileSet::past_end_passes`].
 impl WolfTileSet {
+    /// The flags of the tile, [`PAST_END_FLAGS`] past the end of a set that passes; `None`
+    /// for a tile that blocks because the set does not list it.
+    pub fn flags_of(&self, tile_id: usize) -> Option<u32> {
+        self.passability_flags
+            .get(tile_id)
+            .copied()
+            .or(self.past_end_passes.then_some(PAST_END_FLAGS))
+    }
+
     /// Returns whether the tile can be entered moving down.
     pub fn is_passable_down(&self, tile_id: usize) -> bool {
         self.is_open(tile_id, passability::DOWN_BLOCKED)
@@ -179,7 +196,7 @@ impl WolfTileSet {
     /// movement as a whole: any of its four quarter bits closes every edge
     /// (Game.exe's whole-step test), and with none set it is open.
     fn is_open(&self, tile_id: usize, blocked: u32) -> bool {
-        self.passability_flags.get(tile_id).is_some_and(|&flags| {
+        self.flags_of(tile_id).is_some_and(|flags| {
             if flags & passability::QUARTER_TILE != 0 {
                 flags & passability::ALL_BLOCKED == 0
             } else {
@@ -288,6 +305,7 @@ impl WolfTileSetData {
                 auto_tile_files,
                 tag_numbers,
                 passability_flags,
+                past_end_passes: false,
             });
         }
 
@@ -419,6 +437,7 @@ mod tests {
             auto_tile_files: Vec::new(),
             tag_numbers: vec![0; flags.len()],
             passability_flags: flags.to_vec(),
+            past_end_passes: false,
         };
         let squares: Vec<bool> = (0..6).map(|tile| set.is_square(tile)).collect();
         // The tile past the flags is no square.
@@ -433,6 +452,7 @@ mod tests {
             auto_tile_files: Vec::new(),
             tag_numbers: vec![0; flags.len()],
             passability_flags: flags.to_vec(),
+            past_end_passes: false,
         };
         let plain = with(&[0, passability::SQUARE, passability::COUNTER]);
         assert!(!plain.has_star_tiles() && !plain.has_triangle_tiles());
@@ -602,6 +622,7 @@ mod tests {
             auto_tile_files: Vec::new(),
             tag_numbers: Vec::new(),
             passability_flags: vec![0x002A, 0x0020, 0x0001, 0x0022 | 0x0004],
+            past_end_passes: false,
         };
         let dirs = |id| {
             [
@@ -627,6 +648,7 @@ mod tests {
             auto_tile_files: Vec::new(),
             tag_numbers: Vec::new(),
             passability_flags: vec![0x210, 0x300, 0x0F, 0x200, 0x00],
+            past_end_passes: false,
         };
         let above: Vec<_> = (0..6).map(|id| t.is_drawn_above_characters(id)).collect();
         assert_eq!(above, [true, true, false, false, false, false]);

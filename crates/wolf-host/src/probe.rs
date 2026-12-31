@@ -1301,6 +1301,7 @@ pub(crate) mod tests {
             auto_tile_files: Vec::new(),
             tag_numbers: vec![0; 64],
             passability_flags: vec![0; 64],
+            past_end_passes: false,
         };
         (map, tileset)
     }

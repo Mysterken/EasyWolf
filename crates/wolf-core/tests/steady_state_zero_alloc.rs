@@ -103,6 +103,7 @@ fn floor() -> (WolfMap, WolfTileSet) {
         auto_tile_files: Vec::new(),
         tag_numbers: vec![0; SLOT_COUNT],
         passability_flags: vec![0; SLOT_COUNT],
+        past_end_passes: false,
     };
     (map, tileset)
 }

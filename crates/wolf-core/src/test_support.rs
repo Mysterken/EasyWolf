@@ -24,6 +24,7 @@ pub fn tileset(flags: &[(u32, u32)]) -> WolfTileSet {
         auto_tile_files: Vec::new(),
         tag_numbers: vec![0; SLOT_COUNT],
         passability_flags,
+        past_end_passes: false,
     }
 }
 

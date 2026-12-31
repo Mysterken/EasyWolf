@@ -637,6 +637,7 @@ impl EngineHost {
     /// command 240 changes and restores: a map load or command 241 drops
     /// every change an earlier command 240 made.
     pub(super) fn rebase_tile_passability(&mut self) {
+        self.tileset.past_end_passes = self.events.compat.tiles_past_set_open;
         self.events.world.tile_passability.rebase(
             &self.tileset.passability_flags,
             self.tileset.auto_tile_files.len(),

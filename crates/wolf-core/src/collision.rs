@@ -6,7 +6,7 @@ use wolf_parsers::tileset::passability::{
     ALL_BLOCKED, COUNTER, DOWN_BLOCKED, LEFT_BLOCKED, MATCH_LAYER_BELOW, QUARTER_TILE,
     RIGHT_BLOCKED, UP_BLOCKED,
 };
-use wolf_parsers::tileset::{AUTOTILE_COUNT_V209, AUTOTILE_COUNT_V210};
+use wolf_parsers::tileset::{AUTOTILE_COUNT_V209, AUTOTILE_COUNT_V210, PAST_END_FLAGS};
 use wolf_parsers::{WolfMap, WolfTileSet};
 
 use crate::contact::{HalfPoint, UNITS_PER_TILE};
@@ -113,7 +113,8 @@ pub trait CollisionWorld {
 /// holding a non-empty tile that is neither a star nor "match layer below"
 /// decides; a cell with no such tile is open.
 /// Steps off the map and tiles whose slot the tileset does not define are
-/// blocked. An autotile with no image file follows its flags like any other.
+/// blocked (for a 2.x game the layer below answers for such a slot,
+/// [`crate::compat::CompatProfile::tiles_past_set_open`]). An autotile with no image file follows its flags like any other.
 ///
 /// A diagonal step is open only when both of its L-shaped detours are: the
 /// horizontal step then the vertical one, and the vertical step then the
@@ -158,9 +159,10 @@ pub(crate) fn stack_slots_or_slot_zero(
 pub(crate) fn stack_fully_passable(
     slots: impl Iterator<Item = usize>,
     flags: PassabilityFlags<'_>,
+    past_end_passes: bool,
 ) -> bool {
     for slot in slots {
-        let Some(f) = flags.get(slot) else {
+        let Some(f) = flags.get_or_past_end(slot, past_end_passes) else {
             return false;
         };
         if f & ALL_BLOCKED != 0 {
@@ -325,6 +327,7 @@ impl<'a> MapCollision<'a> {
             passable,
             tag_numbers: Arc::from(self.tileset.tag_numbers.as_slice()),
             tileset: self.map_tileset(),
+            past_end_passes: self.tileset.past_end_passes,
         }
     }
 
@@ -389,6 +392,7 @@ impl<'a> MapCollision<'a> {
                     .filter_map(|layer| self.slot_at(cell, layer)),
             ),
             PassabilityFlags::Unsigned(&self.tileset.passability_flags),
+            self.tileset.past_end_passes,
         )
     }
 
@@ -459,6 +463,7 @@ impl<'a> MapCollision<'a> {
             layers: self.layers(),
             tiles: &self.map.tiles,
             flags: PassabilityFlags::Unsigned(&self.tileset.passability_flags),
+            past_end_passes: self.tileset.past_end_passes,
         }
     }
 
@@ -598,6 +603,9 @@ pub struct UnitTiles<'a> {
     pub tiles: &'a [u32],
     /// Passability flags indexed by tile slot.
     pub flags: PassabilityFlags<'a>,
+    /// A slot past the end of `flags` leaves the answer to the layer below
+    /// ([`WolfTileSet::past_end_passes`]).
+    pub past_end_passes: bool,
 }
 
 /// The passability flags per tile slot, as a tileset ([`WolfTileSet`]) or a
@@ -617,6 +625,11 @@ impl PassabilityFlags<'_> {
             Self::Unsigned(flags) => flags.get(slot).copied(),
             Self::Signed(flags) => flags.get(slot).map(|&flags| flags.cast_unsigned()),
         }
+    }
+
+    /// [`Self::get`], with [`PAST_END_FLAGS`] past the end when `past_end_passes`.
+    fn get_or_past_end(&self, slot: usize, past_end_passes: bool) -> Option<u32> {
+        self.get(slot).or(past_end_passes.then_some(PAST_END_FLAGS))
     }
 }
 
@@ -662,7 +675,7 @@ impl UnitTiles<'_> {
     /// not define (Game.exe refuses those steps).
     pub fn tile_flags(&self, x: i32, y: i32, layer: usize) -> Option<u32> {
         let slot = usize::try_from(self.tile_slot(x, y, layer)?).ok()?;
-        self.flags.get(slot)
+        self.flags.get_or_past_end(slot, self.past_end_passes)
     }
 
     /// Game.exe: half position `(x, y)` is on the
@@ -752,7 +765,7 @@ impl UnitTiles<'_> {
             }
             let Some(flags) = slot
                 .and_then(|slot| usize::try_from(slot).ok())
-                .and_then(|slot| self.flags.get(slot))
+                .and_then(|slot| self.flags.get_or_past_end(slot, self.past_end_passes))
             else {
                 return false;
             };

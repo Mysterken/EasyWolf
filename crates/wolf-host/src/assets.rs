@@ -601,6 +601,7 @@ impl AssetLoader {
             auto_tile_files: vec![WolfString::default(); 31],
             tag_numbers: vec![0; slots],
             passability_flags,
+            past_end_passes: false,
         }
     }
 
@@ -1636,6 +1637,7 @@ mod tests {
             auto_tile_files: vec![WolfString::default(); autotiles],
             tag_numbers: (0..slots).map(|n| u8::try_from(n).unwrap()).collect(),
             passability_flags: (0..slots).map(|n| u32::try_from(n).unwrap()).collect(),
+            past_end_passes: false,
         };
         let aligned = align_base_tile_slots(tileset(15, 24));
         let base = wolf_core::collision::BASE_TILE_SLOT_OFFSET;

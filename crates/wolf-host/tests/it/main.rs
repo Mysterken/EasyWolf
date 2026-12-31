@@ -42,5 +42,6 @@ mod tap_walk_bump;
 mod tap_walk_cancel;
 mod tap_walk_key_feed;
 mod texture_budget;
+mod tiles_past_the_set;
 mod touch_navigation;
 mod unassigned_autotile_walk;

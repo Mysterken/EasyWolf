@@ -103,6 +103,9 @@ changes on every system.
 - A dialogue box meant to open above the speaking character no longer sits on top
   of them. Events can now read which picture a character is drawn with, which
   games use to measure how tall the character is.
+- In some games made for WOLF RPG Editor 2, the hero could arrive on a new map
+  and be unable to move. Tiles left over from a larger tile set were taken for
+  walls; the game's own player lets you walk over them.
 - A zipped game with many thousands of files starts in seconds. One with 40,000
   took well over a minute before its first picture.
 - A game with no `Game.exe`, or a renamed one, shows its own icon again, also

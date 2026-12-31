@@ -266,6 +266,10 @@ pub struct CompatProfile {
     /// position and the half tile before it: every 3.x build. Otherwise they compare its
     /// exact position.
     pub passability_footprint: bool,
+    /// A map tile numbered past the end of its tile set is no wall of its own
+    /// ([`wolf_parsers::WolfTileSet::past_end_passes`]): the 2.x
+    /// builds. 3.x takes it for a wall on every side.
+    pub tiles_past_set_open: bool,
     /// In those reads an event without "1x1 Hitbox" takes the row at its feet
     /// ([`FEET_ROW_VERSION`], build [`FEET_ROW_FIRST_BUILD`]); before, the row at its
     /// position.
@@ -527,6 +531,7 @@ impl CompatProfile {
             event_edges_wrap_every_side: adjusted_version >= 300 && before_3739,
             info_effect_option: true,
             passability_footprint: adjusted_version >= 300,
+            tiles_past_set_open: adjusted_version < 300,
             passability_feet_row: adjusted_version >= FEET_ROW_VERSION,
             direction_above_fields: true,
             real_results_snap: adjusted_version >= REAL_SNAP_VERSION,
@@ -641,6 +646,7 @@ impl CompatProfile {
             if version.major == 3 {
                 self.event_edges_wrap_every_side = version.minor < EVENT_EDGE_FIX_BUILD;
                 self.passability_footprint = true;
+                self.tiles_past_set_open = false;
                 self.passability_feet_row &= version.minor >= FEET_ROW_FIRST_BUILD;
                 self.direction_above_fields = version.minor >= DIRECTION_ABOVE_FIRST_BUILD;
                 self.info_effect_option = version.minor >= EVENT_EDGE_FIX_BUILD;
@@ -650,6 +656,7 @@ impl CompatProfile {
             } else if version.major == 2 || version.is_pre_v220_game() {
                 self.event_edges_wrap_every_side = false;
                 self.passability_footprint = false;
+                self.tiles_past_set_open = true;
                 self.passability_feet_row = false;
                 self.direction_above_fields = false;
                 self.info_effect_option = false;
