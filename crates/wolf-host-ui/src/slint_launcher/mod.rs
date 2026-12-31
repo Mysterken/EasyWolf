@@ -1148,9 +1148,20 @@ impl SlintLauncher {
         self.focused
     }
 
-    /// Hides all of the library, for a game started from a home screen icon.
+    /// Hides all of the library, for a game started from a home screen icon. The sheets and
+    /// menus are drawn over what hides it, so those left open are closed; a question stays up.
     pub fn set_veiled(&mut self, veiled: bool) {
         self.ui.set_veiled(veiled);
+        if veiled {
+            self.ui.set_menu_open(false);
+            self.ui.set_action_open(false);
+            self.ui.set_saves_game(-1);
+            self.ui.set_patches_game(-1);
+            self.ui.set_options_open(false);
+            self.ui.set_add_open(false);
+            self.ui.set_edit_open(false);
+            self.ui.set_drop_open(false);
+        }
         self.fresh = true;
     }
 

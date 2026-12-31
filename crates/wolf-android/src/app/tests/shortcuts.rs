@@ -117,6 +117,16 @@ fn nothing_of_the_library_is_drawn_between_a_start_from_an_icon_and_the_game() {
     assert!(blank(&mut app));
     tick(&mut app);
     assert_eq!(*started.borrow(), ["game-1"]);
+
+    // The icon was just made: the sheet it was made from is still open.
+    let (mut app, started, picker) = home();
+    tap_spot(&mut app, LauncherSpot::CardMenu(0));
+    tap_spot(&mut app, LauncherSpot::HomeShortcutRow);
+    *picker.asked.lock().unwrap() = Some("game-0".to_owned());
+    app.take_shortcut();
+    assert!(blank(&mut app), "the sheet shows over the veil");
+    tick(&mut app);
+    assert_eq!(*started.borrow(), ["game-0"]);
 }
 
 #[test]
