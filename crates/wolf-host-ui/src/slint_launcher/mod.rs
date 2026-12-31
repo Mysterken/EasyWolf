@@ -54,7 +54,7 @@ mod sheet;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use copies::{restore_text, saves_shown, when_text};
-pub use desktop::{CARD_SIZES, SortColumn};
+pub use desktop::{CARD_SIZE, CARD_SIZES, SortColumn};
 mod frame;
 use frame::next_generation;
 
@@ -1163,6 +1163,12 @@ impl SlintLauncher {
     /// by this many.
     pub fn columns(&self) -> usize {
         usize::try_from(self.ui.get_columns()).unwrap_or(1).max(1)
+    }
+
+    /// A tile's width and its icon's, in logical pixels.
+    #[cfg(test)]
+    fn tile_and_icon(&self) -> (f32, f32) {
+        (self.ui.get_tile_width(), self.ui.get_icon_size())
     }
 
     fn shown_count(&self) -> i32 {

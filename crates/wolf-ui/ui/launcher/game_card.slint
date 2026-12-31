@@ -49,6 +49,7 @@ export component GameCard inherits Rectangle {
     in property <bool> is-focused: false;
     // The height of the title's block under the square well.
     in property <length> title-h: 46px;
+    in property <length> icon-size: 64px;
     // A computer's library: a click only selects, a double click launches.
     in property <bool> selects: false;
     callback chosen();
@@ -87,28 +88,30 @@ export component GameCard inherits Rectangle {
             source: root.game.icon;
             image-rendering: pixelated;
             image-fit: contain;
-            width: min(84px, parent.width - 24px);
-            height: min(84px, parent.height - 24px);
+            width: root.icon-size;
+            height: root.icon-size;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
         }
+        // Without one, a placeholder of the icon's size, its glyph in proportion.
         if !root.game.has-icon: Rectangle {
-            width: 64px;
-            height: 64px;
+            width: root.icon-size;
+            height: root.icon-size;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: 12px;
+            border-radius: self.width * 3 / 16;
             background: #14161e;
             border-width: 1px;
             border-color: Pal.outline;
             if !root.game.is-installable: GamepadGlyph {
+                zoom: root.icon-size / 64px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
             if root.game.is-installable: ArchiveBoxIcon {
                 fg: Pal.primary;
-                width: 28px;
-                height: 28px;
+                width: root.icon-size * 7 / 16;
+                height: self.width;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }

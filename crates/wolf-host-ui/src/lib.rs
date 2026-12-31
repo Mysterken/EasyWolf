@@ -64,12 +64,13 @@ pub use slint_editor::{
     EditorChrome, EditorEvent, EditorInspector, EditorPicture, EditorPopup, EditorSelection,
     PRESET_ARROW, PopupKind, PresetCard, PresetDot, SlintTouchEditor,
 };
+pub use slint_launcher::{
+    CARD_SIZE, ExportProfile, ImportShown, InputHintMode, LauncherSortMode, LauncherSpot,
+    LauncherUiEvent, LayoutMode, PackageForm, PackageState, PatchData, ShownSettings,
+    SlintLauncher, SortColumn,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use slint_launcher::{DetailsForm, IconEdit};
-pub use slint_launcher::{
-    ExportProfile, ImportShown, InputHintMode, LauncherSortMode, LauncherSpot, LauncherUiEvent,
-    LayoutMode, PackageForm, PackageState, PatchData, ShownSettings, SlintLauncher, SortColumn,
-};
 pub use slint_overlay::{
     About, GamepadPickerView, GamepadRemapRow, ModalSpot, PointerPhase, SettingsPresentation,
     SlintEvent, SlintOverlay, Storage,

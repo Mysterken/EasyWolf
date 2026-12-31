@@ -15,7 +15,9 @@ const RECENT: i32 = 1;
 const FAVORITES: i32 = 2;
 
 /// The narrowest and widest a card is aimed at, in logical pixels.
-pub const CARD_SIZES: (f32, f32) = (110.0, 260.0);
+pub const CARD_SIZES: (f32, f32) = (80.0, 260.0);
+/// The size the cards of a computer's library aim at until the player moves the slider.
+pub const CARD_SIZE: f32 = 115.0;
 
 /// A column of the list that orders the games.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

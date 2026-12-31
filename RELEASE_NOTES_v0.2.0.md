@@ -261,6 +261,11 @@ changes on every system.
 - If another game is running, EasyWolf asks before leaving it.
 - Removing a game turns its icon off; adding it again turns it back on.
 
+## More games on screen
+
+- The library's tiles are smaller and each icon fills most of its tile, so more
+  games fit on screen.
+
 ## New on computers
 
 - A new library layout: a sidebar (**All**, **Recent**, **Favorites**), a bar

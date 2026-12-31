@@ -439,9 +439,9 @@ fn cards_keep_their_size_and_a_wider_window_has_more_columns() {
         let columns = shelf.screen.columns();
         let pitch =
             shelf.screen.spot(LauncherSpot::Card(1)).0 - shelf.screen.spot(LauncherSpot::Card(0)).0;
-        // A card is about 150 pixels, with a gap of 16.
+        // A card is about 115 pixels, with a gap of 16.
         assert!(
-            (150..=185).contains(&pitch),
+            (120..=145).contains(&pitch),
             "{width}: {columns} of {pitch}"
         );
         seen.push(columns);

@@ -24,7 +24,7 @@ component Triangle inherits Path {
 // The slider that sizes the cards.
 component SizeSlider inherits Rectangle {
     in-out property <length> value;
-    in property <length> minimum: 110px;
+    in property <length> minimum: 80px;
     in property <length> maximum: 260px;
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     out property <Spot> track-start: { x: track.absolute-position.x, y: track.absolute-position.y };
