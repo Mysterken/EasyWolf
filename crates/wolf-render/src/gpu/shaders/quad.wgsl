@@ -109,6 +109,10 @@ fn vs_main(input: VertexIn) -> VertexOut {
     return out;
 }
 
+// Set for a draw of FLOAT_AXIS quads only, none AFFINE or PRE_TONE. The other kinds' code is then
+// left out of the pipeline, which a phone's graphics chip runs much faster for it.
+override FLOAT_ONLY: bool = false;
+
 fn to_byte(value: f32) -> u32 {
     return u32(round(clamp(value, 0.0, 1.0) * 255.0));
 }
@@ -248,7 +252,7 @@ fn float_axis_texel(input: VertexOut) -> vec4<u32> {
 // band's opacity in the band's rows.
 fn tap(input: VertexOut, local: vec2<i32>) -> vec4<u32> {
     let texel = fetch(input, vec2<u32>(local));
-    if (input.flags.x & PRE_TONE) == 0u {
+    if FLOAT_ONLY || (input.flags.x & PRE_TONE) == 0u {
         return texel;
     }
     var paint = input.paint;
@@ -301,6 +305,9 @@ fn div_255(x: vec3<u32>) -> vec3<u32> {
 
 // The texel brightened and its alpha scaled: the color the blend receives (alpha 0 draws nothing).
 fn prepared(input: VertexOut) -> vec4<u32> {
+    if FLOAT_ONLY {
+        return painted(input, float_axis_texel(input), input.paint);
+    }
     var texel: vec4<u32>;
     if (input.flags.x & AFFINE) != 0u {
         texel = affine_texel(input);

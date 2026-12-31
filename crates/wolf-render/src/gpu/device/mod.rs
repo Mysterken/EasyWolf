@@ -18,7 +18,7 @@ use crate::gpu::draw_list::{
     Binding, CaptureSlot, Command, DrawList, Effect, Quad, ResolvedQuad, Source, Step, instance,
     plan,
 };
-use crate::gpu::layout::{EFFECT_PARAMS_STRIDE, EffectParams, Globals, QuadInstance};
+use crate::gpu::layout::{EFFECT_PARAMS_STRIDE, EffectParams, Globals, QuadInstance, flag};
 use crate::gpu::stats::GpuFrameStats;
 use crate::texture::Texture;
 
@@ -305,7 +305,7 @@ impl GpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("gpu frame"),
             });
-        self.encode(&mut encoder, list, (&steps, &rules));
+        self.encode(&mut encoder, list, (&steps, &rules), &quads);
         self.queue.submit([encoder.finish()]);
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let draws = steps
@@ -466,6 +466,7 @@ impl GpuRenderer {
         encoder: &mut wgpu::CommandEncoder,
         list: &DrawList<'_>,
         (steps, rules): (&[Step], &HashMap<usize, RuleSource>),
+        quads: &[QuadInstance],
     ) {
         self.current = 0;
         let mut clear = Some(list.clear_color());
@@ -486,7 +487,7 @@ impl GpuRenderer {
                 .iter()
                 .position(|step| matches!(step, Step::Effect(_)))
                 .map_or(steps.len(), |run| at + run);
-            self.draw_pass(encoder, &steps[at..end], clear.take());
+            self.draw_pass(encoder, (&steps[at..end], quads), clear.take());
             at = end;
         }
         self.clear_if_pending(encoder, &mut clear);
@@ -494,13 +495,18 @@ impl GpuRenderer {
 
     fn clear_if_pending(&self, encoder: &mut wgpu::CommandEncoder, clear: &mut Option<Color>) {
         if let Some(color) = clear.take() {
-            self.draw_pass(encoder, &[], Some(color));
+            self.draw_pass(encoder, (&[], &[]), Some(color));
         }
     }
 
     /// One render pass on the current target drawing the draw steps `steps`, cleared to `clear`
     /// first when given.
-    fn draw_pass(&self, encoder: &mut wgpu::CommandEncoder, steps: &[Step], clear: Option<Color>) {
+    fn draw_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        (steps, quads): (&[Step], &[QuadInstance]),
+        clear: Option<Color>,
+    ) {
         let Some(target) = self.targets.get(self.current) else {
             return;
         };
@@ -533,6 +539,7 @@ impl GpuRenderer {
             };
             pass.set_pipeline(match color {
                 Some(Binding::Planar(_)) => self.pipelines.planar(*blend),
+                _ if all_smooth(quads, instances) => self.pipelines.smooth(*blend),
                 _ => self.pipelines.quads(*blend),
             });
             pass.set_bind_group(1, group, &[]);
@@ -730,6 +737,19 @@ impl GpuRenderer {
             },
         );
     }
+}
+
+/// Whether every quad of a draw is placed at fractions of a pixel and needs nothing that
+/// [`Pipelines::smooth`] leaves out.
+fn all_smooth(quads: &[QuadInstance], instances: &std::ops::Range<u32>) -> bool {
+    let other = flag::AFFINE | flag::PRE_TONE;
+    quads
+        .get(instances.start as usize..instances.end as usize)
+        .is_some_and(|drawn| {
+            drawn
+                .iter()
+                .all(|quad| quad.flags[0] & (flag::FLOAT_AXIS | other) == flag::FLOAT_AXIS)
+        })
 }
 
 /// The copy of an [`Effect::Paste`]: from the source's `from`, to the target's `to`, `size`
