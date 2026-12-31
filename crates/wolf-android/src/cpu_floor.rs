@@ -5,9 +5,10 @@
 //! deadline. Seen on a 120 Hz phone held upright. A minimum for the thread's utilization
 //! (`uclamp`) tells the scheduler to take a faster core for it.
 
-/// The minimum asked for, of the 1024 that stand for the fastest core at full speed: more than
-/// a small core offers.
-const UTILIZATION_FLOOR: u32 = 450;
+/// The minimum asked for, of the 1024 that stand for the fastest core at full speed: enough
+/// for the scheduler of the measured phone to take a faster core. A higher minimum used
+/// clearly more power on a still picture.
+const UTILIZATION_FLOOR: u32 = 220;
 
 /// The first Android version this is asked on: the calls are allowed to apps from Android 12,
 /// and their effect was measured on a later one.
