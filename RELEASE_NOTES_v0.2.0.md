@@ -91,6 +91,11 @@ changes on every system.
 - A playing game uses less processor time where it shows a video or plays
   music: in the rain scene at the start of one measured game, on one Android
   phone, 77 % of a processor core where the same build took 93 % before.
+- On Android 13 and later, on screens of 90 Hz and more held sideways, title
+  screens run more evenly, and so does walking when **High-Refresh
+  Interpolation** is off: fewer pictures stay on the screen too long. Measured on
+  one 120 Hz phone.
+- Scenes with several large overlapping pictures, such as rain, draw faster.
 
 ## Fixed
 
