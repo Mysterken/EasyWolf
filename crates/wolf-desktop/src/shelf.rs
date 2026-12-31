@@ -173,6 +173,8 @@ pub struct Shelf {
     memory: Memory,
     /// The game that was warned about a folder it cannot save into: pressing Play again runs it.
     warned: Option<PathBuf>,
+    /// The title of the game last shown as starting, to name it if it does not.
+    starting: String,
 }
 
 impl Shelf {
@@ -219,6 +221,7 @@ impl Shelf {
             chosen: None,
             memory: Memory::default(),
             warned: None,
+            starting: String::new(),
         };
         shelf.screen.set_package_available(true);
         shelf.refresh();
@@ -1476,6 +1479,11 @@ mod tests {
         assert!(shelf.screen.is_loading());
         shelf.end_starting();
         assert!(!shelf.screen.is_loading());
+        // The library says which game did not start: it may be gone from the list by then.
+        assert_eq!(
+            shelf.not_started("why not"),
+            format!("{}: why not", shelf.games[0].title)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

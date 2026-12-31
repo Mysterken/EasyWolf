@@ -20,6 +20,7 @@ impl Shelf {
     /// Puts up the loading screen of the game of `slug`.
     pub(super) fn show_starting(&mut self, slug: &str) {
         let at = self.games.iter().position(|game| game.slug == slug);
+        self.starting = at.map_or_else(String::new, |at| self.games[at].title.clone());
         self.screen.set_loading(at);
     }
 
@@ -28,10 +29,20 @@ impl Shelf {
         self.screen.set_loading(None);
     }
 
-    /// Says in the library why the game just chosen did not start.
+    /// Says in the library which game did not start and why.
     pub(super) fn start_failed(&mut self, reason: &str) {
+        let said = self.not_started(reason);
         self.game_closed(true);
-        self.screen.set_message(Some(reason), false);
+        self.screen.set_message(Some(&said), false);
+    }
+
+    /// `reason` with the name of the game that was starting, when one is known.
+    pub(super) fn not_started(&self, reason: &str) -> String {
+        if self.starting.is_empty() {
+            reason.to_owned()
+        } else {
+            format!("{}: {reason}", self.starting)
+        }
     }
 }
 
