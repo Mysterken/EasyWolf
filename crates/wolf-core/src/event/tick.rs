@@ -165,8 +165,37 @@ impl EventRunner {
             right: input.right || held(0x40) || arrow(DIK_RIGHT),
             up: input.up || held(0x80) || arrow(DIK_UP),
             keys,
+            pad_buttons: self.bound_pad_buttons(input),
             ..*input
         }
+    }
+
+    /// The pad buttons of `input`, those a host sends beside Confirm, Cancel and Sub (1, 2 and 3)
+    /// moved to the buttons the game binds to them (system variables 55..=57). Left where they
+    /// were, a game that binds Confirm to button 2 reads one press as Confirm and Cancel.
+    fn bound_pad_buttons(&self, input: &InputSnapshot) -> u16 {
+        let beside = [input.action, input.cancel, input.sub];
+        let mut buttons = input.pad_buttons;
+        let mut moved = 0;
+        for ((index, held), (slot, default)) in (0_u32..)
+            .zip(beside)
+            .zip(SYSTEM_KEY_CONFIG_PAD.zip(DEFAULT_KEY_CONFIG_PAD))
+        {
+            let sent = 1_u16.checked_shl(index).unwrap_or(0);
+            if !held || input.pad_buttons & sent == 0 {
+                continue;
+            }
+            let code = self.world.variables.system.get(&slot).copied();
+            let button = code
+                .unwrap_or(default)
+                .saturating_sub(*SYSTEM_KEY_CONFIG_PAD_CODES.start());
+            buttons &= !sent;
+            moved |= u32::try_from(button)
+                .ok()
+                .and_then(|button| 1_u16.checked_shl(button))
+                .unwrap_or(0);
+        }
+        buttons | moved
     }
 
     /// The world's state at the tick's start: the actors, the hero's and the mouse's variables,

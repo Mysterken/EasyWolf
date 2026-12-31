@@ -93,6 +93,10 @@ changes on every system.
 
 ## Fixed
 
+- In a game that moves its gamepad Confirm and Cancel to other buttons, one
+  press of a key or an on-screen button no longer counts as both. On a first
+  start, Z could cancel and confirm at once, and menus were hard to use until
+  the game was restarted.
 - An icon or picture that a game keeps in a variable and shows later is drawn
   again. Some showed as stray text such as "n/RB.png".
 - On Android, a button you are holding stays the same button while EasyWolf

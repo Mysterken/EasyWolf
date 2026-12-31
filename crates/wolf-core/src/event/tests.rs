@@ -4196,6 +4196,42 @@ fn rebinding_the_key_config_moves_confirm_cancel_sub() {
 }
 
 #[test]
+fn the_pad_button_sent_with_a_key_follows_the_pad_key_config() {
+    let mut runner = runner_with(&[]);
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let mut pad_seen = |runner: &mut EventRunner, input: InputSnapshot| {
+        runner.tick(&mut Player::new(4, 4), &input, &[], &world);
+        runner.keys.previous.pad_buttons
+    };
+    // What a host sends: each key with pad button 1, 2 or 3 beside it.
+    let confirm = InputSnapshot {
+        action: true,
+        pad_buttons: 0b001,
+        ..InputSnapshot::default()
+    };
+    let cancel = InputSnapshot {
+        cancel: true,
+        pad_buttons: 0b010,
+        ..InputSnapshot::default()
+    };
+    assert_eq!(pad_seen(&mut runner, confirm), 0b001);
+    // A game that binds Confirm to pad button 2 swaps the two.
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 9_000_055, 302);
+    assert_eq!(pad_seen(&mut runner, confirm), 0b010);
+    assert_eq!(pad_seen(&mut runner, cancel), 0b001);
+    // A pad button pressed on its own stays itself.
+    let button = InputSnapshot {
+        pad_buttons: 0b001,
+        ..InputSnapshot::default()
+    };
+    assert_eq!(pad_seen(&mut runner, button), 0b001);
+}
+
+#[test]
 fn command_125_basic_key_flags_map_to_the_buttons_and_last_one_tick() {
     let mut runner = runner_with(&[]);
     let (map, tileset) = floor();
