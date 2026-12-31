@@ -20,7 +20,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wolf_text::tr;
 
 use winit::application::ApplicationHandler;
@@ -51,6 +51,7 @@ use crate::launch::{self, Source as GameSource};
 use crate::library_window::{self, PREFERRED};
 use crate::options::PackCommand;
 use crate::pack::{self, PackRequest, Target, Update};
+use crate::ready::Waiting;
 use crate::settings_keys::{is_toggle_key, nav_key, repeats};
 use crate::templates::{self, Source};
 use crate::ui_feedback::UiFeedback;
@@ -85,6 +86,8 @@ fn search_key() -> &'static str {
 
 /// How often the shelf looks at timers (a long press) and animations (a flick) while it waits.
 const TICK: Duration = Duration::from_millis(33);
+/// The pause between two looks while a loading screen is up.
+const FRAME: Duration = Duration::from_millis(16);
 
 /// Where the games of the shelf are kept: `Games` beside the executable when that folder is
 /// there, else `Games` in `data_home` (`~/.local/share/easywolf` and its kin), else beside the
@@ -636,6 +639,17 @@ impl Shelf {
         self.chosen.take()
     }
 
+    /// Puts up the loading screen of the game of `slug`.
+    fn show_starting(&mut self, slug: &str) {
+        let at = self.games.iter().position(|game| game.slug == slug);
+        self.screen.set_loading(at);
+    }
+
+    /// Takes the loading screen down.
+    fn end_starting(&mut self) {
+        self.screen.set_loading(None);
+    }
+
     /// Looks again at what the game that just closed may have changed: its saves, when it was
     /// played, and the settings, which the game writes too.
     pub fn game_closed(&mut self, ran_well: bool) {
@@ -963,6 +977,9 @@ struct ShelfApp {
     options: Vec<OsString>,
     /// The game that is running, while the shelf is out of sight.
     running: Option<std::process::Child>,
+    /// Set while the running game has not said that it is up: the shelf stays in sight behind
+    /// its loading screen until then.
+    waiting: Option<Waiting>,
     failure: Option<String>,
 }
 
@@ -1014,7 +1031,8 @@ impl ShelfApp {
         self.redraw();
     }
 
-    /// Starts the chosen game and puts the shelf out of sight until it ends.
+    /// Starts the chosen game. The shelf shows its loading screen until the game is up, then
+    /// stays out of sight until it ends.
     fn play(&mut self) {
         let Some(play) = self.shelf.take_chosen() else {
             return;
@@ -1026,14 +1044,14 @@ impl ShelfApp {
         self.shelf.remember(spot);
         self.shelf.flush_settings();
         self.shelf.settle();
-        match play.start(&self.options) {
+        let waiting = Waiting::new(Instant::now());
+        match play.start(&self.options, waiting.path()) {
             Ok(child) => {
                 self.running = Some(child);
                 self.pointer_left();
                 self.pressed = false;
-                if let Some(window) = &self.window {
-                    window.set_visible(false);
-                }
+                self.shelf.show_starting(&play.slug);
+                self.waiting = Some(waiting);
             }
             Err(error) => self.shelf.screen.set_message(Some(&error), false),
         }
@@ -1050,6 +1068,8 @@ impl ShelfApp {
             Err(_) => false,
         };
         self.running = None;
+        self.waiting = None;
+        self.shelf.end_starting();
         self.shelf.game_closed(ran_well);
         if let Some(window) = &self.window {
             window.set_visible(true);
@@ -1346,13 +1366,33 @@ impl ApplicationHandler for ShelfApp {
             self.redraw();
         }
         self.watch_the_game();
+        self.watch_the_start();
         self.answer_timers();
         self.shelf.remember(None);
-        event_loop.set_control_flow(ControlFlow::wait_duration(TICK));
+        // The loading screen's bar moves at the pace of a display.
+        let pause = if self.waiting.is_some() { FRAME } else { TICK };
+        event_loop.set_control_flow(ControlFlow::wait_duration(pause));
     }
 }
 
 impl ShelfApp {
+    /// Puts the shelf out of sight once the game it started is up. The window is only hidden,
+    /// never raised or focused, so the game's window keeps both.
+    fn watch_the_start(&mut self) {
+        if !self
+            .waiting
+            .as_ref()
+            .is_some_and(|waiting| waiting.is_over(Instant::now()))
+        {
+            return;
+        }
+        self.waiting = None;
+        self.shelf.end_starting();
+        if let Some(window) = &self.window {
+            window.set_visible(false);
+        }
+    }
+
     /// What a timer of the screen put (a long press opens a sheet).
     fn answer_timers(&mut self) {
         if self.shelf.pump().is_some() {
@@ -1396,6 +1436,7 @@ pub fn run(
         modifiers: winit::keyboard::ModifiersState::empty(),
         options,
         running: None,
+        waiting: None,
         failure: None,
     };
     event_loop.run_app_on_demand(&mut app)?;
@@ -1466,6 +1507,20 @@ mod tests {
         for dir in [exe, home, bare] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn the_shelf_shows_a_loading_screen_for_the_game_it_starts() {
+        let root = scratch("loading");
+        std::fs::create_dir_all(root.join("Games/First/Data/BasicData")).unwrap();
+        std::fs::write(root.join("Games/First/Data/BasicData/Game.dat"), b"").unwrap();
+        let mut shelf = shelf_in(&root);
+        let slug = shelf.games[0].slug.clone();
+        shelf.show_starting(&slug);
+        assert!(shelf.screen.is_loading());
+        shelf.end_starting();
+        assert!(!shelf.screen.is_loading());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -424,6 +424,8 @@ pub struct DesktopApp {
     auto_timer: Option<TimerResolution>,
     /// Watches the frame-locked ticks `--tick-source auto` chose.
     vsync_watchdog: VsyncWatchdog,
+    /// The file to make once the first picture is up, for the library that waits for it.
+    ready_file: Option<std::path::PathBuf>,
     /// Keeps the ticks off the display while nothing moves.
     still: rest::StillWatch,
     /// The ticks run since `still` last looked.
@@ -582,6 +584,8 @@ impl DesktopApp {
             window_moved: false,
             auto_timer: None,
             vsync_watchdog: VsyncWatchdog::default(),
+            // A game started from the library is told which file says that it is up.
+            ready_file: std::env::var_os(crate::ready::READY_FILE).map(Into::into),
             still: rest::StillWatch::default(),
             ticks_run: 0,
             display_unpaced: false,

@@ -258,7 +258,8 @@ changes on every system.
 ## A new loading screen
 
 - A game that takes a moment to start shows its picture, its title and a moving
-  bar. A game that starts quickly shows nothing in between.
+  bar. A game that starts quickly shows nothing in between. On a computer the
+  library stays up with it until the game is ready.
 - Starting a zipped game no longer holds up the screen while the saves it came
   with are looked for.
 
