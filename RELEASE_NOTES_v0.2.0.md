@@ -102,6 +102,8 @@ changes on every system.
 
 - A zipped game with many thousands of files starts in seconds. One with 40,000
   took well over a minute before its first picture.
+- A game with no `Game.exe`, or a renamed one, shows its own icon again, also
+  when it is zipped. The library reads a zipped game's icon only once.
 - With auto-rotate off, a game on Android now turns over when you hold the phone
   the other way round. It stays in landscape.
 - In a game that moves its gamepad Confirm and Cancel to other buttons, one
