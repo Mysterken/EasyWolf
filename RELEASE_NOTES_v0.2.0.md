@@ -310,6 +310,8 @@ changes on every system.
 
 ## In the browser
 
+- In 0.1.0, making a web version of your game from the source on Linux or macOS, or with the
+  Docker packager, stopped with "Permission denied". It works now.
 - The web player no longer copies the settings and diagnostics layer to the screen when
   nothing in it changed. Games run faster, most of all on slower devices.
 - A large game played straight from its `.zip` could fail to start in Chrome with

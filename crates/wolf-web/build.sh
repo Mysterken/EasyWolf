@@ -101,7 +101,7 @@ PY
 echo "linked $data as $here/game/Data; $count files in game/manifest.json"
 
 # The SoundFont for MIDI music, as the desktop client finds it.
-soundfont=$("$here/find_soundfont.sh" "$data")
+soundfont=$(sh "$here/find_soundfont.sh" "$data")
 if [ -e "$here/game/soundfont.sf2" ] && [ ! -L "$here/game/soundfont.sf2" ]; then
     echo "$here/game/soundfont.sf2 is not a link from an earlier build; leaving it" >&2
 elif [ -n "$soundfont" ]; then
