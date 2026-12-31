@@ -26,7 +26,8 @@ changes on every system.
   because you hold it while walking. Buttons you moved in the layout editor stay
   where you put them; **Reset** there gives the new places. A game without a dash
   or a **C** leaves that place empty, so the other buttons stay where your thumb
-  knows them.
+  knows them. The pad and the buttons also rest further from the edges of the
+  screen, about 5 to 6 mm on a phone.
 - **Settings → Controls → Button layout** chooses between **Standard** and
   **Confirm on the right** (**Z** right, **X** below).
   It moves the on-screen buttons only; **Confirm Button** is still the setting for
