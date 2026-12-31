@@ -61,6 +61,9 @@ pub struct GpuRenderer {
     /// The [`DrawList::fingerprint`] of the frame the target holds, when
     /// [`Self::render_if_changed`] may leave it there.
     held: Option<u128>,
+    /// Draws every quad with the general pipeline, to compare it with the smooth one.
+    #[cfg(test)]
+    general_only: bool,
     /// [`Self::output_revision`].
     output_revision: u64,
 }
@@ -175,6 +178,8 @@ impl GpuRenderer {
             budget: None,
             held: None,
             output_revision: 0,
+            #[cfg(test)]
+            general_only: false,
         }
     }
 
@@ -539,12 +544,24 @@ impl GpuRenderer {
             };
             pass.set_pipeline(match color {
                 Some(Binding::Planar(_)) => self.pipelines.planar(*blend),
-                _ if all_smooth(quads, instances) => self.pipelines.smooth(*blend),
+                _ if self.may_use_smooth() && all_smooth(quads, instances) => {
+                    self.pipelines.smooth(*blend)
+                }
                 _ => self.pipelines.quads(*blend),
             });
             pass.set_bind_group(1, group, &[]);
             pass.draw(0..6, instances.clone());
         }
+    }
+
+    /// Always `true` outside the tests that compare the two quad pipelines.
+    #[cfg_attr(not(test), expect(clippy::unused_self, reason = "a test switch"))]
+    const fn may_use_smooth(&self) -> bool {
+        #[cfg(test)]
+        let allowed = !self.general_only;
+        #[cfg(not(test))]
+        let allowed = true;
+        allowed
     }
 
     /// Builds the texture bind groups the plan's draw steps need (before encoding, which only
@@ -945,3 +962,6 @@ mod scene_tests;
 
 #[cfg(test)]
 mod frame_tests;
+
+#[cfg(test)]
+mod smooth_tests;
