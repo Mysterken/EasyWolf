@@ -243,6 +243,30 @@ fn information_reads_must_name_a_modelled_field() {
 }
 
 #[test]
+fn a_read_the_engine_answers_with_zero_is_reported() {
+    // Command 124: the BGM position and character field 24. Command 121: the first follower's
+    // Y position (9180011). The hero's, and a follower's shadow, are kept.
+    for unanswered in [
+        command(124, &[2_000_001, 0x3000, 3]),
+        command(124, &[2_000_001, 0x1000, 10, 24]),
+        command(121, &[2_000_001, 9_180_011, 0, 0]),
+        command(122, &[3_000_001, 1, 9_900_034]),
+    ] {
+        let found = run(&[], std::slice::from_ref(&unanswered));
+        assert_eq!(categories(&found), [UNMODELED], "{unanswered:?}");
+    }
+    for answered in [
+        command(121, &[2_000_001, 9_180_001, 0, 0]),
+        command(121, &[2_000_001, 9_180_015, 0, 0]),
+    ] {
+        assert!(
+            run(&[], std::slice::from_ref(&answered)).is_empty(),
+            "{answered:?}"
+        );
+    }
+}
+
+#[test]
 fn relaxed_commands_only_need_what_they_read() {
     // 281: return, lock and unlock need the header alone; a scroll needs x and y.
     for header in [1, 2, 3] {

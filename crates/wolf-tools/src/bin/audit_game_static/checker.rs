@@ -3,7 +3,7 @@
 use crate::findings::{
     CorpusProfile, Finding, FindingCategory, Interactions, Severity, SourceLocation,
 };
-use crate::issues::submode_issues;
+use crate::issues::{submode_issues, unsupported_read};
 use crate::{
     BGS_LIST_TYPE, COMMON_EVENT_BASE, DB_COUNT, DB_NAME, DB_RESET, FIRST_REFERENCE,
     RELATIVE_COMMON_EVENT_BASE, SOUND_BGM, SOUND_BGS, SOUND_ROW_NONE, SOUND_SE,
@@ -483,6 +483,15 @@ impl<'a> Checker<'a> {
         at: Locate<'_>,
     ) {
         let databases = &self.resources.databases;
+        if !must_be_variable && let Some(message) = unsupported_read(VarRef::decode(raw)) {
+            self.push_for(
+                Severity::Warning,
+                FindingCategory::UnmodeledSubMode,
+                command,
+                at(),
+                format!("reference {raw}: {message}"),
+            );
+        }
         let (db_name, database, cell) = match VarRef::decode(raw) {
             VarRef::Literal(_) if must_be_variable => {
                 self.push_for(
