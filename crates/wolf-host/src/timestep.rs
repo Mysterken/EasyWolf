@@ -72,8 +72,15 @@ impl FixedTimestep {
     /// them. After more than [`MAX_CATCH_UP_TICKS`] the schedule resynchronises
     /// to `now`.
     pub fn advance(&mut self, now: Instant) -> u32 {
+        self.advance_at(now, |due| due)
+    }
+
+    /// [`Self::advance`] for ticks run a little before or after they are due:
+    /// `run_at` says when the one due at a given instant is to run. The schedule
+    /// stays where it is.
+    pub fn advance_at(&mut self, now: Instant, run_at: impl Fn(Instant) -> Instant) -> u32 {
         let mut ticks = 0;
-        while self.next_tick <= now {
+        while run_at(self.next_tick) <= now {
             if ticks == MAX_CATCH_UP_TICKS {
                 self.last_tick = now;
                 self.next_tick = now + self.interval;
