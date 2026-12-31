@@ -220,11 +220,11 @@ fn a_row_runs_inward_along_the_bottom_edge_from_the_corner() {
     // On the bottom edge: a margin from it.
     near(
         f64::from(H) - (l.confirm.y + l.confirm.radius),
-        UNIT * 11.0 / 390.0,
+        UNIT * 29.0 / 390.0,
     );
     near(
         f64::from(W) - (l.confirm.x + l.confirm.radius),
-        UNIT * 11.0 / 390.0,
+        UNIT * 35.0 / 390.0,
     );
 }
 
@@ -235,8 +235,8 @@ fn an_arc_curves_up_and_inward_from_the_bottom_right_corner() {
     assert!(l.cancel.y > l.confirm.y && l.confirm.y > l.dash.y && l.dash.y > l.sub.y);
     assert!(l.cancel.x < l.confirm.x && l.confirm.x < l.dash.x && l.dash.x < l.sub.x);
     // All four at the same distance from the pivot the arc hangs from.
-    let inset = UNIT * 11.0 / 390.0 + l.confirm.radius;
-    let pivot = (f64::from(W) - inset, f64::from(H) - inset);
+    let inset = |margin: f64| UNIT * margin / 390.0 + l.confirm.radius;
+    let pivot = (f64::from(W) - inset(35.0), f64::from(H) - inset(29.0));
     let arm = |c: Circle| (c.x - pivot.0).hypot(c.y - pivot.1);
     for b in buttons(&l) {
         near(arm(b), arm(l.confirm));

@@ -435,7 +435,12 @@ impl HudLayout {
     /// circles are laid out whatever the layout; `visible` says whether they count.
     pub fn with_options(width: u32, height: u32, options: &PadOptions) -> Self {
         let (w, h) = (f64::from(width), f64::from(height));
-        let places = touch_layout::Places::of(w, h, options.size_factor());
+        let places = touch_layout::Places::of(
+            w,
+            h,
+            options.size_factor(),
+            options.touch_layout.button_arrangement,
+        );
         let radius = places.button_radius;
         let dpad_radius = places.dpad_radius;
         let (dpad_x, cx) = if options.left_handed {
@@ -1347,6 +1352,8 @@ mod custom_tests;
 mod design_tests;
 #[cfg(test)]
 mod island_tests;
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

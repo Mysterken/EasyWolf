@@ -19,21 +19,21 @@ fn at(circle: Circle, x: f64, y: f64, radius: f64) {
 #[test]
 fn sideways_the_pad_and_the_buttons_stand_where_the_design_draws_them() {
     let l = HudLayout::new(SIDEWAYS.0, SIDEWAYS.1);
-    at(l.dpad, 81.0, 308.0, 70.0);
-    at(l.confirm, 763.0, 354.0, 26.0);
-    at(l.cancel, 809.0, 308.0, 26.0);
-    at(l.sub, 763.0, 262.0, 26.0);
-    at(l.dash, 717.0, 308.0, 26.0);
+    at(l.dpad, 105.0, 291.0, 70.0);
+    at(l.confirm, 737.0, 335.0, 26.0);
+    at(l.cancel, 783.0, 289.0, 26.0);
+    at(l.sub, 737.0, 243.0, 26.0);
+    at(l.dash, 691.0, 289.0, 26.0);
 }
 
 #[test]
 fn upright_the_pad_and_the_buttons_are_a_size_up_and_sit_higher() {
     let l = HudLayout::new(UPRIGHT.0, UPRIGHT.1);
-    at(l.dpad, 92.0, 724.0, 75.0);
-    at(l.confirm, 295.0, 777.0, 30.0);
-    at(l.cancel, 348.0, 724.0, 30.0);
-    at(l.sub, 295.0, 671.0, 30.0);
-    at(l.dash, 242.0, 724.0, 30.0);
+    at(l.dpad, 103.0, 724.0, 75.0);
+    at(l.confirm, 279.0, 777.0, 30.0);
+    at(l.cancel, 332.0, 724.0, 30.0);
+    at(l.sub, 279.0, 671.0, 30.0);
+    at(l.dash, 226.0, 724.0, 30.0);
 }
 
 #[test]
