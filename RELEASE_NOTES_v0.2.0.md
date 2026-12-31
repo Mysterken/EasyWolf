@@ -100,6 +100,8 @@ changes on every system.
 
 ## Fixed
 
+- With auto-rotate off, a game on Android now turns over when you hold the phone
+  the other way round. It stays in landscape.
 - In a game that moves its gamepad Confirm and Cancel to other buttons, one
   press of a key, an on-screen button or a controller no longer counts as both.
   On a first start, Z could cancel and confirm at once, and menus were hard to

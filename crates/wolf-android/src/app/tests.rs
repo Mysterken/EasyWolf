@@ -6477,7 +6477,7 @@ mod background_start {
     #[test]
     fn the_game_orientation_lasts_from_the_loading_to_the_way_back_to_the_library() {
         const LAUNCHER: (i32, i32) = (13, 13);
-        const GAME: (i32, i32) = (11, 13);
+        const GAME: (i32, i32) = (6, 13);
         let (mut app, root) = app_with_game(game_dat());
         let picker = std::sync::Arc::new(wolf_host::picker::fake::FakePicker::default());
         app.set_picker(picker.clone());
