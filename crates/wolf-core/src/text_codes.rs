@@ -634,7 +634,7 @@ pub fn expand_in_era(
     let text = close_rubies(&text, drops_last_byte);
     let mut lines = Vec::new();
     let mut align = Align::Left;
-    for line in text.split('\n') {
+    for line in marker_lines(&text) {
         let mut spans = Vec::new();
         let mut line_align = None;
         for span in parse_line(line) {
@@ -727,8 +727,64 @@ fn close_rubies(text: &str, drops_last_byte: bool) -> Cow<'_, str> {
 }
 
 /// `text` with `\r\n` read as `\n` and any other `\r` removed.
+///
+/// A compiled marker is copied whole: the length byte of one holding 11 bytes
+/// is the same byte as `\r`.
 pub fn normalize_line_breaks(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "")
+    let mut out = String::with_capacity(text.len());
+    for (piece, is_marker) in pieces(text) {
+        if is_marker {
+            out.push_str(piece);
+        } else {
+            out.extend(piece.chars().filter(|&c| c != '\r'));
+        }
+    }
+    out
+}
+
+/// `text` cut into its compiled markers (`true`) and what lies between them.
+/// A marker is `0x01`, its length less one, then that many bytes less one; a
+/// `0x01` that no whole marker follows is a piece of its own.
+fn pieces(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let start = rest.find(MARKER_START);
+        let is_marker = start == Some(0);
+        let end = if is_marker {
+            rest.as_bytes()
+                .get(1)
+                .map(|&length| usize::from(length).saturating_add(1))
+                .filter(|&end| rest.is_char_boundary(end))
+                .unwrap_or(1)
+        } else {
+            start.unwrap_or(rest.len())
+        };
+        let (piece, tail) = rest.split_at(end);
+        rest = tail;
+        Some((piece, is_marker))
+    })
+}
+
+/// The lines of `text`: it is cut at each `\n` that no marker holds (the
+/// length byte of one holding 8 bytes is the same byte as `\n`).
+fn marker_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let (mut from, mut at) = (0_usize, 0_usize);
+    for (piece, is_marker) in pieces(text) {
+        if !is_marker {
+            for (index, _) in piece.match_indices('\n') {
+                let cut = at.saturating_add(index);
+                lines.push(&text[from..cut]);
+                from = cut.saturating_add(1);
+            }
+        }
+        at = at.saturating_add(piece.len());
+    }
+    lines.push(&text[from..]);
+    lines
 }
 
 /// Appends `text` to the spans, joining it to a text span before it.
@@ -1023,12 +1079,11 @@ const NUMBERED_MARKERS: [(&str, u8, Number); 19] = [
 /// range its marker holds (an icon past 9999) or a path too long for one.
 /// [`expand`] reads both the same.
 ///
-/// Every carriage return (`\r`) is dropped, whether written in `raw` or
-/// brought in by a value, so `"\r\n"` becomes `"\n"`.
+/// Every carriage return (`\r`) of the text is dropped, whether written in
+/// `raw` or brought in by a value, so `"\r\n"` becomes `"\n"`. A marker a
+/// value brings in is kept whole.
 pub fn encode_markers(raw: &str, value: impl Fn(&str, &str) -> Option<String>) -> String {
-    let mut expanded = expand_values(raw, value);
-    expanded.retain(|c| c != '\r');
-    compile_markers(&expanded)
+    compile_markers(&normalize_line_breaks(&expand_values(raw, value)))
 }
 
 /// `text` with its text codes compiled to markers ([`encode_markers`] after
@@ -2436,6 +2491,26 @@ mod tests {
             "\u{1}\u{f}\u{17}Picture/a.png"
         );
         assert_eq!(encode(r"\imgS[b.png]"), "\u{1}\u{7}\u{22}b.png");
+    }
+
+    #[test]
+    fn a_stored_marker_keeps_its_length_byte_when_stored_again() {
+        // An 11-byte path gives the length byte 13, the same byte as `\r`.
+        for path in ["Icon/R1.png", "Icon/RB.png", "ab/c.png", "abc/d.png"] {
+            let stored = encode(&format!(r"\img[{path}]"));
+            let value = |name: &str, _: &str| (name == "cself").then(|| stored.clone());
+            assert_eq!(
+                encode_markers("\\cself[5] \\c[1]\r\n\\cself[5]\r", value),
+                format!("{stored} {}\n{stored}", encode(r"\c[1]")),
+                "{path}"
+            );
+            assert_eq!(
+                expand(&stored, values),
+                expand("\\cself[5]", value),
+                "{path}"
+            );
+            assert_eq!(expand(&stored, values).plain(), "", "{path}");
+        }
     }
 
     fn numbered_icon(id: u32) -> String {

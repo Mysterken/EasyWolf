@@ -93,6 +93,8 @@ changes on every system.
 
 ## Fixed
 
+- An icon or picture that a game keeps in a variable and shows later is drawn
+  again. Some showed as stray text such as "n/RB.png".
 - On Android, a button you are holding stays the same button while EasyWolf
   learns which buttons a new game needs. A finger on Shift could turn into Y
   and open the game's menu.
