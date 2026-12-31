@@ -103,6 +103,9 @@ changes on every system.
 - A dialogue box meant to open above the speaking character no longer sits on top
   of them. Events can now read which picture a character is drawn with, which
   games use to measure how tall the character is.
+- Some games show a mark such as "NEXT" under a finished line of dialogue. It now
+  appears; the game asks whether that picture is already on its way, and EasyWolf
+  said no and kept starting it over.
 - In some games made for WOLF RPG Editor 2, the hero could arrive on a new map
   and be unable to move. Tiles left over from a larger tile set were taken for
   walls; the game's own player lets you walk over them.

@@ -2402,6 +2402,29 @@ fn reset_delay_drops_the_effects_waiting_for_a_cancelled_show() {
     assert_eq!(pictures.get(6).unwrap().effects.offset(), (7, 3));
 }
 
+#[test]
+fn a_picture_waiting_for_its_delayed_show_is_in_use() {
+    let mut pictures = Pictures::new();
+    let in_use = |pictures: &Pictures, id| pictures.info(id, picture_field::IN_USE, None, (0, 0));
+    // A message window's pause cursor: each frame, while the ID is not in use, drop what waits
+    // for it and show it again a few frames later.
+    let mut shows = 0;
+    for _ in 0..10 {
+        if in_use(&pictures, 5) != Some(1) {
+            pictures.apply(reset_delay(5, 5));
+            pictures.apply(delayed_show(5, 5));
+            shows += 1;
+        }
+        pictures.tick();
+    }
+    assert_eq!(shows, 1);
+    assert!(pictures.get(5).is_some(), "the show was never cancelled");
+    // A reset that cancels the waiting show frees the ID.
+    pictures.apply(delayed_show(6, 5));
+    pictures.apply(reset_delay(6, 6));
+    assert_eq!(in_use(&pictures, 6), Some(0));
+}
+
 fn show_text(id: i32, raw: &str) -> PictureCommand {
     PictureCommand {
         ids: (id, id),
