@@ -43,8 +43,11 @@ fn main() -> ExitCode {
         // Display, not Debug: a bad option is a sentence, not a quoted string.
         Err(error) => {
             eprintln!("Error: {error}");
-            #[cfg(all(target_os = "windows", not(debug_assertions)))]
-            error_dialog::show(&format!("Error: {error}"));
+            // A library that waits for this game shows the reason itself.
+            if !wolf_desktop::report_failed_start(&error.to_string()) {
+                #[cfg(all(target_os = "windows", not(debug_assertions)))]
+                error_dialog::show(&format!("Error: {error}"));
+            }
             ExitCode::FAILURE
         }
     }

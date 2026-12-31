@@ -62,6 +62,7 @@ mod folders;
 mod managers;
 mod memory;
 mod play;
+mod starting;
 mod updates;
 
 pub use updates::Releases;
@@ -639,17 +640,6 @@ impl Shelf {
         self.chosen.take()
     }
 
-    /// Puts up the loading screen of the game of `slug`.
-    fn show_starting(&mut self, slug: &str) {
-        let at = self.games.iter().position(|game| game.slug == slug);
-        self.screen.set_loading(at);
-    }
-
-    /// Takes the loading screen down.
-    fn end_starting(&mut self) {
-        self.screen.set_loading(None);
-    }
-
     /// Looks again at what the game that just closed may have changed: its saves, when it was
     /// played, and the settings, which the game writes too.
     pub fn game_closed(&mut self, ran_well: bool) {
@@ -1017,6 +1007,14 @@ impl ShelfApp {
     }
 
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
+        // A library closed on its loading screen takes the game with it: it would otherwise
+        // open a window after the player left.
+        if self.waiting.take().is_some()
+            && let Some(mut game) = self.running.take()
+            && let Err(error) = game.kill().and_then(|()| game.wait().map(drop))
+        {
+            log::warn!("the game that was starting was not stopped: {error}");
+        }
         let spot = self.spot();
         self.shelf.remember(spot);
         self.shelf.flush_settings();
@@ -1054,27 +1052,6 @@ impl ShelfApp {
                 self.waiting = Some(waiting);
             }
             Err(error) => self.shelf.screen.set_message(Some(&error), false),
-        }
-    }
-
-    /// Brings the shelf back once the game has ended.
-    fn watch_the_game(&mut self) {
-        let Some(child) = &mut self.running else {
-            return;
-        };
-        let ran_well = match child.try_wait() {
-            Ok(None) => return,
-            Ok(Some(status)) => status.success(),
-            Err(_) => false,
-        };
-        self.running = None;
-        self.waiting = None;
-        self.shelf.end_starting();
-        self.shelf.game_closed(ran_well);
-        if let Some(window) = &self.window {
-            window.set_visible(true);
-            window.focus_window();
-            window.request_redraw();
         }
     }
 
@@ -1366,7 +1343,8 @@ impl ApplicationHandler for ShelfApp {
             self.redraw();
         }
         self.watch_the_game();
-        self.watch_the_start();
+        // Asked here for its effect alone.
+        let _ = self.watch_the_start();
         self.answer_timers();
         self.shelf.remember(None);
         // The loading screen's bar moves at the pace of a display.
@@ -1376,23 +1354,6 @@ impl ApplicationHandler for ShelfApp {
 }
 
 impl ShelfApp {
-    /// Puts the shelf out of sight once the game it started is up. The window is only hidden,
-    /// never raised or focused, so the game's window keeps both.
-    fn watch_the_start(&mut self) {
-        if !self
-            .waiting
-            .as_ref()
-            .is_some_and(|waiting| waiting.is_over(Instant::now()))
-        {
-            return;
-        }
-        self.waiting = None;
-        self.shelf.end_starting();
-        if let Some(window) = &self.window {
-            window.set_visible(false);
-        }
-    }
-
     /// What a timer of the screen put (a long press opens a sheet).
     fn answer_timers(&mut self) {
         if self.shelf.pump().is_some() {
