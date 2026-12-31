@@ -2,7 +2,7 @@
 
 Run WOLF RPG Editor games natively on Windows, macOS, Linux, and Steam Deck with hardware GPU rendering, gamepad support, and the same `.sav` save files as Windows `Game.exe`.
 
-**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
+**Before you start:** WOLF RPG Editor 3 (3.00 to 3.73) and 2 (2.00 to 2.29) games are supported, 1.x games are not tested, games with Pro protection are not supported, and the macOS version is untested. Few games have been played to the end so far, so keep copies of your saves.
 
 ## Step 1: Download EasyWolf
 
@@ -13,6 +13,12 @@ Download the package for your computer from [GitHub Releases](https://github.com
 | **Windows (64-bit)** | [`easywolf-windows-x86_64.exe`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Runs as it is (no installer needed). A `.zip` with the licences (the program inside is named `wolf-desktop.exe`) and 32-bit/ARM64 builds are also on Releases. |
 | **Linux / Steam Deck** | [`easywolf-linux-x86_64.AppImage`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Works on SteamOS and desktop Linux with glibc 2.35 or newer (Ubuntu 22.04), and brings the X11 keyboard library. A standalone `wolf-desktop` `.tar.gz` archive is also on Releases; it needs that library installed (see below). |
 | **macOS (Universal)** | [`easywolf-macos.dmg`](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Contains the universal `wolf-desktop` binary for both Apple Silicon (M1–M4) and Intel Macs. |
+
+Each release after 0.1.0 carries a signed record of the build that made its files. With the [GitHub CLI](https://cli.github.com/), you can check a download before you run it:
+
+```bash
+gh attestation verify easywolf-windows-x86_64.exe --repo Mysterken/EasyWolf
+```
 
 Want to compile from source instead? Follow [Building EasyWolf from Source](building_from_source.md).
 
@@ -37,6 +43,8 @@ When launched from the command line or drag-and-drop, EasyWolf opens unencrypted
 ./wolf-desktop path/to/MyGame.7z
 ./wolf-desktop path/to/MyGame.rar
 ```
+
+Japanese file names inside an archive are read correctly, with no change to your computer's language.
 
 - **`.zip` archives** read only their file list at startup and unpack loose files on demand (packed `.wolf` game archives inside a `.zip` are loaded into RAM at launch).
 

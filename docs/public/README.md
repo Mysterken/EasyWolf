@@ -3,7 +3,7 @@
 EasyWolf plays **WOLF RPG Editor** games natively on Windows, Linux, Steam Deck, macOS, Android, and web browsers without Wine or emulation.
 
 > [!IMPORTANT]
-> **Current state: first release.** Whole playthroughs are mostly untested, so a game can stop or misbehave later on. Keep copies of your saves. The macOS version has not been tested yet, and games that use the editor's Pro protection are not supported. Details are in the [release notes](https://github.com/Mysterken/EasyWolf/releases/latest).
+> **Current state:** WOLF RPG Editor 3 (3.00 to 3.73) and 2 (2.00 to 2.29) games are supported, 1.x games are not tested, games with Pro protection are not supported, and the macOS version is untested. Few games have been played to the end so far, so a game can stop or misbehave later on. Keep copies of your saves. Details are in the [release notes](https://github.com/Mysterken/EasyWolf/releases/latest).
 
 > [!NOTE]
 > EasyWolf is an independent clean-room behavioral implementation written in Rust. It ships no game files and is not affiliated with or endorsed by SmokingWOLF or SilverSecond.

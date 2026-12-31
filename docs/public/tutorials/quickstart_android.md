@@ -2,7 +2,7 @@
 
 Play WOLF RPG Editor games natively on Android phones, tablets, and dedicated gaming handhelds (such as Retroid Pocket, AYN Odin, and Anbernic devices) with touch gestures, a live in-game touch layout editor, and USB/Bluetooth controller support.
 
-**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
+**Before you start:** WOLF RPG Editor 3 (3.00 to 3.73) and 2 (2.00 to 2.29) games are supported, 1.x games are not tested, games with Pro protection are not supported, and the macOS version is untested. Few games have been played to the end so far, so keep copies of your saves.
 
 ## Step 1: Install the Android App
 
