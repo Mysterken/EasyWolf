@@ -917,6 +917,8 @@ pub struct GpuPresenter {
     layer: LayerOverlay,
     game: Option<Picture>,
     launcher: Option<Picture>,
+    /// The library screen the launcher texture holds ([`LauncherScene::frame_to_upload`]).
+    launcher_uploaded: Option<(u64, (u32, u32))>,
     /// The generation of the frame the game texture holds ([`EngineHost::frame_generation`]) and
     /// its size, when the texture holds one that can be shown again as it is.
     uploaded: Option<(u64, (u32, u32))>,
@@ -1076,6 +1078,7 @@ impl GpuPresenter {
             pipeline_cache,
             game: None,
             launcher: None,
+            launcher_uploaded: None,
             uploaded: None,
             game_rgb: false,
             bytes: Vec::new(),
@@ -1303,17 +1306,15 @@ impl GpuPresenter {
         let size = (self.config.width, self.config.height);
         // Whatever game comes next is not the one whose frame the game texture holds.
         self.uploaded = None;
+        let held = self.launcher_uploaded.filter(|_| self.launcher.is_some());
         let picture = self
             .pass
             .picture(&self.device, &mut self.launcher, "launcher screen", size);
-        // The launcher's own buffer, red first: no second frame is made of it.
-        write_texture(
-            &self.queue,
-            &picture.texture,
-            size,
-            4,
-            scene.frame_bytes(size.0, size.1),
-        );
+        if let Some((bytes, generation)) = scene.frame_to_upload(size.0, size.1, held) {
+            // The launcher's own buffer, red first: no second frame is made of it.
+            write_texture(&self.queue, &picture.texture, size, 4, bytes);
+            self.launcher_uploaded = Some((generation, size));
+        }
         self.hud.images.clear();
         self.layer.update(&self.device, &self.queue, layer, size);
         self.draw(Shown::Launcher, size, size)

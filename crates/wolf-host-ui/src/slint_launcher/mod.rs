@@ -56,6 +56,7 @@ mod sheet;
 pub use copies::{restore_text, saves_shown, when_text};
 pub use desktop::{CARD_SIZES, SortColumn};
 mod frame;
+use frame::next_generation;
 
 /// Something the player did on the launcher that is the host's to carry out. Indices are places in
 /// the list [`SlintLauncher::set_games`] was given (and in the patch list for patches).
@@ -714,6 +715,8 @@ pub struct SlintLauncher {
     system_light: Option<bool>,
     /// A frame is out there that the front end has not taken yet.
     fresh: bool,
+    /// Which drawing the buffer holds ([`Self::frame_generation`]).
+    generation: u64,
     /// The sounds and touches the player's moves asked for ([`Self::take_ui_cues`]).
     cues: CueQueue,
     /// Which sheets and questions were up when the cues were last taken ([`Self::sheet_mask`]).
@@ -783,6 +786,7 @@ impl SlintLauncher {
             theme: ThemeMode::Dark,
             system_light: None,
             fresh: false,
+            generation: next_generation(),
             cues: CueQueue::new(),
             sheets_seen: 0,
             glide: Glide::Off,

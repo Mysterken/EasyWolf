@@ -282,18 +282,47 @@ export component SettingsModal inherits Window {
         Palette.color-scheme = root.light ? ColorScheme.light : ColorScheme.dark;
     }
 
-    // Backdrop: the game dimmed. A press on it, around the drawer, dismisses the settings. Under
-    // an opaque drawer it would be blended for nothing, so it stops where the card's rounded
-    // corners do.
+    // Backdrop: the game dimmed. A press on it, around the card, dismisses the settings. Under an
+    // opaque card it would be blended for nothing at every step of a scroll, so it stops where
+    // the card's rounded corners do: a drawer has one strip left of it, a dialog four around it.
     Rectangle {
         x: 0px;
         width: root.side-drawer ? min(root.width, card.x + card.border-top-left-radius) : root.width;
-        background: root.side-drawer ? Colors.black.with-alpha(0.533) : #00000088;
         TouchArea {
             clicked => {
                 root.close-clicked();
             }
         }
+    }
+    if root.side-drawer: Rectangle {
+        x: 0px;
+        width: min(root.width, card.x + card.border-top-left-radius);
+        background: Colors.black.with-alpha(0.533);
+    }
+    // Above the card's top corners, below its bottom ones, and left and right of its edges.
+    if !root.side-drawer: Rectangle {
+        y: 0px;
+        height: card.y + card.border-top-left-radius;
+        background: #00000088;
+    }
+    if !root.side-drawer: Rectangle {
+        y: card.y + card.height - card.border-top-left-radius;
+        height: root.height - self.y;
+        background: #00000088;
+    }
+    if !root.side-drawer: Rectangle {
+        x: 0px;
+        width: card.x;
+        y: card.y + card.border-top-left-radius;
+        height: card.height - 2 * card.border-top-left-radius;
+        background: #00000088;
+    }
+    if !root.side-drawer: Rectangle {
+        x: card.x + card.width;
+        width: root.width - self.x;
+        y: card.y + card.border-top-left-radius;
+        height: card.height - 2 * card.border-top-left-radius;
+        background: #00000088;
     }
 
     // Where a press closes the modal, for a test or a front end that aims a pointer at the backdrop:
