@@ -204,11 +204,15 @@ fn icon_of(resources: &Resources<'_>) -> Option<Vec<u8>> {
     if u16_at(group, 4)? == 0 {
         return None;
     }
-    let (width, height) = (*group.get(6)?, *group.get(7)?);
     let planes = u16_at(group, 10)?;
-    let bit_count = u16_at(group, 12)?;
     let icon_id = u32::from(u16_at(group, 18)?);
     let icon = resources.payload(RT_ICON, Some(icon_id))?;
+    // Some executables' directory describes another picture than the one it names: the picture's
+    // own header is what counts, as it does to Windows.
+    let (width, height, bit_count) = match bitmap_shape(icon) {
+        Some(shape) => shape,
+        None => (*group.get(6)?, *group.get(7)?, u16_at(group, 12)?),
+    };
 
     let mut ico = Vec::with_capacity(icon.len().saturating_add(ICO_HEADER_LEN));
     for word in [0u16, 1, 1] {
@@ -222,6 +226,21 @@ fn icon_of(resources: &Resources<'_>) -> Option<Vec<u8>> {
     ico.extend_from_slice(icon);
     Some(ico)
 }
+
+/// The width, height and bits of the bitmap an icon image is, as its own header says; `None`
+/// for one that is not a bitmap. An icon's bitmap is twice as high as the picture, for the mask.
+fn bitmap_shape(icon: &[u8]) -> Option<(u8, u8, u16)> {
+    if u32_at(icon, 0)? != BITMAP_HEADER_LEN {
+        return None;
+    }
+    // 256 is written as 0.
+    let side = |pixels: u32| (1..=256).contains(&pixels).then(|| pixels.to_le_bytes()[0]);
+    let (width, height) = (u32_at(icon, 4)?, u32_at(icon, 8)? / 2);
+    Some((side(width)?, side(height)?, u16_at(icon, 14)?))
+}
+
+/// The length of the header of the bitmaps icons are made of (`BITMAPINFOHEADER`).
+const BITMAP_HEADER_LEN: u32 = 40;
 
 /// Builds PE images for the tests here and the front ends'.
 #[cfg(any(test, feature = "test-support"))]
@@ -312,6 +331,20 @@ mod tests {
         assert_eq!(u32::from_le_bytes(ico[14..18].try_into().unwrap()), 5);
         assert_eq!(u32::from_le_bytes(ico[18..22].try_into().unwrap()), 22);
         assert_eq!(&ico[22..], &payload);
+    }
+
+    /// Some executables describe in their icon directory another picture than the one they hold;
+    /// the `.ico` made of it must describe the one it holds, or no reader takes it.
+    #[test]
+    fn the_header_of_the_icon_describes_the_picture_it_holds() {
+        let mut bmp = vec![0u8; 64];
+        bmp[0] = 40;
+        bmp[4] = 24;
+        bmp[8] = 48;
+        bmp[14] = 8;
+        let ico = extract_pe_icon(&synthetic_pe(&bmp, 32, 32)).unwrap();
+        assert_eq!(&ico[6..8], &[24, 24]);
+        assert_eq!(&ico[12..14], &[8, 0]);
     }
 
     /// Counts the bytes read through it.
