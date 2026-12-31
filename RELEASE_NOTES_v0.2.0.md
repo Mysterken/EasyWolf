@@ -95,8 +95,7 @@ changes on every system.
 - On Android 13 and later, on screens of 90 Hz and more held sideways, title
   screens run more evenly, and so does walking when **High-Refresh
   Interpolation** is off: fewer pictures stay on the screen too long. Measured on
-  one 120 Hz phone. This now also holds with the phone held upright, where walking
-  is better, though not yet even.
+  one 120 Hz phone. This also holds with the phone held upright.
 - Scenes with several large overlapping pictures, such as rain, draw faster.
 
 ## Fixed
