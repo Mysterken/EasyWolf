@@ -73,6 +73,8 @@ export component LoadingScreen inherits Rectangle {
             weight: 700;
             centered: true;
             two-lines: true;
+            // A title of one line leaves no room for a second under it.
+            height: Math.min(self.full-height, 54px);
         }
         Rectangle {
             height: 18px;
