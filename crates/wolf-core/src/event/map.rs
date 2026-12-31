@@ -395,10 +395,7 @@ impl EventRunner {
     /// the same positions as [`EventWorld::map_info`]; a common event measuring its caller's
     /// distance to the hero needs them.
     fn refresh_event_fields(&mut self, events: &[WolfMapEvent]) {
-        let sprites = &mut self.world.variables.event_sprites;
-        sprites.clear();
-        let names = self.world.map_info.graphics.iter();
-        sprites.extend(events.iter().map(|event| event.id).zip(names.cloned()));
+        self.refresh_event_sprites(events);
         let fields = &mut self.world.variables.event_fields;
         fields.clear();
         fields.extend(self.actors.iter().zip(events).map(|(actor, event)| {
@@ -417,6 +414,27 @@ impl EventRunner {
             };
             (event.id, fields)
         }));
+    }
+
+    /// The sheet names character field 9 reads, from [`EventWorld::map_info`]. Runs every
+    /// tick, so a name is only written when it differs.
+    fn refresh_event_sprites(&mut self, events: &[WolfMapEvent]) {
+        let names = &self.world.map_info.graphics;
+        let sprites = &mut self.world.variables.event_sprites;
+        for (event, name) in events.iter().zip(names) {
+            match sprites.get_mut(&event.id) {
+                Some(kept) if kept != name => kept.clone_from(name),
+                Some(_) => {}
+                None => {
+                    sprites.insert(event.id, name.clone());
+                }
+            }
+        }
+        // More entries than events: some are left from another map.
+        let shown = events.get(..names.len()).unwrap_or(events);
+        if sprites.len() > shown.len() {
+            sprites.retain(|&id, _| shown.iter().any(|event| event.id == id));
+        }
     }
 
     /// Starts the passability flags of command 240 from `collision`'s tileset

@@ -1760,6 +1760,13 @@ fn a_character_graphic_variable_reads_the_sheet_the_character_is_drawn_with() {
     assert_eq!(strings(4), "CharaChip/Friend.png");
     assert_eq!(strings(5), "");
     assert_eq!(strings(6), "CharaChip/Bomb.png");
+
+    // The names of events that are gone are dropped.
+    let other = [test_event(9, 1, 1, TRIGGER_ACTION_KEY, Vec::new())];
+    runner.reset_actors(&other);
+    runner.tick(&mut player, &held(None, false), &other, &world);
+    let kept: Vec<u32> = runner.world.variables.event_sprites.keys().collect();
+    assert_eq!(kept, [9]);
 }
 
 #[test]
