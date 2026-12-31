@@ -135,6 +135,7 @@ deny:
 [doc('Lint the Python tools, spelling, shell scripts and workflows (ruff, typos, shellcheck, actionlint, zizmor)')]
 lint-extra:
     python3 tools/lint_toolchain.py
+    python3 tools/lint_exec_bits.py
     uvx ruff@0.17.5 check .
     uvx typos@1.52.2 --format brief
     uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tools/*.sh .githooks/pre-commit .githooks/pre-push .githooks/commit-msg
@@ -334,7 +335,7 @@ web-stream PORT="8080" GAME=game:
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/pkg" target/web-stream/pkg
     ln -sfn "{{justfile_directory()}}/crates/wolf-web/assets" target/web-stream/assets
     python3 tools/zip_game.py "$data" target/web-stream/game.zip
-    soundfont=$(crates/wolf-web/find_soundfont.sh "$data")
+    soundfont=$(sh crates/wolf-web/find_soundfont.sh "$data")
     if [ -n "$soundfont" ]; then
         ln -sfn "$(cd "$(dirname "$soundfont")" && pwd)/$(basename "$soundfont")" target/web-stream/game/soundfont.sf2
         echo "linked $soundfont (MIDI music)"

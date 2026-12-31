@@ -68,6 +68,8 @@ impl EffectKind {
 pub(super) enum PipelineKind {
     /// The quad pipeline of a blend mode.
     Quad(BlendMode),
+    /// The quad pipeline of a blend mode for quads placed at fractions of a pixel only.
+    Smooth(BlendMode),
     /// The quad pipeline of a blend mode that reads a planar picture.
     Planar(BlendMode),
     /// The pipeline of a full-screen effect.
@@ -92,14 +94,15 @@ const fn blend_index(blend: BlendMode) -> usize {
 }
 
 /// How many pipelines the renderer has in all.
-pub(super) const PIPELINE_COUNT: usize = 2 * BLENDS.len() + EffectKind::ALL.len();
+pub(super) const PIPELINE_COUNT: usize = 3 * BLENDS.len() + EffectKind::ALL.len();
 
 /// The order [`Pipelines::warm_next`] builds the pipelines in: the normal quads (built with the
-/// renderer), then the effects a frame meets soonest (the high-resolution upscale and the screen
+/// renderer), then the same for quads at fractions of a pixel, the effects a frame meets soonest (the high-resolution upscale and the screen
 /// fades) and a video picture's, then the other blend modes, the rule transition, and the other
 /// blend modes of a video.
 pub(super) const WARM_ORDER: [PipelineKind; PIPELINE_COUNT] = [
     PipelineKind::Quad(BlendMode::Normal),
+    PipelineKind::Smooth(BlendMode::Normal),
     PipelineKind::Effect(EffectKind::Upscale),
     PipelineKind::Effect(EffectKind::Transition),
     PipelineKind::Effect(EffectKind::Tone),
@@ -108,6 +111,9 @@ pub(super) const WARM_ORDER: [PipelineKind; PIPELINE_COUNT] = [
     PipelineKind::Quad(BlendMode::Add),
     PipelineKind::Quad(BlendMode::Subtract),
     PipelineKind::Quad(BlendMode::Multiply),
+    PipelineKind::Smooth(BlendMode::Add),
+    PipelineKind::Smooth(BlendMode::Subtract),
+    PipelineKind::Smooth(BlendMode::Multiply),
     PipelineKind::Effect(EffectKind::Rule),
     PipelineKind::Planar(BlendMode::Add),
     PipelineKind::Planar(BlendMode::Subtract),
@@ -140,6 +146,7 @@ pub(super) struct Pipelines {
     /// `effect.wgsl`, parsed with the first effect pipeline built.
     effect_module: OnceLock<wgpu::ShaderModule>,
     quads: [OnceLock<wgpu::RenderPipeline>; BLENDS.len()],
+    smooth: [OnceLock<wgpu::RenderPipeline>; BLENDS.len()],
     planar: [OnceLock<wgpu::RenderPipeline>; BLENDS.len()],
     effects: [OnceLock<wgpu::RenderPipeline>; EffectKind::ALL.len()],
 }
@@ -218,6 +225,8 @@ const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array!
 struct Stage<'a> {
     module: &'a wgpu::ShaderModule,
     fragment: &'a str,
+    /// The values of the fragment shader's overrides.
+    constants: &'a [(&'a str, f64)],
     blend: Option<wgpu::BlendState>,
     buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
 }
@@ -244,7 +253,10 @@ fn pipeline(
         fragment: Some(wgpu::FragmentState {
             module: stage.module,
             entry_point: Some(stage.fragment),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: stage.constants,
+                ..Default::default()
+            },
             targets: &[Some(wgpu::ColorTargetState {
                 format: TARGET_FORMAT,
                 blend: stage.blend,
@@ -337,6 +349,7 @@ impl Pipelines {
             planar_layout,
             planar_module: OnceLock::new(),
             planar: Default::default(),
+            smooth: Default::default(),
             effect_pipeline_layout,
             effect_module: OnceLock::new(),
             quads: Default::default(),
@@ -349,7 +362,17 @@ impl Pipelines {
     /// The quad pipeline of `blend`, built now if this is the first time it is asked for.
     pub(super) fn quads(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
         self.quads[blend_index(blend)].get_or_init(|| {
-            self.quad_pipeline(&self.quad_module, &self.quad_layout, "gpu quads", blend)
+            let (module, layout) = (&self.quad_module, &self.quad_layout);
+            self.quad_pipeline(module, layout, "gpu quads", (blend, &[]))
+        })
+    }
+
+    /// [`Self::quads`] for a draw of quads placed at fractions of a pixel only.
+    pub(super) fn smooth(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
+        self.smooth[blend_index(blend)].get_or_init(|| {
+            let (module, layout) = (&self.quad_module, &self.quad_layout);
+            let constants = [("FLOAT_ONLY", 1.0)];
+            self.quad_pipeline(module, layout, "gpu smooth quads", (blend, &constants))
         })
     }
 
@@ -359,7 +382,8 @@ impl Pipelines {
             let module = self
                 .planar_module
                 .get_or_init(|| module(&self.device, "quad_yuv.wgsl", shaders::QUAD_YUV));
-            self.quad_pipeline(module, &self.planar_layout, "gpu planar quads", blend)
+            let layout = &self.planar_layout;
+            self.quad_pipeline(module, layout, "gpu planar quads", (blend, &[]))
         })
     }
 
@@ -368,7 +392,7 @@ impl Pipelines {
         module: &wgpu::ShaderModule,
         layout: &wgpu::PipelineLayout,
         label: &str,
-        blend: BlendMode,
+        (blend, constants): (BlendMode, &[(&str, f64)]),
     ) -> wgpu::RenderPipeline {
         let (mode, fragment) = match blend {
             BlendMode::Normal => ("normal", shaders::FS_NORMAL),
@@ -379,6 +403,7 @@ impl Pipelines {
         let stage = Stage {
             module,
             fragment,
+            constants,
             blend: Some(blend_state(blend)),
             buffers: &QUAD_BUFFERS,
         };
@@ -401,6 +426,7 @@ impl Pipelines {
             let stage = Stage {
                 module,
                 fragment: kind.fragment(),
+                constants: &[],
                 blend: None,
                 buffers: &[],
             };
@@ -418,6 +444,7 @@ impl Pipelines {
     pub(super) fn is_built(&self, kind: PipelineKind) -> bool {
         match kind {
             PipelineKind::Quad(blend) => self.quads[blend_index(blend)].get().is_some(),
+            PipelineKind::Smooth(blend) => self.smooth[blend_index(blend)].get().is_some(),
             PipelineKind::Planar(blend) => self.planar[blend_index(blend)].get().is_some(),
             PipelineKind::Effect(effect) => self.effects[effect.index()].get().is_some(),
         }
@@ -437,6 +464,9 @@ impl Pipelines {
         match next_to_warm(|kind| self.is_built(kind)) {
             Some(PipelineKind::Quad(blend)) => {
                 self.quads(blend);
+            }
+            Some(PipelineKind::Smooth(blend)) => {
+                self.smooth(blend);
             }
             Some(PipelineKind::Planar(blend)) => {
                 self.planar(blend);

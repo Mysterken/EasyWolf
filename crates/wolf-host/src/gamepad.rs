@@ -80,6 +80,7 @@ pub fn standard_snapshot(buttons: &[bool], axes: &[f64]) -> InputSnapshot {
         pad_buttons: (0..PAD_NUMBERED)
             .filter(|&index| button(index))
             .fold(0, |bits, index| bits | 1 << index),
+        keyed_pad_buttons: 0,
         mouse: MouseState::NONE,
     }
 }
@@ -109,6 +110,9 @@ pub fn either(a: InputSnapshot, b: InputSnapshot) -> InputSnapshot {
         sub: a.sub || b.sub,
         keys: a.keys.union(&b.keys),
         pad_buttons: a.pad_buttons | b.pad_buttons,
+        keyed_pad_buttons: (a.keyed_pad_buttons | b.keyed_pad_buttons)
+            & !(a.pad_buttons & !a.keyed_pad_buttons)
+            & !(b.pad_buttons & !b.keyed_pad_buttons),
         mouse: if b.mouse == MouseState::NONE {
             a.mouse
         } else {

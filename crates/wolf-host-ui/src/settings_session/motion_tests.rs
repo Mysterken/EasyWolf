@@ -363,6 +363,46 @@ impl TargetPixel for Counted {
     }
 }
 
+/// A scroll of the dialog (the library on a phone held upright) redraws the middle of its card.
+/// The dimming around the card must not be blended under it: that was most of a scroll step, and
+/// held the scroll at half the screen's rate.
+#[test]
+fn a_dialogs_dimming_is_not_blended_under_its_card() {
+    hold_clock();
+    let (w, h) = (1080, 2400);
+    let mut session = SettingsSession::new(PlayerSettings::default());
+    session.set_presentation(SettingsPresentation::CenteredModal);
+    session.open_tab(SettingsTab::Controls);
+    for _ in 0..16 {
+        session.compose_with_host(w, h, &HudStats::default(), None);
+    }
+    #[allow(clippy::cast_possible_wrap)]
+    let (x, y) = ((w / 2) as i32, (h / 2) as i32);
+    session.scroll(x, y, 0.0, -37.0, w, h);
+    session.compose_with_host(w, h, &HudStats::default(), None);
+    session.scroll(x, y, 0.0, -37.0, w, h);
+    TALLY.with_borrow_mut(std::collections::HashMap::clear);
+    let window = session
+        .slint
+        .as_ref()
+        .unwrap()
+        .window_handle()
+        .upgrade()
+        .unwrap();
+    let mut buffer = vec![Counted; (w * h) as usize];
+    assert!(window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, w as usize);
+    }));
+    let (drawn, dimmed) = TALLY.with_borrow(|t| {
+        (
+            t.values().sum::<u64>(),
+            t.get(&(false, [0, 0, 0, 136])).copied().unwrap_or(0),
+        )
+    });
+    assert!(drawn > 100_000, "the page scrolled: {drawn}");
+    assert!(dimmed < 10_000, "{dimmed} pixels of dimming blended");
+}
+
 /// Prints what one scroll step draws, of the whole window and of what changed alone.
 #[test]
 #[ignore = "a benchmark"]

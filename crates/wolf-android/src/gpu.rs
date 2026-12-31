@@ -38,6 +38,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
@@ -901,6 +902,9 @@ fn record_present(
     }
 }
 
+/// A game frame to copy into the game texture: the frame, then its generation and size.
+type PendingCopy<'a> = (&'a wgpu::Texture, (u64, (u32, u32)));
+
 /// Presents the engine's frame and the launcher through `wgpu`: Vulkan, else
 /// OpenGL ES.
 pub struct GpuPresenter {
@@ -917,6 +921,8 @@ pub struct GpuPresenter {
     layer: LayerOverlay,
     game: Option<Picture>,
     launcher: Option<Picture>,
+    /// The library screen the launcher texture holds ([`LauncherScene::frame_to_upload`]).
+    launcher_uploaded: Option<(u64, (u32, u32))>,
     /// The generation of the frame the game texture holds ([`EngineHost::frame_generation`]) and
     /// its size, when the texture holds one that can be shown again as it is.
     uploaded: Option<(u64, (u32, u32))>,
@@ -925,6 +931,8 @@ pub struct GpuPresenter {
     game_rgb: bool,
     /// The frame, packed for upload; kept to be reused.
     bytes: Vec<u8>,
+    /// Whether the graphics chip had finished the picture before the one being drawn.
+    progress: Progress,
     /// Frames in a row for which the surface was outdated or lost.
     lost_frames: u32,
     /// Frames in a row that failed otherwise.
@@ -943,6 +951,33 @@ pub struct GpuPresenter {
     pipeline_cache: Option<PipelineCacheFile>,
     /// The backend, device and surface format, for the log.
     summary: String,
+}
+
+/// How far the graphics chip has got with the pictures handed to it.
+#[derive(Debug, Default)]
+struct Progress {
+    /// Pictures handed to the chip.
+    submitted: u64,
+    /// The latest one it has finished.
+    finished: Arc<AtomicU64>,
+    behind: bool,
+}
+
+impl Progress {
+    /// Before the next picture: notes whether the last one is still being drawn.
+    fn look(&mut self, device: &wgpu::Device) {
+        // Runs the callbacks of the finished work without waiting for any. A device that cannot
+        // be polled answers for itself when the frame is drawn.
+        let _ = device.poll(wgpu::PollType::Poll);
+        self.behind = self.finished.load(Ordering::Relaxed) < self.submitted;
+    }
+
+    /// A picture was handed over.
+    fn submitted(&mut self, queue: &wgpu::Queue) {
+        self.submitted += 1;
+        let (picture, finished) = (self.submitted, Arc::clone(&self.finished));
+        queue.on_submitted_work_done(move || finished.store(picture, Ordering::Relaxed));
+    }
 }
 
 /// The present mode for the player's vsync setting on a surface that offers `supported`: the mode
@@ -1076,8 +1111,10 @@ impl GpuPresenter {
             pipeline_cache,
             game: None,
             launcher: None,
+            launcher_uploaded: None,
             uploaded: None,
             game_rgb: false,
+            progress: Progress::default(),
             bytes: Vec::new(),
             lost_frames: 0,
             failed_frames: 0,
@@ -1207,7 +1244,7 @@ impl GpuPresenter {
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
         self.layer
             .update(&self.device, &self.queue, Some(layer), screen);
-        self.draw(Shown::Game, size, logical)
+        self.draw(Shown::Game, size, logical, None)
     }
 
     /// The hardware scene rasterizer on this presenter's own device: a host
@@ -1259,35 +1296,19 @@ impl GpuPresenter {
             self.uploaded = None;
         }
         let current = Some((generation, size)) == self.uploaded && self.game.is_some();
-        if !current {
-            let picture = self
-                .pass
+        // Copied in the command buffer that shows it: one submission a picture fewer.
+        let copy = (!current).then(|| {
+            self.pass
                 .picture(&self.device, &mut self.game, "game frame", size);
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("scene frame copy"),
-                });
-            // The same format (`Rgba8Unorm`): the bytes as the scene renderer wrote them.
-            encoder.copy_texture_to_texture(
-                frame.as_image_copy(),
-                picture.texture.as_image_copy(),
-                wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.queue.submit([encoder.finish()]);
-            self.uploaded = Some((generation, size));
             self.game_rgb = true;
-        }
+            (frame, (generation, size))
+        });
         let screen = (self.config.width, self.config.height);
         self.hud
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
         self.layer
             .update(&self.device, &self.queue, Some(layer), screen);
-        self.draw(Shown::Game, size, logical)
+        self.draw(Shown::Game, size, logical, copy)
     }
 
     /// Draws the library screen at the screen's size and shows it as it is, with the settings
@@ -1303,24 +1324,29 @@ impl GpuPresenter {
         let size = (self.config.width, self.config.height);
         // Whatever game comes next is not the one whose frame the game texture holds.
         self.uploaded = None;
+        let held = self.launcher_uploaded.filter(|_| self.launcher.is_some());
         let picture = self
             .pass
             .picture(&self.device, &mut self.launcher, "launcher screen", size);
-        // The launcher's own buffer, red first: no second frame is made of it.
-        write_texture(
-            &self.queue,
-            &picture.texture,
-            size,
-            4,
-            scene.frame_bytes(size.0, size.1),
-        );
+        if let Some((bytes, generation)) = scene.frame_to_upload(size.0, size.1, held) {
+            // The launcher's own buffer, red first: no second frame is made of it.
+            write_texture(&self.queue, &picture.texture, size, 4, bytes);
+            self.launcher_uploaded = Some((generation, size));
+        }
         self.hud.images.clear();
         self.layer.update(&self.device, &self.queue, layer, size);
-        self.draw(Shown::Launcher, size, size)
+        self.draw(Shown::Launcher, size, size, None)
     }
 
-    /// Clears the surface, draws the picture and then the gamepad, presents.
-    fn draw(&mut self, shown: Shown, source: (u32, u32), logical: (u32, u32)) -> Outcome {
+    /// Clears the surface, draws the picture and then the gamepad, presents. `copy` is a new
+    /// game frame still to be copied into the game texture, with what that texture then holds.
+    fn draw(
+        &mut self,
+        shown: Shown,
+        source: (u32, u32),
+        logical: (u32, u32),
+        copy: Option<PendingCopy<'_>>,
+    ) -> Outcome {
         let target = (self.config.width, self.config.height);
         // The library screen is drawn at the screen's size and shown as it is.
         let (scale, portrait, filter, top) = match shown {
@@ -1346,6 +1372,11 @@ impl GpuPresenter {
             .with_logical_source(logical);
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        // Before the screen is asked for an image: that waits while the chip is behind, and by
+        // the time it answers the last picture is done.
+        if shown == Shown::Game {
+            self.progress.look(&self.device);
+        }
         let output = match self.surface.get_current_texture() {
             // A suboptimal frame still matches the configuration well enough to draw.
             wgpu::CurrentSurfaceTexture::Success(output)
@@ -1377,6 +1408,14 @@ impl GpuPresenter {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("present encoder"),
             });
+        if let (Some((frame, _)), Some(game)) = (copy, picture) {
+            // The same format (`Rgba8Unorm`): the bytes as the scene renderer wrote them.
+            encoder.copy_texture_to_texture(
+                frame.as_image_copy(),
+                game.texture.as_image_copy(),
+                frame.size(),
+            );
+        }
         let picture = picture.filter(|_| !uniforms.is_empty());
         record_present(
             &mut encoder,
@@ -1387,10 +1426,23 @@ impl GpuPresenter {
             &self.layer,
         );
         self.queue.submit([encoder.finish()]);
+        // Only now: a picture that got no screen image is copied again with the next one.
+        if let Some((_, held)) = copy {
+            self.uploaded = Some(held);
+        }
+        if shown == Shown::Game {
+            self.progress.submitted(&self.queue);
+        }
         // Lets winit pace `RedrawRequested` by the compositor, as the CPU path does.
         self.window.pre_present_notify();
         self.queue.present(output);
         Outcome::Presented
+    }
+
+    /// Whether the graphics chip was still drawing the picture before the last one when that
+    /// one was handed to it: pictures are backing up.
+    pub(crate) fn behind(&self) -> bool {
+        self.progress.behind
     }
 
     /// What a failed acquire asks for. A swapchain that no longer matches the

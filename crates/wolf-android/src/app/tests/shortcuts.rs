@@ -86,6 +86,56 @@ fn shortcut(app: &mut MobileApp, picker: &Home, text: &str) {
     tick(app);
 }
 
+/// Whether the library screen, as a frame of it would be drawn now, shows nothing but its
+/// background.
+fn blank(app: &mut MobileApp) -> bool {
+    let Mode::Launcher(scene) = &mut app.mode else {
+        panic!("a game runs");
+    };
+    let mut pixels = vec![0; 400 * 800];
+    scene.draw(&mut pixels, 400, 800);
+    pixels.iter().all(|&pixel| pixel == pixels[0])
+}
+
+#[test]
+fn nothing_of_the_library_is_drawn_between_a_start_from_an_icon_and_the_game() {
+    // The app was not running: the icon is read before the first frame.
+    let (mut app, started, _) = launcher(3);
+    assert!(!blank(&mut app));
+    let picker = Arc::new(Home::default());
+    *picker.asked.lock().unwrap() = Some("game-2".to_owned());
+    app.set_picker(picker);
+    assert!(blank(&mut app));
+    tick(&mut app);
+    assert_eq!(*started.borrow(), ["game-2"]);
+
+    // It was open on the library: the icon is read before the next frame.
+    let (mut app, started, picker) = home();
+    assert!(!blank(&mut app));
+    *picker.asked.lock().unwrap() = Some("game-1".to_owned());
+    app.take_shortcut();
+    assert!(blank(&mut app));
+    tick(&mut app);
+    assert_eq!(*started.borrow(), ["game-1"]);
+
+    // The icon was just made: the sheet it was made from is still open.
+    let (mut app, started, picker) = home();
+    tap_spot(&mut app, LauncherSpot::CardMenu(0));
+    tap_spot(&mut app, LauncherSpot::HomeShortcutRow);
+    *picker.asked.lock().unwrap() = Some("game-0".to_owned());
+    app.take_shortcut();
+    assert!(blank(&mut app), "the sheet shows over the veil");
+    tick(&mut app);
+    assert_eq!(*started.borrow(), ["game-0"]);
+}
+
+#[test]
+fn the_library_shows_again_when_an_icons_game_cannot_start() {
+    let (mut app, _, picker) = home();
+    shortcut(&mut app, &picker, "gone");
+    assert!(!blank(&mut app));
+}
+
 #[test]
 fn a_shortcut_starts_its_game_once_however_often_it_is_tapped() {
     let (mut app, started, picker) = home();

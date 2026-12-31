@@ -26,7 +26,9 @@ changes on every system.
   because you hold it while walking. Buttons you moved in the layout editor stay
   where you put them; **Reset** there gives the new places. A game without a dash
   or a **C** leaves that place empty, so the other buttons stay where your thumb
-  knows them.
+  knows them. The pad and the buttons also rest where your hands are. Held
+  sideways they stand about 8 mm from the sides of a phone and 11 mm from the
+  bottom; upright, about 5 mm from the edges.
 - **Settings → Controls → Button layout** chooses between **Standard** and
   **Confirm on the right** (**Z** right, **X** below).
   It moves the on-screen buttons only; **Confirm Button** is still the setting for
@@ -84,14 +86,46 @@ changes on every system.
 - On Android the library appears at once, however many games it holds: it shows
   the list as you left it and checks it for added, removed or changed games
   meanwhile. Listing the games is also much quicker on every system.
+- On Android, scrolling the settings opened from the library is much smoother.
 - On Android a game starts sooner: the graphics are set up while it is read, and
   what the graphics driver prepares is kept for the next time.
 - A playing game uses less processor time where it shows a video or plays
   music: in the rain scene at the start of one measured game, on one Android
   phone, 77 % of a processor core where the same build took 93 % before.
+- On Android 13 and later, on screens of 90 Hz and more held sideways, title
+  screens run more evenly, and so does walking when **High-Refresh
+  Interpolation** is off: fewer pictures stay on the screen too long. Measured on
+  one 120 Hz phone. This also holds with the phone held upright.
+- Scenes with several large overlapping pictures, such as rain, draw faster.
 
 ## Fixed
 
+- A dialogue box meant to open above the speaking character no longer sits on top
+  of them. Events can now read which picture a character is drawn with, which
+  games use to measure how tall the character is.
+- Some games show a mark such as "NEXT" under a finished line of dialogue. It now
+  appears; the game asks whether that picture is already on its way, and EasyWolf
+  said no and kept starting it over.
+- In some games made for WOLF RPG Editor 2, the hero could arrive on a new map
+  and be unable to move. Tiles left over from a larger tile set were taken for
+  walls; the game's own player lets you walk over them.
+- A zipped game with many thousands of files starts in seconds. One with 40,000
+  took well over a minute before its first picture.
+- A game with no `Game.exe`, or a renamed one, shows its own icon again, also
+  when it is zipped. The library reads a zipped game's icon only once.
+- With auto-rotate off, a game on Android now turns over when you hold the phone
+  the other way round. It stays in landscape.
+- In a game that moves its gamepad Confirm and Cancel to other buttons, one
+  press of a key, an on-screen button or a controller no longer counts as both.
+  On a first start, Z could cancel and confirm at once, and menus were hard to
+  use until the game was restarted. A controller now does in such a game what
+  the game asks, so B can be Confirm; the **Confirm Button** setting exchanges
+  the two.
+- An icon or picture that a game keeps in a variable and shows later is drawn
+  again. Some showed as stray text such as "n/RB.png".
+- On Android, a button you are holding stays the same button while EasyWolf
+  learns which buttons a new game needs. A finger on Shift could turn into Y
+  and open the game's menu.
 - On Android, EasyWolf no longer stops answering ("EasyWolf isn't responding")
   when the system rebuilds its screen, for example after a theme change. Most
   changes, the font size among them, no longer rebuild it. When one still does,
@@ -232,12 +266,25 @@ changes on every system.
   import them. On computers this applies to games played from an archive; a game
   folder already uses its own saves.
 
+## A new loading screen
+
+- A game that takes a moment to start shows its picture, its title and a moving
+  bar. A game that starts quickly shows nothing in between. On a computer the
+  library stays up with it until the game is ready.
+- Starting a zipped game no longer holds up the screen while the saves it came
+  with are looked for.
+
 ## Home screen shortcuts on Android
 
 - **Home screen** in a game's sheet puts an icon with the game's picture
-  and title on your phone. Tapping it starts that game directly.
+  and title on your phone. Tapping it goes straight to that game.
 - If another game is running, EasyWolf asks before leaving it.
 - Removing a game turns its icon off; adding it again turns it back on.
+
+## More games on screen
+
+- The library's tiles are smaller and each icon fills most of its tile, so more
+  games fit on screen.
 
 ## New on computers
 
@@ -283,6 +330,8 @@ changes on every system.
 
 ## In the browser
 
+- In 0.1.0, making a web version of your game from the source on Linux or macOS, or with the
+  Docker packager, stopped with "Permission denied". It works now.
 - The web player no longer copies the settings and diagnostics layer to the screen when
   nothing in it changed. Games run faster, most of all on slower devices.
 - A large game played straight from its `.zip` could fail to start in Chrome with

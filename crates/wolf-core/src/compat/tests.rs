@@ -620,3 +620,29 @@ fn pen_y_record_order_follows_the_executable_and_the_data() {
     assert!(before(366, None));
     assert!(!before(365, None));
 }
+
+#[test]
+fn the_player_of_the_game_decides_what_a_tile_past_its_set_does() {
+    let open = |version: i32, exe: Option<ExeVersion>| {
+        CompatProfile::from_adjusted_version(version, 0xC2)
+            .with_executable(exe)
+            .tiles_past_set_open
+    };
+    assert!(open(229, None));
+    assert!(!open(300, None));
+    assert!(open(
+        300,
+        Some(ExeVersion {
+            major: 2,
+            minor: 281
+        })
+    ));
+    assert!(open(229, Some(ExeVersion::PRE_V220_GAME)));
+    assert!(!open(
+        229,
+        Some(ExeVersion {
+            major: 3,
+            minor: 691
+        })
+    ));
+}

@@ -49,6 +49,7 @@ export component GameCard inherits Rectangle {
     in property <bool> is-focused: false;
     // The height of the title's block under the square well.
     in property <length> title-h: 46px;
+    in property <length> icon-size: 64px;
     // A computer's library: a click only selects, a double click launches.
     in property <bool> selects: false;
     callback chosen();
@@ -60,7 +61,6 @@ export component GameCard inherits Rectangle {
     out property <Spot> spot: { x: root.absolute-position.x + root.width / 2, y: root.absolute-position.y + root.height / 2 };
     property <bool> long-fired: false;
     property <bool> hovered: Env.desktop && touch.has-hover;
-    property <bool> has-activity: root.game.saves-count > 0 || root.game.patches-count > 0;
     // A game played out of a `.zip` file: its pill sits in the bottom right of the well.
     property <bool> zipped: root.game.source-label == "Archive" && !root.game.is-installable;
     // A game added and not played yet: a green dot in the top right of the well.
@@ -87,28 +87,30 @@ export component GameCard inherits Rectangle {
             source: root.game.icon;
             image-rendering: pixelated;
             image-fit: contain;
-            width: min(84px, parent.width - 24px);
-            height: min(84px, parent.height - 24px);
+            width: root.icon-size;
+            height: root.icon-size;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
         }
+        // Without one, a placeholder of the icon's size, its glyph in proportion.
         if !root.game.has-icon: Rectangle {
-            width: 64px;
-            height: 64px;
+            width: root.icon-size;
+            height: root.icon-size;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: 12px;
+            border-radius: self.width * 3 / 16;
             background: #14161e;
             border-width: 1px;
             border-color: Pal.outline;
             if !root.game.is-installable: GamepadGlyph {
+                zoom: root.icon-size / 64px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
             if root.game.is-installable: ArchiveBoxIcon {
                 fg: Pal.primary;
-                width: 28px;
-                height: 28px;
+                width: root.icon-size * 7 / 16;
+                height: self.width;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
@@ -152,13 +154,6 @@ export component GameCard inherits Rectangle {
             x: parent.width - 16px;
             y: 8px;
             ring: Pal.surface-raised;
-        }
-        // The amber light of a game with saves or patches (left of the green dot when both show).
-        if root.has-activity: Dot {
-            x: root.fresh ? parent.width - 27px : parent.width - 14px;
-            y: root.fresh ? 9.5px : 10px;
-            size: 6px;
-            fg: Pal.amber;
         }
     }
     // The title under the well, on two lines at the most; an archive says what a tap does.
@@ -230,8 +225,7 @@ export component GameCard inherits Rectangle {
     }
 }
 
-// A game in the compact list: a thumbnail, its title (with an amber light when it has saves or
-// patches), what the library knows of it and the dots.
+// A game in the compact list: a thumbnail, its title, what the library knows of it and the dots.
 export component GameListRow inherits Rectangle {
     in property <GameItem> game;
     // A controller's D-pad stands on this row: a ring round it and a lighter ground.
@@ -293,13 +287,6 @@ export component GameListRow inherits Rectangle {
                     alignment: center;
                     StarIcon {
                         size: 13px;
-                        fg: Pal.amber;
-                    }
-                }
-                if root.game.saves-count > 0 || root.game.patches-count > 0: VerticalLayout {
-                    alignment: center;
-                    Dot {
-                        size: 6px;
                         fg: Pal.amber;
                     }
                 }

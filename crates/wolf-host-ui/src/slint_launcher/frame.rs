@@ -3,6 +3,13 @@
 
 use super::*;
 use crate::slint_ui::{SheetControl, SheetKeys};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A number no other drawing of any launcher has had.
+pub(super) fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A pixel of the launcher's frame as `0x00RRGGBB`.
 fn opaque(pixel: PremultipliedRgbaColor) -> u32 {
@@ -34,6 +41,7 @@ impl SlintLauncher {
         // The component is shown once it has a size.
         let _ = self.ui.show();
         self.fresh = true;
+        self.generation = next_generation();
     }
 
     /// The window size the launcher was last given.
@@ -185,9 +193,16 @@ impl SlintLauncher {
         });
         self.fresh |= drew;
         if drew {
+            self.generation = next_generation();
             self.glide.drawn();
         }
         drew
+    }
+
+    /// A number for the picture [`Self::frame_bytes`] gives: it changes only when that picture
+    /// is drawn again, so a front end that holds a copy of it knows the copy is still good.
+    pub fn frame_generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether the last frame has not been taken since it was drawn.

@@ -19,6 +19,19 @@ const ARC_DEGREES: [f64; 4] = [30.0, 0.0, 90.0, 60.0];
 /// The distance between neighbours of a row, in button spacings (a little over touching).
 const ROW_PITCH: f64 = 1.1;
 
+/// How far the pad's and the buttons' outer rims stand from the side edges and the bottom, out of
+/// a phone of 390 logical pixels across. Held sideways the hands are at the middle of the short
+/// edges, so they rest about 8 mm from the sides and 11 mm from the bottom; upright about 5 mm.
+const SIDEWAYS_SIDE: f64 = 47.0;
+const SIDEWAYS_BOTTOM: f64 = 64.0;
+const UPRIGHT_SIDE: f64 = 28.0;
+const UPRIGHT_BOTTOM: f64 = 29.0;
+/// What an arc or a row too wide to move in keeps from the side edges held sideways, where the
+/// pad leaves room for it.
+const CROWDED_SIDE: f64 = 35.0;
+/// What the side edges leave between the pad and the buttons when the window is narrow.
+const BETWEEN: f64 = 18.0;
+
 /// Where the pad and the diamond rest before a pack's offsets, for a right-handed player: the
 /// design's places on a phone of 390 logical pixels across.
 #[derive(Debug, Clone, Copy)]
@@ -31,19 +44,20 @@ pub(super) struct Places {
     pub buttons: (f64, f64),
     pub dpad_radius: f64,
     pub button_radius: f64,
-    /// The gap between an arc or a row and the screen's edges.
-    pub margin: f64,
+    /// The gap between an arc or a row and the side edge and the bottom.
+    pub margin: (f64, f64),
 }
 
 impl Places {
     /// The places in a `width` x `height` window at `size` times the standard size. Controls too
-    /// wide to stand side by side are made as small as it takes.
-    pub(super) fn of(width: f64, height: f64, size: f64) -> Self {
+    /// wide to stand side by side are made as small as it takes. An arc or a row held upright has
+    /// no room to move inward without covering the pad, so there it only rises, and the pad with it.
+    pub(super) fn of(width: f64, height: f64, size: f64, arrangement: ButtonArrangement) -> Self {
         let unit = width.min(height).min(MAX_UNIT);
         let upright = height > width;
         let of = |(wide, tall): (f64, f64)| if upright { tall } else { wide } * unit;
-        // From the edges to the D-pad's and the diamond's outer rim, and how high their middles
-        // sit upright.
+        // The least the side edges keep: what a window too narrow for the pad and the buttons
+        // gives them, and what decides how small they are made.
         let (left, right) = (
             of((11.0 / 390.0, 17.0 / 390.0)),
             of((9.0 / 390.0, 12.0 / 390.0)),
@@ -54,18 +68,44 @@ impl Places {
         let size = size * shrink;
         let (dpad_radius, button_radius) = (dpad * size, button * size);
         let reach = button_radius * (DIAMOND_ARM + 1.0);
+        let room = (width - 2.0 * (dpad_radius + reach) - unit * BETWEEN / 390.0) / 2.0;
+        let side = |least: f64, wanted: f64| room.min(unit * wanted / 390.0).max(least);
+        let diamond = arrangement == ButtonArrangement::Diamond;
+        let (left, right) = if upright && !diamond {
+            (left, right)
+        } else if upright {
+            (side(left, UPRIGHT_SIDE), side(right, UPRIGHT_SIDE))
+        } else {
+            // An arc and a row are wider than the diamond, so they stop moving in sooner.
+            let across = match arrangement {
+                ButtonArrangement::Diamond => 2.0 * reach,
+                ButtonArrangement::Arc => button_radius * 2.0 * (ARC_RADIUS + 1.0),
+                ButtonArrangement::Row => button_radius * 2.0 * (3.0 * ROW_PITCH + 1.0),
+            };
+            let free = (width - 2.0 * dpad_radius - across - unit * BETWEEN / 390.0) / 2.0;
+            let farther = |least: f64| {
+                let near = side(least, CROWDED_SIDE);
+                free.min(unit * SIDEWAYS_SIDE / 390.0).max(near)
+            };
+            (farther(left), farther(right))
+        };
+        let bottom =
+            unit * if upright {
+                UPRIGHT_BOTTOM
+            } else {
+                SIDEWAYS_BOTTOM
+            } / 390.0;
+        // Where an arc or a row kept from both edges, and keeps from the side held upright.
+        let corner = unit * 11.0 / 390.0;
         let (dpad_y, buttons_y) = if upright {
             // Lower on a short screen, so a 4:3 game in its middle stays clear.
             let under_game = height / 2.0 - width * 3.0 / 8.0 - reach;
-            let lift = under_game
-                .max(reach + unit * 12.0 / 390.0)
-                .min(unit * 120.0 / 390.0);
-            (height - lift, height - lift)
+            let lift = under_game.max(reach + bottom).min(unit * 120.0 / 390.0);
+            // What the corner of an arc or a row rose by, from where its margin put it before.
+            let rise = if diamond { 0.0 } else { bottom - corner };
+            (height - lift - rise, height - lift)
         } else {
-            (
-                height - unit * 12.0 / 390.0 - dpad_radius,
-                height - unit * 10.0 / 390.0 - reach,
-            )
+            (height - bottom - dpad_radius, height - bottom - reach)
         };
         Self {
             unit,
@@ -73,7 +113,7 @@ impl Places {
             buttons: (width - right - reach, buttons_y.min(height - reach)),
             dpad_radius,
             button_radius,
-            margin: unit * 11.0 / 390.0,
+            margin: (if upright && !diamond { corner } else { right }, bottom),
         }
     }
 }
@@ -83,8 +123,8 @@ impl Places {
 pub(super) struct Frame {
     pub width: f64,
     pub height: f64,
-    /// The gap between a control and the screen edge.
-    pub margin: f64,
+    /// The gap between the buttons and the side edge and the bottom.
+    pub margin: (f64, f64),
     /// The buttons' radius.
     pub radius: f64,
     /// Twice the radius: the arc's and the row's unit.
@@ -162,13 +202,13 @@ fn cluster(
 ) -> ((f64, f64), ButtonCentres) {
     let s = frame.spacing;
     // The bottom corner of the player's thumb: a button's radius and a margin from both edges.
-    let inset = frame.margin + frame.radius;
+    let inset = frame.margin.0 + frame.radius;
     let corner_x = if frame.left_handed {
         inset
     } else {
         frame.width - inset
     };
-    let corner = (corner_x, frame.height - inset);
+    let corner = (corner_x, frame.height - frame.margin.1 - frame.radius);
     // Inward is toward the other side of the screen: left for the right-handed.
     let inward = -frame.side();
     match arrangement {

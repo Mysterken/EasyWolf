@@ -17,7 +17,7 @@ use crate::importer::RemoveJob;
 use crate::own_saves::{OwnSaves, find_own_saves};
 use crate::save_history::SaveHistory;
 use crate::saves::SaveStore;
-use crate::sideload::{GameDescriptor, locate_game_dir_reading};
+use crate::sideload::{GameDescriptor, ZipIcons, locate_game_dir_reading};
 use crate::zip_files::{ZipGame, open_zip_game};
 use crate::{AssetLoader, ContainerRegistry, DiskGameFolder, EngineHost, GameFiles, PatchStore};
 
@@ -440,19 +440,29 @@ fn identity_name(path: &Path, linked: bool) -> String {
     }
 }
 
+/// The folder of the pictures recorded for zipped games, in that of the library's state.
+const ZIP_ICONS_DIR: &str = "ZipIcons";
+
 /// Where the games of a [`DiskLibrary`] are.
 struct Sources {
     dirs: Vec<PathBuf>,
     legacy: Option<PathBuf>,
     links: Vec<LinkedGame>,
+    /// The record of the pictures of zipped games, where the library keeps one.
+    icons: Option<ZipIcons>,
 }
 
 impl Sources {
     /// The games there, as their folders and archives describe them.
     fn read(&self, names: crate::ArchiveNames<'_>) -> Vec<GameDescriptor> {
-        let mut games = scan_dirs_reading(&self.dirs, self.legacy.as_slice(), names);
+        let icons = self.icons.as_ref();
+        let mut games = scan_dirs_keeping(&self.dirs, self.legacy.as_slice(), names, icons);
         if !self.links.is_empty() {
-            games.extend(self.links.iter().map(|linked| linked.describe(names)));
+            games.extend(
+                self.links
+                    .iter()
+                    .map(|linked| linked.describe(names, icons)),
+            );
             games.sort_by_cached_key(|game| (game.title.to_lowercase(), game.source_path.clone()));
         }
         games
@@ -518,6 +528,16 @@ pub fn scan_dirs_reading(
     singles: &[PathBuf],
     names: crate::ArchiveNames<'_>,
 ) -> Vec<GameDescriptor> {
+    scan_dirs_keeping(dirs, singles, names, None)
+}
+
+/// [`scan_dirs_reading`] with the record of the pictures of zipped games.
+fn scan_dirs_keeping(
+    dirs: &[PathBuf],
+    singles: &[PathBuf],
+    names: crate::ArchiveNames<'_>,
+    icons: Option<&ZipIcons>,
+) -> Vec<GameDescriptor> {
     let mut sources: Vec<PathBuf> = Vec::new();
     for dir in dirs {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -542,7 +562,7 @@ pub fn scan_dirs_reading(
         let game = if source.is_dir() {
             GameDescriptor::from_dir_reading(&source, names)
         } else if source.is_file() && is_zip_name(&source) {
-            GameDescriptor::from_zip_reading(&source, names)
+            GameDescriptor::from_zip_keeping(&source, names, icons)
         } else {
             None
         };
@@ -567,7 +587,13 @@ pub fn holds_a_game(dirs: &[PathBuf]) -> bool {
             if path.is_dir() {
                 GameDescriptor::from_dir(&path).is_some()
             } else if is_zip_name(&path) {
-                GameDescriptor::from_zip(&path).is_some()
+                // No picture is needed to know there is a game.
+                GameDescriptor::from_zip_keeping(
+                    &path,
+                    crate::ArchiveNames::BUILTIN,
+                    Some(&ZipIcons::none()),
+                )
+                .is_some()
             } else {
                 GameDescriptor::from_unextracted_archive(&path).is_some()
             }
@@ -870,6 +896,10 @@ impl DiskLibrary {
                 .linked_games()
                 .map(|links| links.list())
                 .unwrap_or_default(),
+            icons: self
+                .paths
+                .as_ref()
+                .map(|paths| ZipIcons::new(paths.state_dir.join(ZIP_ICONS_DIR))),
         }
     }
 
@@ -969,6 +999,17 @@ impl DiskLibrary {
     }
 }
 
+impl DiskLibrary {
+    /// Whether the player is still to be asked about saves `game` may have come with: none are
+    /// kept for it, and none were declined.
+    fn may_ask_own_saves(&self, game: &GameDescriptor) -> bool {
+        let (Some(saves), Some(state)) = (self.saves(), self.state()) else {
+            return false;
+        };
+        !saves.has_save_files(&game.slug) && !state.declined_own_saves().contains(&game.slug)
+    }
+}
+
 impl GameLibrary for DiskLibrary {
     fn registry_seed(&self) -> Option<crate::RegistrySeed> {
         Some(self.registry.seed())
@@ -1039,8 +1080,7 @@ impl GameLibrary for DiskLibrary {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn own_saves(&self, game: &GameDescriptor) -> Option<OwnSaves> {
-        let kept = self.saves()?.has_save_files(&game.slug);
-        if kept || self.state()?.declined_own_saves().contains(&game.slug) {
+        if !self.may_ask_own_saves(game) {
             return None;
         }
         find_own_saves(game, crate::ArchiveNames::of(&self.registry))

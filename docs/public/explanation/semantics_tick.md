@@ -65,6 +65,14 @@ When display refresh timing is accessible, the host evaluates `VsyncPlan`:
 2. **Non-Integer or Slower Displays (`VsyncPlan::Fallback`):**
    For non-integer refresh rates (e.g. 144 Hz, 75 Hz, 165 Hz), unclocked windowing surfaces, or displays slower than the target framerate ($k < 1.0$), the engine automatically routes timing to `FixedTimestep` with high-precision timer waking to prevent frame pacing stutter.
 
+### Placing ticks in the refresh cycle (Android)
+
+On Android 13 and later, `wolf_host::phase_lock::PhaseLock` adjusts when `FixedTimestep` wakes for a tick on 80 to 250 Hz screens. The screen takes, at each refresh, the newest picture queued before a deadline. A 60 Hz timer drifts across that deadline, so on a 120.75 Hz screen a picture can stay up for three refreshes and the next one for one.
+
+- **Small moves:** Each wake-up moves by at most half a refresh, so the picture is queued well before a deadline. The tick schedule does not change, and neither does the number of ticks.
+
+- **When it stands aside:** While High-Refresh Interpolation or the smooth camera draws between ticks, the ticks are left alone. They are also left alone when the graphics chip falls behind: if at least 15 of 60 pictures find the one before still being drawn, the lock lets go. It comes back after several calm seconds, and waits longer each time it has had to let go again.
+
 ## Sub-Tick Presentation Interpolation & Smooth Camera
 
 While the simulation remains strictly locked at 60 UPS, `EngineHost::render_frame_at(alpha: f32, render_dt: Duration, output_size: Option<(u32, u32)>)` decouples visual presentation so high-refresh displays (90–240 Hz) receive fresh intermediate poses:

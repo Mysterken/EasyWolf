@@ -2,6 +2,7 @@
 
 use crate::findings::Severity;
 use crate::{DB_RESET, FIRST_REFERENCE};
+use wolf_core::VarRef;
 use wolf_core::interpreter::{
     OPCODE_DATABASE, OPCODE_EFFECT, OPCODE_KEY_INPUT, OPCODE_PICTURE, OPCODE_SCREEN_TONE,
     OPCODE_SCROLL_SCREEN, OPCODE_STRING, OPCODE_VARIABLE_PLUS,
@@ -39,6 +40,28 @@ pub(crate) const INFO_TILE_SUB_MODES: std::ops::RangeInclusive<i32> = 0..=10;
 /// Command 124's map-position sub-modes that read the picture at a screen pixel.
 pub(crate) const INFO_PICTURE_AT_SUB_MODES: std::ops::RangeInclusive<i32> = 0x9c..=0x9d;
 
+/// Command 124's character fields the engine reads as 0 without knowing what they hold.
+pub(crate) const UNANSWERED_CHARACTER_FIELDS: [i32; 9] = [21, 22, 23, 24, 25, 27, 28, 29, 30];
+
+/// Command 124's system fields the engine reads as 0: the playback positions, the active
+/// event and line, memory use, the tileset and the camera position.
+pub(crate) const UNANSWERED_SYSTEM_FIELDS: [i32; 13] =
+    [3, 4, 18, 19, 22, 23, 24, 25, 27, 28, 30, 34, 35];
+
+/// Why a variable operand reading `reference` gets 0 although the game has a value there.
+pub(crate) fn unsupported_read(reference: VarRef) -> Option<String> {
+    match reference {
+        // A follower's shadow (5) is kept, and its sheet name (9) is read as a string.
+        VarRef::Character {
+            character: character @ 1..=5,
+            field: field @ (0..=4 | 6..=8),
+        } => Some(format!(
+            "follower {character}'s character variable field {field} reads 0"
+        )),
+        _ => None,
+    }
+}
+
 /// Command 290's targets (header bits 0..4).
 pub(crate) const EFFECT_TARGET_PICTURE: i32 = 0;
 
@@ -58,6 +81,14 @@ impl Issues {
         self.0.push((
             Severity::Warning,
             format!("{message}; the interpreter skips the command"),
+        ));
+    }
+
+    /// A field the interpreter answers with 0 for lack of support.
+    pub(crate) fn unanswered(&mut self, what: &str, field: i32) {
+        self.0.push((
+            Severity::Warning,
+            format!("{what} {field} is not supported and reads 0"),
         ));
     }
 
@@ -157,7 +188,10 @@ pub(crate) fn string_issues(args: &[i32], issues: &mut Issues) {
     match source {
         0 => {}
         1 | 2 => {
-            issues.lacks("string operation from a variable", args, 3);
+            // System string 34, the playing BGS file, is never filled in.
+            if !issues.lacks("string operation from a variable", args, 3) && args[2] == 9_900_034 {
+                issues.unanswered("system string", 34);
+            }
         }
         other => issues.skipped(format!(
             "string source {other} is none of literal, variable, variable named by and keyboard"
@@ -229,15 +263,22 @@ pub(crate) fn info_issues(args: &[i32], issues: &mut Issues) {
             "information assignment operator {assign} is past the thirteen"
         ));
     }
-    // Character and system fields are all answered. The map sub-mode is in
-    // the header; a picture's field is read as written, so a reference to a
-    // variable is not a field number and is left to run time.
+    // The map sub-mode is in the header; a field is read as written, so a
+    // reference to a variable is not a field number and is left to run time.
     match source {
         1 => {
-            issues.short("character read", args, 4);
+            if !issues.short("character read", args, 4)
+                && UNANSWERED_CHARACTER_FIELDS.contains(&args[3])
+            {
+                issues.unanswered("character field", args[3]);
+            }
         }
         3 => {
-            issues.short("system information read", args, 3);
+            if !issues.short("system information read", args, 3)
+                && UNANSWERED_SYSTEM_FIELDS.contains(&args[2])
+            {
+                issues.unanswered("system information field", args[2]);
+            }
         }
         2 => {
             if issues.short("map coordinate read", args, 4) {

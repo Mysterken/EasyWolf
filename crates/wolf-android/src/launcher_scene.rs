@@ -672,6 +672,20 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Hides all of the library: a home screen icon asked for a game, and nothing of the
+    /// library is to be seen on the way to it.
+    pub fn set_veiled(&mut self, veiled: bool) {
+        if veiled != self.screen.is_veiled() {
+            self.screen.set_veiled(veiled);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the library is hidden ([`Self::set_veiled`]).
+    pub fn is_veiled(&self) -> bool {
+        self.screen.is_veiled()
+    }
+
     /// The line shown at the bottom, if any.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
@@ -829,6 +843,26 @@ impl LauncherScene {
         self.screen.set_import(Some(&shown));
         self.import = Some(shown);
         self.dirty = true;
+    }
+
+    /// Puts up the loading screen of game `index`, which is starting.
+    pub fn show_loading(&mut self, index: usize) {
+        self.set_message(None);
+        self.screen.set_loading(Some(index));
+        self.dirty = true;
+    }
+
+    /// Takes the loading screen down.
+    pub fn end_loading(&mut self) {
+        if self.screen.is_loading() {
+            self.screen.set_loading(None);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether a game's loading screen is up.
+    pub fn is_loading(&self) -> bool {
+        self.screen.is_loading()
     }
 
     /// Moves the progress bar of the import shown.
@@ -1002,6 +1036,26 @@ impl LauncherScene {
     /// [`SlintLauncher::frame_bytes`]).
     pub fn frame_bytes(&mut self, width: u32, height: u32) -> &[u8] {
         self.screen.frame_bytes(width, height)
+    }
+
+    /// The frame to upload to a front end that already holds the picture `held` (the generation
+    /// and size of it, if it holds one), with the generation to remember; `None` when that copy
+    /// is still the screen's picture. The screen behind the settings stands still, and a
+    /// window's worth of pixels uploaded again at every step of a scroll over it is what a
+    /// phone cannot afford.
+    pub fn frame_to_upload(
+        &mut self,
+        width: u32,
+        height: u32,
+        held: Option<(u64, (u32, u32))>,
+    ) -> Option<(&[u8], u64)> {
+        self.screen.resize(width, height);
+        self.screen.refresh();
+        let generation = self.screen.frame_generation();
+        if held == Some((generation, (width, height))) {
+            return None;
+        }
+        Some((self.screen.frame_bytes(width, height), generation))
     }
 
     /// The words of the question or sheet that is up (see [`SlintLauncher::dialog_text`]).
@@ -1192,6 +1246,35 @@ mod tests {
             .map(|at| descriptor(&format!("Game {at}")))
             .collect();
         LauncherScene::new(games, SIZE.0, SIZE.1)
+    }
+
+    /// The settings scroll over a library that stands still. The screen behind them is as large
+    /// as the window, and handing it to the GPU again at every step of that scroll is what made
+    /// it run at half the screen's rate on a phone.
+    #[test]
+    fn a_library_that_stands_still_is_not_uploaded_again() {
+        let mut scene = scene(30);
+        scene.take_dirty();
+        let (_, first) = scene
+            .frame_to_upload(SIZE.0, SIZE.1, None)
+            .expect("a front end that holds no picture is given one");
+        let held = Some((first, SIZE));
+        for _ in 0..3 {
+            // What the loop does at each turn, the settings open over the screen.
+            scene.take_dirty();
+            assert!(scene.frame_to_upload(SIZE.0, SIZE.1, held).is_none());
+        }
+        // Drawn anew, it is uploaded again.
+        let at = (SIZE.0.cast_signed() / 2, SIZE.1.cast_signed() / 2);
+        assert!(scene.scroll(at.0, at.1, 0.0, -96.0));
+        scene.take_dirty();
+        let (_, next) = scene
+            .frame_to_upload(SIZE.0, SIZE.1, held)
+            .expect("a screen that scrolled is uploaded");
+        assert_ne!(next, first);
+        // A front end that holds another size of it is given this one.
+        let other = Some((next, (SIZE.0, SIZE.1 - 1)));
+        assert!(scene.frame_to_upload(SIZE.0, SIZE.1, other).is_some());
     }
 
     /// Taps `which`. A shelf tile has no dots: its `CardMenu` spot is the tile's well, which is

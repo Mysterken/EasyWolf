@@ -669,6 +669,9 @@ pub struct VariableStore {
     /// and `9_190_000 + f`), keyed by event ID; not saved, the runner refreshes
     /// them every tick. An event not in the map reads 0.
     pub event_fields: VarTable<HeroFields>,
+    /// The sheet each map event is drawn with (character field 9), by event id:
+    /// `""` without an active page or for a page drawn as a map chip.
+    pub(crate) event_sprites: VarTable<String>,
     /// Writes to the hero's character variables, oldest first, taken by the
     /// runner.
     hero_writes: Vec<HeroWrite>,
@@ -1205,6 +1208,12 @@ impl VariableStore {
     /// Queues the graphic file name an event wrote to a character's field 9, for the runner to
     /// apply as a graphic change ([`crate::CharacterChange::Graphic`]).
     pub fn write_graphic(&mut self, target: RouteTarget, name: &str) {
+        // Reads later in the same tick see the new name.
+        if let RouteTarget::Event(id) = target
+            && let Some(sprite) = self.event_sprites.get_mut(&id)
+        {
+            name.clone_into(sprite);
+        }
         self.graphic_writes.push((target, name.to_owned()));
     }
     /// The graphic writes made since the last call, oldest first.
@@ -1538,7 +1547,9 @@ crate::savestate::codec::persist_in_place!(VariableStore {
     camera_writes,
     mouse_wheel,
     camera_tags
-} keep { random, clock, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, stored_play_millis, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder });
+} keep { random, clock, shadows, drawn_shadows, window_position_defaults, pre_v220_system_variables, stored_play_millis, font_slot_strings, layout_resolution_multiplier, system_language, basic_folder,
+    event_sprites,
+});
 
 #[cfg(test)]
 mod tests {

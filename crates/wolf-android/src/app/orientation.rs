@@ -5,8 +5,9 @@
 
 use super::{MobileApp, Mode};
 
-/// `ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE`: landscape, either way up.
-pub(super) const USER_LANDSCAPE: i32 = 11;
+/// `ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE`: landscape, turned the way the phone is
+/// held, even while auto-rotate is off.
+pub(super) const SENSOR_LANDSCAPE: i32 = 6;
 /// `ActivityInfo.SCREEN_ORIENTATION_FULL_USER`: any way up while auto-rotate is on, the way the
 /// phone is locked while it is off. The manifest of the blank app declares it (`fullUser`).
 pub(super) const FULL_USER: i32 = 13;
@@ -23,7 +24,7 @@ pub(super) enum Shown {
 /// The orientation asked for while `shown`, with the phone's auto-rotate as `auto_rotate`.
 pub(super) const fn requested(shown: Shown, auto_rotate: bool) -> i32 {
     match (shown, auto_rotate) {
-        (Shown::Game, false) => USER_LANDSCAPE,
+        (Shown::Game, false) => SENSOR_LANDSCAPE,
         (Shown::Game, true) | (Shown::Launcher, _) => FULL_USER,
     }
 }
@@ -55,7 +56,7 @@ mod tests {
     fn the_launcher_follows_the_device_and_a_game_is_landscape_while_auto_rotate_is_off() {
         assert_eq!(requested(Shown::Launcher, false), FULL_USER);
         assert_eq!(requested(Shown::Launcher, true), FULL_USER);
-        assert_eq!(requested(Shown::Game, false), USER_LANDSCAPE);
+        assert_eq!(requested(Shown::Game, false), SENSOR_LANDSCAPE);
         assert_eq!(requested(Shown::Game, true), FULL_USER);
     }
 }

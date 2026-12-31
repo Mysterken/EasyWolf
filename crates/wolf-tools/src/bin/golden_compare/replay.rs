@@ -48,7 +48,7 @@ pub(crate) fn replay(
     let list_pictures = options.pictures;
     let trace_map = options.trace_map;
     let trace_every = options.trace_every;
-    let trace_message = options.trace_message;
+    let trace_message = options.trace_message.as_slice();
     let trace_font = options.trace_font;
     if trace_font {
         print_font_state(&host, "boot (before the script's first tick)");
@@ -116,10 +116,9 @@ pub(crate) fn replay(
             *ticks += 1;
             watch_picture(host, *ticks);
             collect(host, *ticks);
-            if let Some((first, last, every)) = trace_message
-                && (first..=last).contains(ticks)
-                && (*ticks - first).is_multiple_of(every)
-            {
+            if trace_message.iter().any(|&(first, last, every)| {
+                (first..=last).contains(ticks) && (*ticks - first).is_multiple_of(every)
+            }) {
                 trace_message_state(host, *ticks);
             }
             if host.events.map_id != map_watch.get().0 {

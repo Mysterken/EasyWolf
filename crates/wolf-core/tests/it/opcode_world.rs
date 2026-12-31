@@ -1236,6 +1236,7 @@ fn blank_map_with_open_tagged_base_tile() -> MapInfo {
                 autotile_chips: Vec::new(),
                 passability,
             }),
+            past_end_passes: false,
         }),
         ..info_map()
     }
@@ -1323,6 +1324,7 @@ fn quarter_map(
                 autotile_chips: Vec::new(),
                 passability,
             }),
+            past_end_passes: false,
         }),
         events,
         ..info_map()

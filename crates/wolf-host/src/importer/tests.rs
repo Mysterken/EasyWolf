@@ -208,6 +208,34 @@ fn a_picked_7z_or_rar_is_unpacked_to_a_game_folder_the_catalog_lists_with_its_ic
 }
 
 #[test]
+fn an_unpacked_7z_or_rar_with_only_the_pro_executable_shows_its_icon() {
+    use crate::archive_fixtures::{rar5, sevenz};
+    let exe = wolf_parsers::pe_icon::fixture::synthetic_pe(b"pro", 32, 32);
+    let other = wolf_parsers::pe_icon::fixture::synthetic_pe(b"config", 32, 32);
+    let files = vec![
+        ("Fixture Game/Data/BasicData/Game.dat", game_dat()),
+        ("Fixture Game/Config.exe", other),
+        ("Fixture Game/GamePro.exe", exe.clone()),
+    ];
+    for (name, bytes) in [
+        ("Fixture Game.7z", sevenz(&files, true)),
+        ("Fixture Game.rar", rar5(&files, false)),
+    ] {
+        let temp = TempDir::new();
+        let picker = Arc::new(FakePicker {
+            free: Some(u64::MAX),
+            ..FakePicker::answering_zip(zip_pick(name), &bytes)
+        });
+        let picked = zip_pick(name);
+        let plan = plan_for(&picked, &temp.0).unwrap();
+        let mut job = ImportJob::start(picker, picked, temp.0.clone(), plan);
+        wait(&mut job).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let games = scan_dirs(std::slice::from_ref(&temp.0), &[]);
+        assert_eq!(games[0].icon, wolf_parsers::extract_pe_icon(&exe), "{name}");
+    }
+}
+
+#[test]
 fn a_7z_or_rar_put_in_the_folder_by_hand_counts_as_added() {
     use crate::archive_fixtures::sevenz;
     let files = game_files_to_pack();

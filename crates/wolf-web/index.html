@@ -360,17 +360,30 @@
       --pad-label: rgb(255 255 255 / calc(0.76 * var(--pad-alpha, 1)));
       --pad-held: rgb(255 255 255 / calc(0.57 * var(--pad-alpha, 1)));
       --pad-glow: rgb(255 255 255 / calc(0.22 * var(--pad-alpha, 1)));
-      /* The design's sizes on a phone 390 pixels across: a 140 pixel pad and 52 pixel buttons,
-         its edges 11 and 9 pixels from the screen's. */
+      /* The design's sizes on a phone 390 pixels across: a 140 pixel pad and 52 pixel buttons.
+         Held sideways their outer rims stand 47 pixels from the sides and 64 from the bottom,
+         about 8 and 11 mm on a phone. On a larger screen these gaps stop growing where the pad
+         does. An arc or a row too wide for that gives way at the sides. */
       --pad-size: calc(min(35.9vmin, 176px) * var(--pad-scale, 1));
       --btn: calc(var(--pad-size) * 0.371);
-      --pad-left: 2.8vmin;
-      --pad-right: 2.3vmin;
-      --dpad-foot: 3.1vmin;
-      --buttons-foot: 2.6vmin;
+      /* How wide the buttons stand, and the room each side edge has beside them and the pad. */
+      --pad-across: calc(var(--btn) * 2.77);
+      --pad-free: calc((100vw - var(--pad-size) - var(--pad-across) - 4.6vmin) / 2);
+      --pad-left: clamp(clamp(2.8vmin, 9vmin, 44px), var(--pad-free), min(12.05vmin, 59px));
+      --pad-right: clamp(clamp(2.3vmin, 9vmin, 44px), var(--pad-free), min(12.05vmin, 59px));
+      --dpad-foot: clamp(3.1vmin, 16.4vmin, 80px);
+      --buttons-foot: clamp(2.6vmin, 16.4vmin, 80px);
       /* What the pack's touch-layout offsets are fractions of. */
       --pad-unit: min(100vmin, 1080px);
       --pad-glass: linear-gradient(var(--pad-pane), var(--pad-pane)), var(--pad-fill);
+    }
+
+    :root[data-pad-arrangement="arc"] #touch-pad {
+      --pad-across: calc(var(--btn) * 3.6);
+    }
+
+    :root[data-pad-arrangement="row"] #touch-pad {
+      --pad-across: calc(var(--btn) * 4.3);
     }
 
     /* Upright both clusters are a size up and share a middle line 120 of 390 pixels above the
@@ -379,15 +392,20 @@
       #touch-pad {
         --pad-size: min(calc(min(38.5vmin, 190px) * var(--pad-scale, 1)), 43vw);
         --btn: calc(var(--pad-size) * 0.4);
-        --pad-left: 4.4vmin;
-        --pad-right: 3.1vmin;
+        /* 28 pixels from the sides, less where large controls would meet. */
+        --pad-left: clamp(4.4vmin, (100vw - var(--pad-size) * 2.11 - 4.6vmin) / 2, min(7.2vmin, 35px));
+        --pad-right: clamp(3.1vmin, (100vw - var(--pad-size) * 2.11 - 4.6vmin) / 2, min(7.2vmin, 35px));
         --dpad-foot: calc(30.8vmin - var(--pad-size) / 2);
         --buttons-foot: calc(30.8vmin - var(--btn) * 1.385);
       }
 
       :root[data-pad-arrangement="arc"] #touch-pad,
       :root[data-pad-arrangement="row"] #touch-pad {
-        --buttons-foot: 2.6vmin;
+        /* No room to leave the sides: these only rise, and the pad with them. */
+        --pad-left: 4.4vmin;
+        --pad-right: 3.1vmin;
+        --buttons-foot: clamp(2.6vmin, 7.4vmin, 36px);
+        --dpad-foot: calc(28.2vmin + var(--buttons-foot) - var(--pad-size) / 2);
       }
     }
 

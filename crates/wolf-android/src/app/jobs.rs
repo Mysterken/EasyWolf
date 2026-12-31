@@ -1165,14 +1165,29 @@ impl MobileApp {
             return;
         };
         self.sync_wake_lock();
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.end_loading();
+        }
+        let outcome = match outcome {
+            Ok(mut prepared) => {
+                if let Some(found) = prepared.take_own_saves() {
+                    // The game waits for the answer, which starts it again.
+                    if let Mode::Launcher(scene) = &mut self.mode {
+                        scene.ask_own_saves(found.files);
+                    }
+                    self.own_saves_asked = Some((game.slug, found));
+                    self.sync_orientation();
+                    return;
+                }
+                Ok(prepared)
+            }
+            Err(message) => Err(message),
+        };
         let result = match (outcome, &mut self.library) {
             (Ok(prepared), Some(library)) => library.finish_start(&game, prepared),
             (Ok(_), None) => Err(tr::messages_the_game_library_is_gone().to_owned()),
             (Err(message), _) => Err(message),
         };
-        if let Mode::Launcher(scene) = &mut self.mode {
-            scene.end_import();
-        }
         match result {
             Ok((session, scan_files)) => {
                 self.running_game = Some((game.slug.clone(), game.title.clone()));

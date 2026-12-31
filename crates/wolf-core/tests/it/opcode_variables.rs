@@ -1686,6 +1686,7 @@ fn gridded_info_map() -> MapInfo {
         passable,
         tag_numbers: std::sync::Arc::default(),
         tileset: None,
+        past_end_passes: false,
     });
     map
 }

@@ -139,6 +139,7 @@ impl EventRunner {
     /// == 1`, whose arrow keys also steer), and the rebindable Confirm / Cancel / Sub keys (system
     /// variables 52..=54, `100 + DIK_*`).
     fn with_simulated_keys(&mut self, input: &InputSnapshot) -> InputSnapshot {
+        let input = &self.with_pad_key_config(input);
         let simulated = std::mem::take(&mut self.world.simulated_basic_keys);
         let simulated_keys = std::mem::take(&mut self.world.simulated_keys);
         let keys = input.keys.union(&simulated_keys);
@@ -165,6 +166,51 @@ impl EventRunner {
             right: input.right || held(0x40) || arrow(DIK_RIGHT),
             up: input.up || held(0x80) || arrow(DIK_UP),
             keys,
+            ..*input
+        }
+    }
+
+    /// `input` read as the game binds its pad buttons (system variables 55..=57). A key or an
+    /// on-screen button keeps its meaning and its pad button moves to the bound one. A button of
+    /// a controller stays itself, and means what the game binds to it: a host reads buttons 1, 2
+    /// and 3 as Confirm, Cancel and Sub (or with the first two exchanged, by the player's
+    /// setting), and the game's binding applies on top of that.
+    fn with_pad_key_config(&self, input: &InputSnapshot) -> InputSnapshot {
+        let mut button = [0_u32, 1, 2];
+        for (button, slot) in button.iter_mut().zip(SYSTEM_KEY_CONFIG_PAD) {
+            if let Some(&code) = self.world.variables.system.get(&slot) {
+                let first = *SYSTEM_KEY_CONFIG_PAD_CODES.start();
+                *button = u32::try_from(code.saturating_sub(first)).unwrap_or(*button);
+            }
+        }
+        if button == [0, 1, 2] {
+            return *input;
+        }
+        let bit = |index: u32| 1_u16.checked_shl(index).unwrap_or(0);
+        let keyed = input.keyed_pad_buttons & input.pad_buttons & 0b111;
+        let pressed = input.pad_buttons & !keyed;
+        let flags = [input.action, input.cancel, input.sub];
+        let from_controller = pressed & 0b111 != 0;
+        let mut read = flags;
+        let mut pad_buttons = pressed;
+        for ((read, flag), (index, button)) in read.iter_mut().zip(flags).zip((0_u32..).zip(button))
+        {
+            let held = pressed & bit(button) != 0;
+            *read = match usize::try_from(button).ok().and_then(|b| flags.get(b)) {
+                Some(&of_button) if from_controller => of_button,
+                Some(_) => flag,
+                None => held || (!from_controller && flag),
+            };
+            if keyed & bit(index) != 0 {
+                pad_buttons |= bit(button);
+            }
+        }
+        let [action, cancel, sub] = read;
+        InputSnapshot {
+            action,
+            cancel,
+            sub,
+            pad_buttons,
             ..*input
         }
     }

@@ -54,8 +54,9 @@ mod sheet;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use copies::{restore_text, saves_shown, when_text};
-pub use desktop::{CARD_SIZES, SortColumn};
+pub use desktop::{CARD_SIZE, CARD_SIZES, SortColumn};
 mod frame;
+use frame::next_generation;
 
 /// Something the player did on the launcher that is the host's to carry out. Indices are places in
 /// the list [`SlintLauncher::set_games`] was given (and in the patch list for patches).
@@ -714,6 +715,8 @@ pub struct SlintLauncher {
     system_light: Option<bool>,
     /// A frame is out there that the front end has not taken yet.
     fresh: bool,
+    /// Which drawing the buffer holds ([`Self::frame_generation`]).
+    generation: u64,
     /// The sounds and touches the player's moves asked for ([`Self::take_ui_cues`]).
     cues: CueQueue,
     /// Which sheets and questions were up when the cues were last taken ([`Self::sheet_mask`]).
@@ -783,6 +786,7 @@ impl SlintLauncher {
             theme: ThemeMode::Dark,
             system_light: None,
             fresh: false,
+            generation: next_generation(),
             cues: CueQueue::new(),
             sheets_seen: 0,
             glide: Glide::Off,
@@ -1144,10 +1148,59 @@ impl SlintLauncher {
         self.focused
     }
 
+    /// Hides all of the library, for a game started from a home screen icon. The sheets and
+    /// menus are drawn over what hides it, so those left open are closed; a question stays up.
+    pub fn set_veiled(&mut self, veiled: bool) {
+        self.ui.set_veiled(veiled);
+        if veiled {
+            self.ui.set_menu_open(false);
+            self.ui.set_action_open(false);
+            self.ui.set_saves_game(-1);
+            self.ui.set_patches_game(-1);
+            self.ui.set_options_open(false);
+            self.ui.set_add_open(false);
+            self.ui.set_edit_open(false);
+            self.ui.set_drop_open(false);
+        }
+        self.fresh = true;
+    }
+
+    /// Puts up the loading screen of game `starting`, or takes it down with `None`. It comes
+    /// into sight only once the start has run for a moment.
+    pub fn set_loading(&mut self, starting: Option<usize>) {
+        let shown = starting.and_then(|at| Some((at, self.games.get(at)?)));
+        match shown {
+            Some((at, game)) => {
+                let spoken = tr::messages_starting_title(&game.title);
+                self.ui.set_loading_game(self.game_item(at, game, 20.0));
+                self.ui.set_loading_spoken(spoken.into());
+                self.ui.set_loading(true);
+            }
+            None => self.ui.set_loading(false),
+        }
+        self.fresh = true;
+    }
+
+    /// Whether a game's loading screen is up, in sight or not yet ([`Self::set_loading`]).
+    pub fn is_loading(&self) -> bool {
+        self.ui.get_loading()
+    }
+
+    /// Whether the library is hidden ([`Self::set_veiled`]).
+    pub fn is_veiled(&self) -> bool {
+        self.ui.get_veiled()
+    }
+
     /// How many cards a row of the shelf holds (1 in the list): a controller's up and down step
     /// by this many.
     pub fn columns(&self) -> usize {
         usize::try_from(self.ui.get_columns()).unwrap_or(1).max(1)
+    }
+
+    /// A tile's width and its icon's, in logical pixels.
+    #[cfg(test)]
+    fn tile_and_icon(&self) -> (f32, f32) {
+        (self.ui.get_tile_width(), self.ui.get_icon_size())
     }
 
     fn shown_count(&self) -> i32 {

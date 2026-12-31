@@ -102,12 +102,15 @@ cd EasyWolf
 | `crates/wolf-host` | Platform abstraction layer: VFS, archive mounting, audio/MIDI mixing, settings, and custom controls. |
 | `crates/wolf-ui` | Compiled Slint UI components (launcher, settings modal, touch editor, developer HUD). |
 | `crates/wolf-host-ui` | Slint UI host bridges keeping `slint` decoupled from headless `wolf-host` and `wolf-tools`. |
+| `crates/wolf-text` | The text of menus and messages, one table per language. |
 | `crates/wolf-native` | What the desktop and Android players share: the sound player. |
 | `crates/wolf-desktop` | Native desktop player (`winit`, `wgpu`, `softbuffer`) and headless `--pack` CLI. |
 | `crates/wolf-web` | WebAssembly browser player (`wasm32-unknown-unknown`) with HTTP Range streaming. |
 | `crates/wolf-android` | Android `NativeActivity` player (`aarch64-linux-android`) with AAudio and touch/gamepad support. |
 | `crates/wolf-packer` | Zero-toolchain game repacker targeting released EasyWolf runtimes. |
 | `crates/wolf-tools` | Headless QA audits, fuzzers, golden comparison, typography inspection, and map export binaries. |
+
+The [API reference](https://mysterken.github.io/EasyWolf/api/) documents each crate.
 
 ### Parser Feature: `default-framing`
 
@@ -277,6 +280,14 @@ For fast feedback during editing (skips unit tests and `lint-extra`), run:
 ```bash
 just quick
 ```
+
+Checks outside the full gate:
+
+| Command | Purpose |
+| :--- | :--- |
+| `just audit-mem` | Checks steady-state memory against allocation ceilings |
+| `just fuzz-smoke` | Builds the parser fuzzers and runs each briefly ([Fuzzing](../guides/contrib_fuzzing.md)) |
+| `just coverage` | Line-by-line coverage report with `cargo llvm-cov` |
 
 ### Targeted Tests and Build Concurrency (`cargo-slot`)
 

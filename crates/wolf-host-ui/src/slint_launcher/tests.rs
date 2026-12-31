@@ -2,8 +2,10 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 mod faces;
+mod loading;
 mod sheet;
 mod text_size;
+mod tiles;
 mod titles;
 
 /// The folded and the unfolded screen of the Honor Magic V2, and a landscape window.
@@ -419,7 +421,7 @@ fn a_long_press_opens_the_actions_and_does_not_launch() {
 
 #[test]
 fn a_drag_scrolls_the_grid_and_launches_nothing() {
-    let mut launcher = launcher(12, SIZES[2]);
+    let mut launcher = launcher(40, SIZES[2]);
     launcher.refresh();
     let before = launcher.spot(LauncherSpot::Card(0));
     let (x, mut y) = (before.0 as f32, before.1 as f32);
@@ -748,7 +750,7 @@ fn a_japanese_game_is_listed_with_its_title_drawn() {
 
 #[test]
 fn the_card_count_follows_the_width() {
-    // A 440 logical pixel phone: 3 columns; an unfolded 680: 4; a 924 landscape window: 5.
+    // A 440 logical pixel phone: 3 columns; an unfolded 680: 6; a 924 landscape window: 8.
     let columns = |size: (u32, u32)| {
         let mut launcher = launcher(12, size);
         launcher.refresh();
@@ -758,8 +760,8 @@ fn the_card_count_follows_the_width() {
             .count()
     };
     assert_eq!(columns(SIZES[0]), 3);
-    assert_eq!(columns(SIZES[1]), 4);
-    assert_eq!(columns(SIZES[2]), 5);
+    assert_eq!(columns(SIZES[1]), 6);
+    assert_eq!(columns(SIZES[2]), 8);
 }
 
 #[test]

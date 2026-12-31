@@ -104,6 +104,7 @@ pub mod pack_config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod patches;
 pub mod perf_hint;
+pub mod phase_lock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod picker;
 #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]

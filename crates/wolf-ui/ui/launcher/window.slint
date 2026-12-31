@@ -5,6 +5,7 @@
 import { UserText } from "../user_text.slint";
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
+import { LoadingScreen } from "loading.slint";
 import { AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
 import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveRow, Spot } from "../palette.slint";
 import { GameSheet } from "game_sheet/sheet.slint";
@@ -33,6 +34,13 @@ export component LauncherWindow inherits Window {
     in property <bool> is-importing: false;
     // Whether the work can be cancelled: the cancel button shows only then.
     in property <bool> import-cancellable: true;
+    // A game asked for by a home screen icon is being started: none of the library shows, only
+    // what a start itself shows.
+    in property <bool> veiled: false;
+    // A game is starting: its loading screen comes up once the start takes a moment.
+    in property <bool> loading: false;
+    in property <GameItem> loading-game;
+    in property <string> loading-spoken;
     in property <Label> import-title;
     in property <string> import-status: "";
     in property <float> import-progress: 0.0;
@@ -113,7 +121,7 @@ export component LauncherWindow inherits Window {
     in property <int> recent-count: 0;
     in property <int> favorite-count: 0;
     // The width a card aims at.
-    in-out property <length> card-size: 150px;
+    in-out property <length> card-size: 115px;
     // The column of the list that orders the games, and which way.
     in-out property <int> sort-column: 0;
     in-out property <bool> sort-descending: false;
@@ -286,22 +294,22 @@ export component LauncherWindow inherits Window {
     property <length> side-w: Env.desktop && root.library-count > 0 ? 134px : 0px;
     property <length> avail: root.width - root.side-w - 2 * root.pad;
     property <bool> list-mode: root.layout-mode == 1;
-    // The shelf: tiles of about 130 to 150 pixels, so 2 columns on a small phone, 3 on a phone, 4 to 5
-    // unfolded or on a handheld, 6 to 7 on a tablet or a desktop.
-    property <length> gap: root.width < 520px ? 14px : 16px;
-    // On a desktop the cards keep their size, about 150 pixels, and the window decides how many
-    // fit.
+    // The shelf of a phone: as many columns as fit with tiles of at least 94 pixels (116 on a
+    // tablet's width), 2 at the least.
+    property <length> gap: Env.desktop && root.width >= 520px ? 16px : 14px;
+    // On a desktop the cards keep about the size the Size slider asks for, and the window
+    // decides how many fit.
+    property <length> least-tile: root.width < 960px ? 94px : 116px;
     property <int> cols: root.list-mode ? 1 :
         Env.desktop ? Math.max(1, Math.round((root.avail + root.gap) / (root.card-size + root.gap))) :
-        root.width < 340px ? 2 :
-        root.width < 500px ? 3 :
-        root.width < 720px ? 4 :
-        root.width < 960px ? 5 :
-        root.width < 1200px ? 6 : 7;
+        Math.max(2, Math.floor((root.avail + root.gap) / (root.least-tile + root.gap)));
     // The width the cards share: the list stays a readable column on a wide window.
     property <length> content-w: root.list-mode && !Env.desktop ? min(root.avail, 800px) : root.avail;
     property <length> content-x: root.side-w + (root.width - root.side-w - root.content-w) / 2;
     property <length> card-w: (root.content-w - (root.cols - 1) * root.gap) / root.cols;
+    // A game's icon fills 81 % of its tile's width, on every screen and at every size.
+    out property <length> icon-size: root.card-w * 0.81;
+    out property <length> tile-width: root.card-w;
     // The strip of the title (two lines) under a tile's square well.
     property <length> title-h: 46px;
     // A console tile: a square well as wide as the tile, and the title strip under it.
@@ -931,6 +939,7 @@ export component LauncherWindow inherits Window {
                         game: game;
                         is-focused: root.focused-index == i && (Env.desktop || root.input-hint-mode > 0);
                         title-h: root.title-h;
+                        icon-size: root.icon-size;
                         selects: Env.desktop;
                         chosen => {
                             if (Env.desktop) {
@@ -1258,6 +1267,18 @@ export component LauncherWindow inherits Window {
                 }
             }
         }
+    }
+
+    // Over all of the library and under the sheets, which hold a question a start may ask.
+    if root.veiled: Rectangle {
+        background: Pal.bg;
+        TouchArea { }
+    }
+    if root.loading: LoadingScreen {
+        width: root.width;
+        height: root.height;
+        game: root.loading-game;
+        spoken: root.loading-spoken;
     }
 
     // ----- the sheets -----

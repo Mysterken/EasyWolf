@@ -49,10 +49,17 @@ panic = "abort"
 strip = true
 
 # The per-frame and per-byte hot loops keep full vectorization, unrolling and inlining: the software
-# rasteriser, the event VM and collision (wolf-core), the archive and format decoders (wolf-parsers),
+# rasterisers (ours and Slint's, with the settings host), the event VM and collision (wolf-core), the archive and format decoders (wolf-parsers),
 # the video decoders, the host (audio mixing), the MIDI synthesizer and the audio, image and deflate
-# decoders. Everything else, the Slint UI (wolf-ui, slint) and the packer above all, stays
+# decoders. Everything else, the Slint UI (wolf-ui, the rest of slint) and the packer above all, stays
 # size-optimized.
+# A scroll of the settings draws with these at every refresh, on a phone's processor.
+[profile.release.package.i-slint-renderer-software]
+opt-level = 3
+
+[profile.release.package.wolf-host-ui]
+opt-level = 3
+
 [profile.release.package.wolf-render]
 opt-level = 3
 

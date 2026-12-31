@@ -27,6 +27,7 @@ use crate::containers::{ArchiveNames, ContainerRegistry};
 use crate::files::{
     CaseIndex, GameFiles, data_path, layer_archives, list_table, open_memory_files_with,
 };
+use crate::refusal::is_wrapped_non_font;
 use crate::sideload::{
     ArchiveKind, SideloadError, Sideloaded, ZipEntry, check_entry, ingest_with,
     load_archive_reading, normalize_path, read_zip_directory_from, read_zip_entry_from,
@@ -99,6 +100,16 @@ impl GameFiles for ZipFiles {
         let mut cursor = Cursor::new(Arc::clone(&self.source), self.len);
         let bytes = read_zip_entry_from(&mut cursor, entry).ok()?;
         Some(Arc::new(bytes))
+    }
+
+    /// Told from the names at hand: listing a zip of many files folder by folder and file by
+    /// file takes minutes.
+    fn has_protected_name(&self) -> Option<bool> {
+        Some(
+            self.entries
+                .keys()
+                .any(|path| path.split('/').any(is_wrapped_non_font)),
+        )
     }
 }
 
@@ -456,6 +467,20 @@ mod tests {
         assert_eq!(game.files.read("BasicData/Game.dat"), deflated);
         assert_eq!(game.files.read("MapData/a.mps"), stored);
         assert_eq!(game.files.read("MapData/none.mps"), None);
+    }
+
+    /// Without its own answer a zip is walked folder by folder and file by file, which takes
+    /// minutes for a game of tens of thousands of files.
+    #[test]
+    fn a_zip_answers_for_its_protected_names_without_being_listed() {
+        let temp = TempDir::new();
+        let mut entries = game_entries(b"Game/Data/x.png");
+        entries.push(ZipFile::new(b"Game/Data/Pic/a.ttf.wolfx", b"", false));
+        let path = temp.zip(&zip_files(&entries));
+        let registry = ContainerRegistry::builtin();
+        let (zip, _) = open_zip_parts(&path, ArchiveNames::of(&registry)).unwrap();
+        // A wrapped font alone does not count; any other such file is refused as the zip is read.
+        assert_eq!(zip.has_protected_name(), Some(false));
     }
 
     #[test]

@@ -37,10 +37,11 @@ impl Play {
     /// # Errors
     ///
     /// A message for the player: the program cannot be started.
-    pub(super) fn start(&self, options: &[OsString]) -> Result<Child, String> {
+    pub(super) fn start(&self, options: &[OsString], ready: &Path) -> Result<Child, String> {
         let program =
             std::env::current_exe().map_err(|error| tr::messages_the_game_could_not_be(&error))?;
         self.command(&program, options)
+            .env(crate::ready::READY_FILE, ready)
             .spawn()
             .map_err(|error| tr::messages_the_game_could_not_be(&error))
     }

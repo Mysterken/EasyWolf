@@ -1717,6 +1717,59 @@ fn a_string_written_to_a_character_graphic_variable_changes_its_sheet() {
 }
 
 #[test]
+fn a_character_graphic_variable_reads_the_sheet_the_character_is_drawn_with() {
+    // A game reads field 9 to load a character's sheet as a hidden picture and measure it (a
+    // message box that opens above the speaker's head). No file reads "", not the error text.
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let read = |dest: i32, source: i32| crate::test_support::command(122, &[dest, 1, source]);
+    let write = |dest: i32, text: &str| EventCommand {
+        str_args: vec![WolfString::new(text)],
+        ..crate::test_support::command(122, &[dest, 0])
+    };
+    let commands = vec![
+        read(3_000_001, 9_100_049),
+        read(3_000_002, 9_190_009),
+        read(3_000_003, 9_180_009),
+        read(3_000_004, 9_180_019),
+        read(3_000_005, 9_100_059),
+        write(9_100_069, "CharaChip/Bomb.png"),
+        read(3_000_006, 9_100_069),
+    ];
+    let mut events = [
+        test_event(3, 4, 5, TRIGGER_AUTORUN, commands),
+        test_event(4, 6, 6, TRIGGER_ACTION_KEY, Vec::new()),
+        test_event(5, 7, 7, TRIGGER_ACTION_KEY, Vec::new()),
+        test_event(6, 8, 8, TRIGGER_ACTION_KEY, Vec::new()),
+    ];
+    events[0].pages[0].graphic_name = WolfString::new("CharaChip/Self.png");
+    events[1].pages[0].graphic_name = WolfString::new("CharaChip/Npc.png");
+    // Drawn as a map chip: the sheet name the editor keeps beside it is not one.
+    events[2].pages[0].graphic_name = WolfString::new("MapChip/Base.png");
+    events[2].pages[0].graphic_tile_id = 3;
+    let mut runner = EventRunner::new();
+    runner.world.party.insert(1, "CharaChip/Hero.png");
+    runner.world.party.insert(2, "CharaChip/Friend.png");
+    runner.reset_actors(&events);
+    let mut player = Player::new(4, 4);
+    runner.tick(&mut player, &held(None, false), &events, &world);
+    let strings = |n| runner.world.variables.string(n).to_owned();
+    assert_eq!(strings(1), "CharaChip/Npc.png");
+    assert_eq!(strings(2), "CharaChip/Self.png");
+    assert_eq!(strings(3), "CharaChip/Hero.png");
+    assert_eq!(strings(4), "CharaChip/Friend.png");
+    assert_eq!(strings(5), "");
+    assert_eq!(strings(6), "CharaChip/Bomb.png");
+
+    // The names of events that are gone are dropped.
+    let other = [test_event(9, 1, 1, TRIGGER_ACTION_KEY, Vec::new())];
+    runner.reset_actors(&other);
+    runner.tick(&mut player, &held(None, false), &other, &world);
+    let kept: Vec<u32> = runner.world.variables.event_sprites.keys().collect();
+    assert_eq!(kept, [9]);
+}
+
+#[test]
 fn a_hero_set_graphic_route_command_sets_the_party_leader() {
     // Route command 44 on the hero and party slot 0 are one field in
     // Game.exe: row 1 of "Character Sprites".
@@ -4193,6 +4246,41 @@ fn rebinding_the_key_config_moves_confirm_cancel_sub() {
         buttons_seen_holding(&mut runner, &[DIK_X]),
         (false, true, false)
     );
+}
+
+#[test]
+fn a_press_is_confirm_or_cancel_once_whatever_the_pad_key_config_holds() {
+    let mut runner = runner_with(&[]);
+    let (map, tileset) = floor();
+    let world = MapCollision::new(&map, &tileset);
+    let seen = |runner: &mut EventRunner, input: InputSnapshot| {
+        runner.tick(&mut Player::new(4, 4), &input, &[], &world);
+        let seen = runner.keys.previous;
+        (seen.action, seen.cancel, seen.pad_buttons)
+    };
+    // A key or an on-screen button: the host sends a pad button beside it.
+    let confirm = InputSnapshot {
+        action: true,
+        pad_buttons: 0b001,
+        keyed_pad_buttons: 0b001,
+        ..InputSnapshot::default()
+    };
+    // The first button of a real controller, which hosts also read as Confirm.
+    let first = InputSnapshot {
+        keyed_pad_buttons: 0,
+        ..confirm
+    };
+    assert_eq!(seen(&mut runner, confirm), (true, false, 0b001));
+    assert_eq!(seen(&mut runner, first), (true, false, 0b001));
+    // A game that binds Confirm to pad button 2, and so Cancel to button 1.
+    runner
+        .world
+        .variables
+        .set_int(trigger_scope(1), 9_000_055, 302);
+    // The key stays Confirm, and the button beside it follows.
+    assert_eq!(seen(&mut runner, confirm), (true, false, 0b010));
+    // The controller's button stays itself, and is what the game binds to it.
+    assert_eq!(seen(&mut runner, first), (false, true, 0b001));
 }
 
 #[test]

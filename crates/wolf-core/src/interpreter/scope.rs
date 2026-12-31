@@ -226,6 +226,19 @@ impl Scope<'_> {
                         .to_owned(),
                 )
             }
+            // Field 9 of a character is its graphic file, `""` when it has none; the
+            // party's characters show their slot's sprite.
+            VarRef::Character {
+                character,
+                field: CHARACTER_GRAPHIC_FIELD,
+            } => Some(self.party.sprite(character).to_owned()),
+            VarRef::MapEventCharacter {
+                event_id,
+                field: CHARACTER_GRAPHIC_FIELD,
+            } => self.vars.event_sprites.get(&event_id).cloned(),
+            VarRef::ThisEventCharacter {
+                field: CHARACTER_GRAPHIC_FIELD,
+            } => self.vars.event_sprites.get(&self.event.event_id).cloned(),
             _ => None,
         }
     }

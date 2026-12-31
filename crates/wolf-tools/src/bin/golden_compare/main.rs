@@ -69,7 +69,8 @@
 //! `--trace-message FIRST:LAST:EVERY` prints the shown message, the interpreter, the typing speed
 //! (system variable 9), the top row of each text line (the measure of the native line tops) and the
 //! bright pixels of the native ink window (x 30..609, y 335..399, `min(r, g, b) > 200`) at those
-//! script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames);
+//! script ticks (`TRACE_MESSAGE_PNG=DIR` also saves the frames; the option may be given again for
+//! more ticks);
 //! `TRACE_WINDOW_SCORES=1` prints the similarity of every distinct engine frame of a burst window.
 //!
 //! `--trace-font` prints, at every checkpoint, system variable 125 (Thick), the `lfWeight` it makes, the face

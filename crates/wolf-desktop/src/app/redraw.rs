@@ -327,6 +327,9 @@ impl DesktopApp {
         let timing = presenter.present(&self.host, layer);
         self.present_gate.record(state, timing);
         if timing.shown {
+            if let Some(path) = self.ready_file.take() {
+                crate::ready::report(&path);
+            }
             self.after_first_frame.presented();
             if let Some(rendered) = rendered {
                 self.pacing.note_render(rendered);

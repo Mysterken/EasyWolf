@@ -918,6 +918,7 @@ mod tests {
             auto_tile_files: Vec::new(),
             tag_numbers: vec![0; BASE_TILE_SLOT_OFFSET + 4],
             passability_flags,
+            past_end_passes: false,
         }
     }
 

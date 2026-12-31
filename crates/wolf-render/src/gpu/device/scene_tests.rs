@@ -846,6 +846,45 @@ fn a_panorama_and_a_fog_scroll_in_target_pixels() {
     }
 }
 
+/// The pipeline for quads at fractions of a pixel draws what the general one draws: the same quad
+/// alone, then in one draw with a quad of another kind that lies off the frame.
+#[test]
+fn smooth_quads_look_the_same_through_their_own_pipeline() {
+    let Some(mut gpu) = renderer() else { return };
+    let image = patterned(48, 40, 7);
+    let target = (FRAME.0 * 3 - 1, FRAME.1 * 3 - 1);
+    let transform = SceneTransform {
+        scale: (2.9, 2.9),
+        filter: Filter::SharpBilinear,
+    };
+    let mut camera = Camera2D::new(FRAME.0, FRAME.1);
+    camera.x = 3.0;
+    let panorama = Panorama {
+        texture: &image,
+        accum: (0.3, 0.0),
+        scroll_flag: 1,
+    };
+    let mut draw = |mixed: bool| {
+        let mut list = DrawList::new(CLEAR);
+        let mut keys = TextureKey::of_texture;
+        SceneQuads::new(&mut list, &mut keys)
+            .subpixel(Some(transform))
+            .panorama(&camera, &panorama, FRAME);
+        if mixed {
+            let texture = list.texture_by_content(&image);
+            list.blit(texture, Rect::new(0, 0, 8, 8), (-100, -100), Paint::PLAIN);
+        }
+        gpu.render(&list, target);
+        (gpu.stats().draw_calls, gpu.read_back().unwrap())
+    };
+    let (alone_calls, alone) = draw(false);
+    let (mixed_calls, mixed) = draw(true);
+    assert_eq!((alone_calls, mixed_calls), (1, 1));
+    assert_eq!(alone.pixels, mixed.pixels);
+    let smooth = super::pipelines::PipelineKind::Smooth(BlendMode::Normal);
+    assert!(gpu.pipelines.is_built(smooth));
+}
+
 /// `frozen` enlarged `scale` times, nearest pixel.
 fn enlarged(frozen: &FrameBuffer, scale: u32) -> FrameBuffer {
     let mut out = FrameBuffer::new(frozen.width * scale, frozen.height * scale);

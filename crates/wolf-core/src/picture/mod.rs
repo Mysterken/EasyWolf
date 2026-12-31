@@ -873,6 +873,15 @@ impl Pictures {
             };
             return Some(delay.map_or(-1, |d| i32::try_from(d).unwrap_or(i32::MAX)));
         }
+        // A delayed Show takes its slot when it is queued, so the ID is in use while it waits.
+        // An erased slot still reads as not in use.
+        if field == IN_USE
+            && picture.is_none()
+            && !self.erased_slots.contains_key(&id)
+            && self.pending_effects.contains_key(&id)
+        {
+            return Some(1);
+        }
         let view = HoverView {
             camera: self.camera,
             inclusive_far_edges: self.hover_includes_far_edges,

@@ -1079,6 +1079,7 @@ fn a_map_too_wide_to_double_has_no_tile_under_a_position() {
         layers: 1,
         tiles: &[],
         flags: PassabilityFlags::Unsigned(&[]),
+        past_end_passes: false,
     };
     assert_eq!(tiles.tile_flags(0, 0, 0), None);
     assert!(!tiles.tiles_open(0, 0, 2, 1, false, (true, true)));

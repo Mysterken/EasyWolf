@@ -76,6 +76,8 @@ mod pacing_log;
 mod pacing_session;
 mod pack;
 mod pointer_map;
+mod ready;
+pub use ready::report_failed_start;
 mod runtime;
 mod settings_keys;
 mod shelf;

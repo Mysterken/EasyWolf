@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use wolf_host_ui::{LayoutMode, SlintLauncher, SortColumn};
+use wolf_host_ui::{CARD_SIZE, LayoutMode, SlintLauncher, SortColumn};
 
 /// The file, in the library's folder.
 const FILE: &str = "launcher.ini";
@@ -122,7 +122,8 @@ impl Memory {
     pub(super) fn take_from(&mut self, screen: &SlintLauncher) {
         self.list = screen.layout_mode() == LayoutMode::List;
         let size = screen.card_size().round();
-        if self.card_size.is_some() || (size - 150.0).abs() >= 1.0 {
+        // The usual size is not written, so a stored size is always one the player chose.
+        if self.card_size.is_some() || (size - CARD_SIZE).abs() >= 1.0 {
             self.card_size = Some(size);
         }
         self.sort = screen.sort_order();
@@ -178,6 +179,19 @@ mod tests {
             Memory::parse("window=1,2\nsort=x\nnonsense"),
             Memory::default()
         );
+    }
+
+    #[test]
+    fn a_size_is_stored_only_once_the_player_has_chosen_one() {
+        let mut screen = SlintLauncher::new();
+        screen.set_desktop("Ctrl+F");
+        let mut memory = Memory::default();
+        memory.take_from(&screen);
+        assert_eq!(memory.card_size, None);
+        // The usual size of before, chosen with the slider, stays.
+        let chosen = Memory::parse("card_size=150\n");
+        chosen.show_on(&mut screen);
+        assert!((screen.card_size() - 150.0).abs() < 0.5);
     }
 
     #[test]

@@ -78,6 +78,8 @@ pub mod adpf;
 pub mod all_files;
 pub mod app;
 pub mod audio;
+#[cfg(target_os = "android")]
+mod cpu_floor;
 pub mod diagnostics;
 pub mod files;
 pub mod gpu;
@@ -108,6 +110,7 @@ pub mod shortcuts;
 pub mod soundfonts;
 pub mod speech;
 pub mod system_ui;
+mod vsync_clock;
 
 pub use wolf_host::{importer, library, picker, saves_jobs};
 
@@ -482,6 +485,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         Some(Box::new(android_logger::AndroidLogger::new(logcat))),
         config.max_level,
     );
+    // This is the thread that runs the game and draws it.
+    cpu_floor::apply();
     if let Err(e) = run(app, wolf_plugin::container_registry()) {
         log::error!("EasyWolf stopped: {e}");
     }

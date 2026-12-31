@@ -26,6 +26,7 @@ pub fn test_tileset() -> WolfTileSet {
         auto_tile_files: Vec::new(),
         tag_numbers: Vec::new(),
         passability_flags,
+        past_end_passes: false,
     }
 }
 

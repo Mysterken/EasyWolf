@@ -80,8 +80,8 @@ pub(crate) struct Options {
     /// Prints, at every checkpoint, the font weight state ([`print_font_state`](crate::trace::print_font_state)).
     pub(crate) trace_font: bool,
     /// `(first, last, every)`: prints the message, interpreter and ink state at these script
-    /// ticks (diagnosing a missing message text).
-    pub(crate) trace_message: Option<(u64, u64, u64)>,
+    /// ticks (diagnosing a missing message text). One entry for each `--trace-message`.
+    pub(crate) trace_message: Vec<(u64, u64, u64)>,
     /// How picture text is rasterised on the logical layer (`vector[:THRESHOLD]` or
     /// `strike[:EXTRA_PITCH[:ADVANCE_FROM_PPEM[:THRESHOLD]]]`); the engine's default when absent.
     pub(crate) picture_text: Option<wolf_render::PictureText>,
@@ -174,7 +174,7 @@ pub(crate) fn parse_options(args: &[String]) -> Result<Options, String> {
         idle_sweep: None,
         tick_sweep: None,
         trace_font: false,
-        trace_message: None,
+        trace_message: Vec::new(),
         picture_text: None,
         rng_tape: None,
         tape: None,
@@ -281,7 +281,7 @@ pub(crate) fn parse_options(args: &[String]) -> Result<Options, String> {
                 let &[first, last, every] = numbers.as_slice() else {
                     return Err(format!("--trace-message: {text:?} is not FIRST:LAST:EVERY"));
                 };
-                options.trace_message = Some((first, last, every.max(1)));
+                options.trace_message.push((first, last, every.max(1)));
             }
             "--picture-text" => {
                 options.picture_text = Some(parse_picture_text(&value("--picture-text")?)?);

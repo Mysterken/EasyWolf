@@ -28,7 +28,7 @@
 
 * **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
 
-* **Home Screen Shortcuts:** A game's menu pins an icon that starts it directly (`src/shortcuts.rs`, `java/`). The shortcut carries only the library's name of the game; an intent that names no game of the library opens nothing.
+* **Home Screen Shortcuts:** A game's menu pins an icon that starts it directly, with nothing of the library drawn on the way (`src/shortcuts.rs`, `src/app/shortcuts.rs`, `java/`). The shortcut carries only the library's name of the game; an intent that names no game of the library opens nothing.
 
 * **Save Anywhere & Message History:** From the Quick Actions strip, the Settings window or a controller (right stick press / `Select`), over a frozen game; Back closes them.
 
@@ -45,6 +45,8 @@
 | [`gpu.rs`](src/gpu.rs), [`presenter.rs`](src/presenter.rs) | Hardware Vulkan surface presentation and WGSL shaders |
 | [`aaudio_raw.rs`](src/aaudio_raw.rs), [`audio.rs`](src/audio.rs), [`midi.rs`](src/midi.rs), [`soundfonts.rs`](src/soundfonts.rs) | Low-latency AAudio streaming at the device's native rate (MIDI synthesized at the same rate), device changes, SoundFont loading, and pausing while the app is away; the sounds themselves are played by [`wolf-native`](../wolf-native/) |
 | [`adpf.rs`](src/adpf.rs) | `APerformanceHint` session (ADPF, Android 13+) reporting each game frame's work to the scheduler |
+| [`cpu_floor.rs`](src/cpu_floor.rs) | A minimum utilization (`uclamp`) for the game's thread (Android 13+), so the scheduler does not leave it on a small core |
+| [`vsync_clock.rs`](src/vsync_clock.rs) | Screen deadlines from `AChoreographer` (Android 13+), given to `wolf-host`'s `PhaseLock` to place the game's ticks |
 | [`input/`](src/input/), [`haptics.rs`](src/haptics.rs), [`hardware_keys.rs`](src/hardware_keys.rs), [`key_capture.rs`](src/key_capture.rs) | Multi-touch gestures, virtual controls, live layout editor input, gamepads, interactive key capture, and vibration feedback |
 | [`speech.rs`](src/speech.rs), [`jni_speech.rs`](src/jni_speech.rs) | Synthetic voice for `<<MS_VOICE_PLAY`: calls Android `TextToSpeech` through JNI (the manifest `<queries>` names the TTS service so Android 11+ can resolve an engine) |
 | [`files.rs`](src/files.rs), [`jni_picker.rs`](src/jni_picker.rs), [`all_files.rs`](src/all_files.rs) | Asset mounting, JNI SAF picker bridge, and shared-storage access |

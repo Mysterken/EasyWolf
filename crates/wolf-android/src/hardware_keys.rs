@@ -446,9 +446,15 @@ impl HardwareKeys {
             hold_target(button.binding.target, &mut snapshot);
         }
         // Pad buttons 1 to 3 are the confirm, cancel and sub keys, however they were pressed.
-        snapshot.pad_buttons |= u16::from(snapshot.action)
+        let beside = u16::from(snapshot.action)
             | u16::from(snapshot.cancel) << 1
             | u16::from(snapshot.sub) << 2;
+        snapshot.pad_buttons |= beside;
+        // What a controller's own buttons hold is theirs; the rest came with a key.
+        let pressed = u16::from(self.is(confirm_pad))
+            | u16::from(self.is(cancel_pad) || self.is(Held::PadStart)) << 1
+            | u16::from(self.is(Held::PadX)) << 2;
+        snapshot.keyed_pad_buttons = beside & !pressed;
         snapshot
     }
 }
@@ -488,6 +494,9 @@ pub fn merge(own: InputSnapshot, other: &InputSnapshot) -> InputSnapshot {
         sub: own.sub || other.sub,
         keys: own.keys.union(&other.keys),
         pad_buttons: own.pad_buttons | other.pad_buttons,
+        keyed_pad_buttons: (own.keyed_pad_buttons | other.keyed_pad_buttons)
+            & !(own.pad_buttons & !own.keyed_pad_buttons)
+            & !(other.pad_buttons & !other.keyed_pad_buttons),
         mouse: own.mouse,
     }
 }
@@ -687,6 +696,7 @@ mod tests {
                 (action, cancel, sub, pad),
                 "{key:?}"
             );
+            assert_eq!(seen.keyed_pad_buttons, pad, "{key:?}: sent beside a key");
             release(&mut keys, &key);
             assert_eq!(keys.snapshot(), InputSnapshot::default(), "{key:?}");
         }
@@ -768,6 +778,7 @@ mod tests {
         assert!(press(&mut keys, &pad(96)));
         let snapshot = keys.snapshot();
         assert!(snapshot.action && !snapshot.cancel, "A confirms");
+        assert_eq!(snapshot.keyed_pad_buttons, 0, "A is its own button");
         release(&mut keys, &pad(96));
         press(&mut keys, &pad(97));
         let snapshot = keys.snapshot();

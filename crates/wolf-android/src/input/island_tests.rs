@@ -70,14 +70,16 @@ fn the_pad_and_the_buttons_stay_beside_a_four_by_three_game() {
         let game_width = f64::from(screen.1) * 4.0 / 3.0;
         let left = (f64::from(screen.0) - game_width) / 2.0;
         let pad = HudLayout::new(screen.0, screen.1);
+        // Resting where the hands are, they reach about 7 mm into the picture.
+        let reach = f64::from(screen.1) * 42.0 / 390.0;
         assert!(
-            pad.dpad.x + pad.dpad.radius <= left,
+            pad.dpad.x + pad.dpad.radius <= left + reach,
             "{screen:?}: {:?}",
             pad.dpad
         );
         for button in [pad.confirm, pad.cancel, pad.sub, pad.dash] {
             assert!(
-                button.x - button.radius >= left + game_width,
+                button.x - button.radius >= left + game_width - reach,
                 "{screen:?}: {button:?}"
             );
         }

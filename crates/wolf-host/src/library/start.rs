@@ -18,6 +18,7 @@ use wolf_text::tr;
 use super::{DiskLibrary, Session, equip_host, font_files_in, refusal_message, seed_random};
 use crate::containers::{ArchiveNames, RegistrySeed};
 use crate::files::DirLayers;
+use crate::own_saves::{OwnSaves, find_own_saves};
 use crate::sideload::{GameDescriptor, locate_game_dir_reading};
 use crate::zip_files::{ZipFiles, layer_zip, open_zip_parts};
 use crate::{AssetLoader, EngineHost, EnginePrep, GameFiles, LoadedGame, PatchStore};
@@ -40,6 +41,8 @@ pub(super) struct StartRequest {
     pub key_file: Option<PathBuf>,
     /// Whether the caller wants the game's files back for a scan of its controls.
     pub needs_scan_files: bool,
+    /// The game, when the saves it came with are still to be looked for.
+    pub own_saves_of: Option<GameDescriptor>,
 }
 
 /// Where the files of a prepared game are read from, to open them again on the playing thread.
@@ -57,9 +60,15 @@ pub struct PreparedStart {
     loaded: LoadedGame<()>,
     prep: EnginePrep,
     needs_scan_files: bool,
+    own_saves: Option<OwnSaves>,
 }
 
 impl PreparedStart {
+    /// The saves the game came with, when it is to ask about them before it starts.
+    pub fn take_own_saves(&mut self) -> Option<OwnSaves> {
+        self.own_saves.take()
+    }
+
     /// Ticks per second the prepared game runs at.
     pub fn fps(&self) -> u32 {
         self.loaded.fps
@@ -158,6 +167,11 @@ fn prepare(request: StartRequest) -> Result<PreparedStart, String> {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = crate::FontLibrary::system();
     let registry = request.registry.registry();
+    // Looked for here: it reads the game's archive, which is not for the thread that draws.
+    let own_saves = request
+        .own_saves_of
+        .as_ref()
+        .and_then(|game| find_own_saves(game, ArchiveNames::of(&registry)));
     let (source, files, fonts) = if request.is_archive {
         let (zip, fonts) = open_zip_parts(&request.source_path, ArchiveNames::of(&registry))
             .map_err(|error| error.to_string())?;
@@ -192,6 +206,7 @@ fn prepare(request: StartRequest) -> Result<PreparedStart, String> {
         loaded,
         prep,
         needs_scan_files: request.needs_scan_files,
+        own_saves,
     })
 }
 
@@ -221,6 +236,7 @@ impl DiskLibrary {
             patches: self.patches.clone(),
             key_file: self.key_file.clone(),
             needs_scan_files,
+            own_saves_of: self.may_ask_own_saves(game).then(|| game.clone()),
         })
     }
 
@@ -235,6 +251,7 @@ impl DiskLibrary {
             loaded,
             prep,
             needs_scan_files,
+            own_saves: _,
         } = prepared;
         let (files, data_dir) = match source {
             StartSource::Zip(zip) => (layer_zip(zip, &self.registry), None),

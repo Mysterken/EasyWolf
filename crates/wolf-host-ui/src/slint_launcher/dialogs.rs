@@ -553,7 +553,9 @@ impl SlintLauncher {
         }
         let ui = &self.ui;
         let mut events = self.events.borrow_mut();
-        if ui.get_menu_open() {
+        if ui.get_loading() {
+            // A start cannot be taken back: the key is taken and does nothing.
+        } else if ui.get_menu_open() {
             ui.set_menu_open(false);
         } else if ui.get_duplicate_open() {
             ui.set_duplicate_open(false);

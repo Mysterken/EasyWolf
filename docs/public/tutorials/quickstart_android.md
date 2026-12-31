@@ -2,7 +2,7 @@
 
 Play WOLF RPG Editor games natively on Android phones, tablets, and dedicated gaming handhelds (such as Retroid Pocket, AYN Odin, and Anbernic devices) with touch gestures, a live in-game touch layout editor, and USB/Bluetooth controller support.
 
-**First release:** whole playthroughs are mostly untested, so keep copies of your saves. The macOS version is untested, and games with Pro protection are not supported.
+**Before you start:** WOLF RPG Editor 3 (3.00 to 3.73) and 2 (2.00 to 2.29) games are supported, 1.x games are not tested, games with Pro protection are not supported, and the macOS version is untested. Few games have been played to the end so far, so keep copies of your saves.
 
 ## Step 1: Install the Android App
 
@@ -41,7 +41,7 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
 
 ### Home Screen Shortcuts
 
-Open a game's card menu and choose **Add to Home Screen**. Android asks you to confirm, then puts an icon with the game's picture and title on your home screen. Tapping it starts the game without opening the library first. The row is missing where your phone or its home screen app cannot take shortcuts, and packaged games do not have it.
+Open a game's card menu and choose **Add to Home Screen**. Android asks you to confirm, then puts an icon with the game's picture and title on your home screen. Tapping it goes straight to the game: the library does not show on the way. A game that takes a moment to start shows its picture, its title and a moving bar, from its icon and from the library alike. Your home screen app may add a small EasyWolf mark to the icon. The row is missing where your phone or its home screen app cannot take shortcuts, and packaged games do not have it.
 
 - **Leaving the game** works as usual and takes you back to the library.
 - **Another game is running:** EasyWolf asks before leaving it, because progress since your last save is lost.
@@ -100,7 +100,7 @@ Open **Settings → Controls** while playing to customize your setup:
 
 - **Presets:** Choose **Automatic** (the buttons this game uses), **Simple** (the pad, **Z** and **X**), **Dash stays on** (tap Shift once to keep running, tap again to stop) or **Tap to walk** (no pad: tap where you want to go), or save your own named presets. Custom layouts save per game in `<game>.controls.toml`.
 
-- **Control Type:** Pick between **4-Way**, **8-Way**, **Joystick**, or **Dynamic Joystick** (anchors wherever your thumb lands).
+- **Control Type:** **Automatic**, the default, is a round pad that shows the diagonals only in games that use them. You can also pick **4-Way**, **8-Way**, **Joystick**, or **Dynamic Joystick** (anchors wherever your thumb lands).
 
 <img src="../images/android-editor.png" alt="The touch layout editor over the paused sample game, in landscape" width="600">
 
@@ -120,6 +120,8 @@ USB-C and Bluetooth controllers (Xbox, PlayStation, Switch Pro, 8BitDo, GameSir,
 | **Start** | Open or close Settings |
 | **Select** | Message history |
 | **Right stick press** | Save anywhere |
+
+Some games move Confirm and Cancel to other controller buttons. In such a game a controller follows the game, and **Confirm Button** exchanges the two.
 
 A button you rebound keeps the job you gave it.
 

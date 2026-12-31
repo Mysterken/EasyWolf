@@ -104,13 +104,10 @@ fn a_pad_shows_only_the_buttons_of_its_mode() {
 }
 
 #[test]
-fn a_button_that_is_gone_is_the_game_and_its_finger_is_let_go() {
+fn a_button_that_is_gone_is_the_game() {
     let mut t = tracker();
     let dash = center(t.layout().dash);
-    t.press(1, dash.0, dash.1);
-    assert!(t.is_held(TouchControl::Dash));
     t.set_mode(PadMode::Two);
-    assert!(!t.is_held(TouchControl::Dash));
     assert_eq!(t.layout().classify(dash.0, dash.1), TouchControl::GameArea);
     assert_eq!(t.mode(), PadMode::Two);
     // The mode outlives a resize and a change of the player's options.
@@ -121,6 +118,72 @@ fn a_button_that_is_gone_is_the_game_and_its_finger_is_let_go() {
         ..PadOptions::default()
     });
     assert_eq!(t.layout().mode, PadMode::Two);
+}
+
+#[test]
+fn a_new_pad_waits_for_the_finger_on_a_button_it_would_change() {
+    // The controls scan ends while the player holds Shift: it must not become button 4, and it
+    // must not be let go of either.
+    for next in [PadMode::Two, PadMode::Three, PadMode::Four] {
+        let mut t = tracker();
+        let dash = center(t.layout().dash);
+        t.press(1, dash.0, dash.1);
+        let held = t.snapshot();
+        t.set_mode(next);
+        assert_eq!(t.snapshot(), held, "{next:?}");
+        t.release(1);
+        assert_eq!(t.mode(), next);
+        assert_eq!(t.layout().mode, next);
+        assert!(!t.snapshot().sub);
+    }
+}
+
+#[test]
+fn a_new_pad_waits_for_a_latched_dash() {
+    let mut t = tracker();
+    t.set_preset(TouchPreset::DashStaysOn);
+    let dash = center(t.layout().dash);
+    t.press(1, dash.0, dash.1);
+    t.release(1);
+    t.set_mode(PadMode::Four);
+    assert!(t.snapshot().sub, "still Dash");
+    assert_eq!(t.snapshot().pad_buttons & 0b1000, 0);
+    t.press(1, dash.0, dash.1);
+    t.release(1);
+    assert_eq!(t.mode(), PadMode::Four);
+    assert_eq!(t.snapshot().pad_buttons, 0);
+}
+
+#[test]
+fn a_new_pad_leaves_confirm_and_cancel_held_where_they_are() {
+    for preset in [
+        TouchPreset::Automatic,
+        TouchPreset::Simple,
+        TouchPreset::DashStaysOn,
+        TouchPreset::TapToWalk,
+    ] {
+        for (left_handed, confirm_right) in [(false, false), (false, true), (true, false)] {
+            for next in [PadMode::Two, PadMode::Three, PadMode::Four] {
+                let mut t = tracker();
+                t.set_preset(preset);
+                t.set_options(PadOptions {
+                    left_handed,
+                    confirm_right,
+                    ..PadOptions::default()
+                });
+                let confirm = center(t.layout().confirm);
+                let cancel = center(t.layout().cancel);
+                t.press(1, confirm.0, confirm.1);
+                t.press(2, cancel.0, cancel.1);
+                let held = buttons(t.snapshot());
+                t.set_mode(next);
+                assert_eq!(buttons(t.snapshot()), held, "{preset:?} {next:?}");
+                assert_eq!(t.mode(), next, "nothing held would change");
+                assert_eq!(center(t.layout().confirm), confirm);
+                assert_eq!(center(t.layout().cancel), cancel);
+            }
+        }
+    }
 }
 
 #[test]
@@ -406,6 +469,7 @@ fn fingers_net_independently() {
             sub: true,
             // Confirm is pad button 1; Dash is no pad button.
             pad_buttons: 0b1,
+            keyed_pad_buttons: 0b1,
             ..InputSnapshot::default()
         }
     );
@@ -1255,5 +1319,11 @@ fn a_dash_that_stays_on_is_held_by_one_tap_and_let_go_by_the_next() {
     assert!(!t.is_held(TouchControl::Dash), "nothing stays latched");
     tap_dash(&mut t);
     t.set_mode(PadMode::Three);
-    assert!(!t.is_held(TouchControl::Dash), "the game has no Dash");
+    assert!(
+        t.is_held(TouchControl::Dash),
+        "kept until the player lets go"
+    );
+    tap_dash(&mut t);
+    assert!(!t.is_held(TouchControl::Dash));
+    assert_eq!(t.layout().mode, PadMode::Three, "the game has no Dash");
 }

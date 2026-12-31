@@ -407,6 +407,7 @@ impl EngineHost {
             }
             self.watch_event_sheets();
         }
+        self.tileset.past_end_passes = self.events.compat.tiles_past_set_open;
         if passability.len() == self.tileset.passability_flags.len() {
             self.tileset.passability_flags.copy_from_slice(passability);
         }
