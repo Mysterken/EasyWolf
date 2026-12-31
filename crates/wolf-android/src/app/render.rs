@@ -152,6 +152,7 @@ impl MobileApp {
         let presenting = Instant::now();
         presenter.present(&self.host, &self.tracker, layer);
         let present = presenting.elapsed();
+        self.tick_phase.queued(Instant::now(), presenter.behind());
         self.adpf.report_actual(wolf_host::perf_hint::frame_work(
             self.host.phase_times(),
             present,
@@ -170,6 +171,13 @@ impl MobileApp {
             && !self.game_stands_still()
             && self.host.frame_interpolation
             && self.host.has_visual_motion()
+    }
+
+    /// Whether the ticks are to run at a set place in the display's refresh cycle: a game whose
+    /// pictures are those of its ticks. Frames drawn between ticks follow the display already,
+    /// and place the motion by the schedule's own times.
+    pub(super) fn locks_tick_phase(&self) -> bool {
+        matches!(self.mode, Mode::Game) && !self.draws_between_ticks()
     }
 
     /// The display size to draw the game's frame at, so it is shown texel for pixel: with
@@ -263,7 +271,8 @@ impl MobileApp {
         self.repeat_stick();
         // When the first of the ticks this wake-up runs is due.
         let due = self.timestep.next_tick();
-        let ticks = self.timestep.advance(now);
+        let locked = self.locks_tick_phase();
+        let ticks = self.tick_phase.advance(&mut self.timestep, now, locked);
         // A frame the display did not take is given again. A running game draws the next one
         // anyway; a still one, or the library, would leave the screen as it was.
         if ticks > 0 && self.presenter.as_ref().is_some_and(Presenter::skipped) {

@@ -263,6 +263,8 @@ impl MobileApp {
         self.audio = session.audio;
         self.fps = session.fps;
         self.timestep = FixedTimestep::new(session.fps, Instant::now());
+        // What the last game asked of the graphics chip says nothing of this one.
+        self.tick_phase = crate::vsync_clock::TickPhase::default();
         self.pacing = PacingStats::new(PACING_FRAMES);
         self.figures = Default::default();
         self.has_stepped = false;

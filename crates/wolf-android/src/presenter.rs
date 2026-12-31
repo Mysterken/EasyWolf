@@ -471,6 +471,11 @@ impl Presenter {
         self.after_gpu(outcome);
     }
 
+    /// Whether the game's pictures are backing up behind the graphics chip.
+    pub(crate) fn behind(&self) -> bool {
+        matches!(&self.backend, Backend::Gpu(gpu) if self.presented && gpu.behind())
+    }
+
     /// Draws the game library over the whole screen, with the settings modal over it while `layer`
     /// has one.
     pub(crate) fn present_launcher(

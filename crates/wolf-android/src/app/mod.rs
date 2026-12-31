@@ -338,6 +338,8 @@ pub struct MobileApp {
     /// The scheduler's performance hint session for this thread (Android 13 and later): every
     /// game frame reports its work against the 60 Hz frame.
     adpf: crate::adpf::Adpf,
+    /// Where in the display's refresh cycle the game's ticks run.
+    tick_phase: crate::vsync_clock::TickPhase,
     /// The device's UI face the overlay and the library screen draw their text with.
     ui_font: Option<Arc<wolf_render::FontFace>>,
     /// Where each finger on the screen last was: a touch that jumps to the corner of the unit
@@ -474,6 +476,7 @@ impl MobileApp {
             pacing: PacingStats::new(PACING_FRAMES),
             figures: figures::Figures::default(),
             adpf: crate::adpf::Adpf::open(wolf_host::perf_hint::frame_target(GAME_FRAME_RATE)),
+            tick_phase: crate::vsync_clock::TickPhase::default(),
             ui_font: None,
             touch_positions: HashMap::new(),
             stick_steps: StickSteps::default(),
@@ -802,7 +805,9 @@ impl ApplicationHandler for MobileApp {
                 presenter.window.request_redraw();
             }
         }
-        let mut wake = self.timestep.next_tick();
+        let mut wake = self
+            .tick_phase
+            .run_at(self.timestep.next_tick(), self.locks_tick_phase());
         if self.draws_between_ticks()
             && let Some(presenter) = &self.presenter
         {

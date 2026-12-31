@@ -108,6 +108,7 @@ pub mod shortcuts;
 pub mod soundfonts;
 pub mod speech;
 pub mod system_ui;
+mod vsync_clock;
 
 pub use wolf_host::{importer, library, picker, saves_jobs};
 

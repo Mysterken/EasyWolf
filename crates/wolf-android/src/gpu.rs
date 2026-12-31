@@ -38,6 +38,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
@@ -927,6 +928,8 @@ pub struct GpuPresenter {
     game_rgb: bool,
     /// The frame, packed for upload; kept to be reused.
     bytes: Vec<u8>,
+    /// Whether the graphics chip had finished the picture before the one being drawn.
+    progress: Progress,
     /// Frames in a row for which the surface was outdated or lost.
     lost_frames: u32,
     /// Frames in a row that failed otherwise.
@@ -945,6 +948,33 @@ pub struct GpuPresenter {
     pipeline_cache: Option<PipelineCacheFile>,
     /// The backend, device and surface format, for the log.
     summary: String,
+}
+
+/// How far the graphics chip has got with the pictures handed to it.
+#[derive(Debug, Default)]
+struct Progress {
+    /// Pictures handed to the chip.
+    submitted: u64,
+    /// The latest one it has finished.
+    finished: Arc<AtomicU64>,
+    behind: bool,
+}
+
+impl Progress {
+    /// Before the next picture: notes whether the last one is still being drawn.
+    fn look(&mut self, device: &wgpu::Device) {
+        // Runs the callbacks of the finished work without waiting for any. A device that cannot
+        // be polled answers for itself when the frame is drawn.
+        let _ = device.poll(wgpu::PollType::Poll);
+        self.behind = self.finished.load(Ordering::Relaxed) < self.submitted;
+    }
+
+    /// A picture was handed over.
+    fn submitted(&mut self, queue: &wgpu::Queue) {
+        self.submitted += 1;
+        let (picture, finished) = (self.submitted, Arc::clone(&self.finished));
+        queue.on_submitted_work_done(move || finished.store(picture, Ordering::Relaxed));
+    }
 }
 
 /// The present mode for the player's vsync setting on a surface that offers `supported`: the mode
@@ -1081,6 +1111,7 @@ impl GpuPresenter {
             launcher_uploaded: None,
             uploaded: None,
             game_rgb: false,
+            progress: Progress::default(),
             bytes: Vec::new(),
             lost_frames: 0,
             failed_frames: 0,
@@ -1347,6 +1378,11 @@ impl GpuPresenter {
             .with_logical_source(logical);
         self.queue
             .write_buffer(&self.pass.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        // Before the screen is asked for an image: that waits while the chip is behind, and by
+        // the time it answers the last picture is done.
+        if shown == Shown::Game {
+            self.progress.look(&self.device);
+        }
         let output = match self.surface.get_current_texture() {
             // A suboptimal frame still matches the configuration well enough to draw.
             wgpu::CurrentSurfaceTexture::Success(output)
@@ -1388,10 +1424,19 @@ impl GpuPresenter {
             &self.layer,
         );
         self.queue.submit([encoder.finish()]);
+        if shown == Shown::Game {
+            self.progress.submitted(&self.queue);
+        }
         // Lets winit pace `RedrawRequested` by the compositor, as the CPU path does.
         self.window.pre_present_notify();
         self.queue.present(output);
         Outcome::Presented
+    }
+
+    /// Whether the graphics chip was still drawing the picture before the last one when that
+    /// one was handed to it: pictures are backing up.
+    pub(crate) fn behind(&self) -> bool {
+        self.progress.behind
     }
 
     /// What a failed acquire asks for. A swapchain that no longer matches the
