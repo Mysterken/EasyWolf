@@ -902,6 +902,9 @@ fn record_present(
     }
 }
 
+/// A game frame to copy into the game texture: the frame, then its generation and size.
+type PendingCopy<'a> = (&'a wgpu::Texture, (u64, (u32, u32)));
+
 /// Presents the engine's frame and the launcher through `wgpu`: Vulkan, else
 /// OpenGL ES.
 pub struct GpuPresenter {
@@ -1241,7 +1244,7 @@ impl GpuPresenter {
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
         self.layer
             .update(&self.device, &self.queue, Some(layer), screen);
-        self.draw(Shown::Game, size, logical)
+        self.draw(Shown::Game, size, logical, None)
     }
 
     /// The hardware scene rasterizer on this presenter's own device: a host
@@ -1293,35 +1296,19 @@ impl GpuPresenter {
             self.uploaded = None;
         }
         let current = Some((generation, size)) == self.uploaded && self.game.is_some();
-        if !current {
-            let picture = self
-                .pass
+        // Copied in the command buffer that shows it: one submission a picture fewer.
+        let copy = (!current).then(|| {
+            self.pass
                 .picture(&self.device, &mut self.game, "game frame", size);
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("scene frame copy"),
-                });
-            // The same format (`Rgba8Unorm`): the bytes as the scene renderer wrote them.
-            encoder.copy_texture_to_texture(
-                frame.as_image_copy(),
-                picture.texture.as_image_copy(),
-                wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.queue.submit([encoder.finish()]);
-            self.uploaded = Some((generation, size));
             self.game_rgb = true;
-        }
+            (frame, (generation, size))
+        });
         let screen = (self.config.width, self.config.height);
         self.hud
             .update(&self.device, &self.queue, HudState::of(tracker), screen);
         self.layer
             .update(&self.device, &self.queue, Some(layer), screen);
-        self.draw(Shown::Game, size, logical)
+        self.draw(Shown::Game, size, logical, copy)
     }
 
     /// Draws the library screen at the screen's size and shows it as it is, with the settings
@@ -1348,11 +1335,18 @@ impl GpuPresenter {
         }
         self.hud.images.clear();
         self.layer.update(&self.device, &self.queue, layer, size);
-        self.draw(Shown::Launcher, size, size)
+        self.draw(Shown::Launcher, size, size, None)
     }
 
-    /// Clears the surface, draws the picture and then the gamepad, presents.
-    fn draw(&mut self, shown: Shown, source: (u32, u32), logical: (u32, u32)) -> Outcome {
+    /// Clears the surface, draws the picture and then the gamepad, presents. `copy` is a new
+    /// game frame still to be copied into the game texture, with what that texture then holds.
+    fn draw(
+        &mut self,
+        shown: Shown,
+        source: (u32, u32),
+        logical: (u32, u32),
+        copy: Option<PendingCopy<'_>>,
+    ) -> Outcome {
         let target = (self.config.width, self.config.height);
         // The library screen is drawn at the screen's size and shown as it is.
         let (scale, portrait, filter, top) = match shown {
@@ -1414,6 +1408,14 @@ impl GpuPresenter {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("present encoder"),
             });
+        if let (Some((frame, _)), Some(game)) = (copy, picture) {
+            // The same format (`Rgba8Unorm`): the bytes as the scene renderer wrote them.
+            encoder.copy_texture_to_texture(
+                frame.as_image_copy(),
+                game.texture.as_image_copy(),
+                frame.size(),
+            );
+        }
         let picture = picture.filter(|_| !uniforms.is_empty());
         record_present(
             &mut encoder,
@@ -1424,6 +1426,10 @@ impl GpuPresenter {
             &self.layer,
         );
         self.queue.submit([encoder.finish()]);
+        // Only now: a picture that got no screen image is copied again with the next one.
+        if let Some((_, held)) = copy {
+            self.uploaded = Some(held);
+        }
         if shown == Shown::Game {
             self.progress.submitted(&self.queue);
         }
