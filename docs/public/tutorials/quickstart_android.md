@@ -41,7 +41,7 @@ Every time you open EasyWolf (or return from a game with a two-finger hold), the
 
 ### Home Screen Shortcuts
 
-Open a game's card menu and choose **Add to Home Screen**. Android asks you to confirm, then puts an icon with the game's picture and title on your home screen. Tapping it goes straight to the game: the library does not show on the way. Your home screen app may add a small EasyWolf mark to the icon. The row is missing where your phone or its home screen app cannot take shortcuts, and packaged games do not have it.
+Open a game's card menu and choose **Add to Home Screen**. Android asks you to confirm, then puts an icon with the game's picture and title on your home screen. Tapping it goes straight to the game: the library does not show on the way. A game that takes a moment to start shows its picture, its title and a moving bar, from its icon and from the library alike. Your home screen app may add a small EasyWolf mark to the icon. The row is missing where your phone or its home screen app cannot take shortcuts, and packaged games do not have it.
 
 - **Leaving the game** works as usual and takes you back to the library.
 - **Another game is running:** EasyWolf asks before leaving it, because progress since your last save is lost.

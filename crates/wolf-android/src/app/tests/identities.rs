@@ -117,6 +117,8 @@ fn a_games_own_saves_are_imported_when_the_player_says_so() {
     let root = came_with_a_save();
     let mut app = root.app();
     app.start_game(0);
+    // The game is read first, its own saves with it.
+    tick_until(&mut app, |app| app.start_job.is_none());
     assert!(question(&app).contains("came with 1 save"));
     let note = app.scene().unwrap().saves_note_for_test();
     assert!(note.starts_with("It is copied;"), "{note}");
@@ -133,11 +135,35 @@ fn not_now_is_remembered_and_nothing_is_copied() {
     let root = came_with_a_save();
     let mut app = root.app();
     app.start_game(0);
+    // The game is read first, its own saves with it.
+    tick_until(&mut app, |app| app.start_job.is_none());
     tap_spot(&mut app, LauncherSpot::KeepSaves);
     tick(&mut app);
     assert!(app.own_saves_asked.is_none());
     assert!(!root.0.join("internal/Saves/sample/Save").exists());
     let mut again = root.app();
     again.start_game(0);
+    tick_until(&mut again, |app| app.start_job.is_none());
     assert!(again.own_saves_asked.is_none());
+}
+
+#[test]
+fn an_icons_zipped_game_is_read_off_the_drawing_thread_with_its_saves() {
+    let root = Root::new();
+    let archive = wolf_host::sideload::test_support::zip(&[
+        (b"Data.wolf", b"x", false),
+        (b"Save/SaveData01.sav", b"author's", false),
+    ]);
+    root.write("Games/Zipped.zip", &archive);
+    let mut app = root.app();
+    assert!(app.scene().unwrap().games()[0].is_archive);
+    // As a tap on its home screen icon leaves the app.
+    app.shortcut_wanted = Some(slugs(&app)[0].clone());
+    tick(&mut app);
+    // The draw thread came back with the archive still being read: nothing is asked yet.
+    assert!(app.start_job.is_some());
+    assert!(app.own_saves_asked.is_none());
+    assert!(app.scene().unwrap().is_loading());
+    tick_until(&mut app, |app| app.start_job.is_none());
+    assert!(question(&app).contains("came with 1 save"));
 }

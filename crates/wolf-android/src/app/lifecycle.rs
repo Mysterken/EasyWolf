@@ -2,7 +2,6 @@
 //! resume.
 
 use super::*;
-use wolf_text::tr;
 /// The window's size when the surface is still unbound to a usable one but
 /// the window now has one. On Android the window often reports `(0, 0)` at
 /// `Resumed` and the system's `Resized` may never follow, which would leave
@@ -69,7 +68,7 @@ impl MobileApp {
     }
 
     /// Starts the game at `index` of the library screen. A library that can read the game on a
-    /// worker thread does so behind a "Starting ..." bar (the screen keeps drawing, so the system
+    /// worker thread does so behind its loading screen (the screen keeps drawing, so the system
     /// does not call the app unresponsive) and `MobileApp::poll_start` enters the game when it is
     /// read; one that cannot starts it before the call returns. A game that cannot be read keeps
     /// the library up with the reason at the bottom. A tap while something else runs is ignored.
@@ -89,12 +88,6 @@ impl MobileApp {
             self.install_game(index);
             return;
         }
-        // Asked here, so that it cannot be missed, and the game waits for the answer.
-        if let Some(found) = library.own_saves(&game) {
-            scene.ask_own_saves(found.files);
-            self.own_saves_asked = Some((game.slug, found));
-            return;
-        }
         let scope = library.settings_file(&game).map(|file| GameScope {
             title: game.title.clone(),
             slug: game.slug.clone(),
@@ -108,8 +101,7 @@ impl MobileApp {
             .or_else(|| cache.as_ref()?.load(&game.slug));
         match library.prepare_start(&game, known.is_none()) {
             Some(Ok(job)) => {
-                scene.show_task(tr::messages_starting_title(&game.title));
-                scene.set_import_cancellable(false);
+                scene.show_loading(index);
                 self.start_job = Some(StartGameJob {
                     job,
                     game,
@@ -124,6 +116,12 @@ impl MobileApp {
             }
             Some(Err(message)) => scene.set_message(Some(format!("{}: {message}", game.title))),
             None => {
+                // Asked here, so that it cannot be missed, and the game waits for the answer.
+                if let Some(found) = library.own_saves(&game) {
+                    scene.ask_own_saves(found.files);
+                    self.own_saves_asked = Some((game.slug, found));
+                    return;
+                }
                 // A game not yet scanned is scanned while it plays; the pad shows every button
                 // until then.
                 let scan_files = if known.is_none() {

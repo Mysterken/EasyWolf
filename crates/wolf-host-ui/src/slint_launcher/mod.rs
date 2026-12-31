@@ -1165,6 +1165,27 @@ impl SlintLauncher {
         self.fresh = true;
     }
 
+    /// Puts up the loading screen of game `starting`, or takes it down with `None`. It comes
+    /// into sight only once the start has run for a moment.
+    pub fn set_loading(&mut self, starting: Option<usize>) {
+        let shown = starting.and_then(|at| Some((at, self.games.get(at)?)));
+        match shown {
+            Some((at, game)) => {
+                let spoken = tr::messages_starting_title(&game.title);
+                self.ui.set_loading_game(self.game_item(at, game, 20.0));
+                self.ui.set_loading_spoken(spoken.into());
+                self.ui.set_loading(true);
+            }
+            None => self.ui.set_loading(false),
+        }
+        self.fresh = true;
+    }
+
+    /// Whether a game's loading screen is up, in sight or not yet ([`Self::set_loading`]).
+    pub fn is_loading(&self) -> bool {
+        self.ui.get_loading()
+    }
+
     /// Whether the library is hidden ([`Self::set_veiled`]).
     pub fn is_veiled(&self) -> bool {
         self.ui.get_veiled()

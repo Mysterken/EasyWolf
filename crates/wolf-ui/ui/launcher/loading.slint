@@ -1,0 +1,98 @@
+//
+// The screen of a game that starts: the game's tile, its title and a bar that slides.
+
+import { ArchiveBoxIcon, GamepadGlyph } from "../icons.slint";
+import { GameItem, Pal } from "../palette.slint";
+import { LabelView } from "../widgets.slint";
+
+export component LoadingScreen inherits Rectangle {
+    in property <GameItem> game;
+    // What a screen reader says of it.
+    in property <string> spoken;
+    // How long a start runs before the screen comes up: a quick one never shows it.
+    in property <duration> delay: 200ms;
+    property <bool> shown: false;
+    // Where the bar is in its 1.4 s there and back.
+    property <float> swing: root.shown ? 0.5 - 0.5 * cos(360deg * mod(animation-tick() / 1400ms, 1.0)) : 0;
+    accessible-role: text;
+    accessible-label: root.spoken;
+    background: root.shown ? Pal.bg : transparent;
+
+    // Nothing under it is pressed while the game starts.
+    TouchArea { }
+    Timer {
+        interval: root.delay;
+        running: !root.shown;
+        triggered => {
+            root.shown = true;
+        }
+    }
+    if root.shown: VerticalLayout {
+        alignment: center;
+        padding-left: 24px;
+        padding-right: 24px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 118px;
+                height: 118px;
+                border-radius: 20px;
+                background: Pal.surface-raised;
+                border-width: 1px;
+                border-color: Pal.outline;
+                clip: true;
+                if root.game.has-icon: Image {
+                    source: root.game.icon;
+                    image-rendering: pixelated;
+                    image-fit: contain;
+                    width: 96px;
+                    height: 96px;
+                    x: 11px;
+                    y: 11px;
+                }
+                if !root.game.has-icon && !root.game.is-installable: GamepadGlyph {
+                    zoom: 1.5;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                if !root.game.has-icon && root.game.is-installable: ArchiveBoxIcon {
+                    fg: Pal.primary;
+                    width: 42px;
+                    height: 42px;
+                    x: 38px;
+                    y: 38px;
+                }
+            }
+        }
+        Rectangle {
+            height: 20px;
+        }
+        LabelView {
+            label: root.game.title;
+            font-size: 20px;
+            weight: 700;
+            centered: true;
+            two-lines: true;
+        }
+        Rectangle {
+            height: 18px;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 180px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Pal.outline;
+                clip: true;
+                Rectangle {
+                    x: 120px * root.swing;
+                    width: 60px;
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Pal.text;
+                }
+            }
+        }
+    }
+}

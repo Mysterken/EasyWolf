@@ -6431,13 +6431,7 @@ mod background_start {
         );
         assert!(app.start_job.is_some());
         let scene = app.scene().unwrap();
-        assert!(scene.is_importing());
-        assert!(!scene.is_import_cancellable());
-        let title = scene.games()[0].title.clone();
-        assert_eq!(
-            scene.import_title(),
-            Some(format!("Starting {title}...").as_str())
-        );
+        assert!(scene.is_loading());
         tick_until(&mut app, |app| !app.is_launcher());
         assert!(app.start_job.is_none());
     }
@@ -6510,7 +6504,7 @@ mod background_start {
         tick_until(&mut app, |app| app.start_job.is_none());
         assert!(app.is_launcher());
         let scene = app.scene().unwrap();
-        assert!(!scene.is_importing(), "the bar is taken down");
+        assert!(!scene.is_loading(), "the screen is taken down");
         let message = scene.message().expect("the reason is shown");
         assert!(message.starts_with(&format!("{title}: ")), "{message}");
         // The library answers again: a tap starts another try.

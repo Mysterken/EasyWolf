@@ -845,6 +845,26 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Puts up the loading screen of game `index`, which is starting.
+    pub fn show_loading(&mut self, index: usize) {
+        self.set_message(None);
+        self.screen.set_loading(Some(index));
+        self.dirty = true;
+    }
+
+    /// Takes the loading screen down.
+    pub fn end_loading(&mut self) {
+        if self.screen.is_loading() {
+            self.screen.set_loading(None);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether a game's loading screen is up.
+    pub fn is_loading(&self) -> bool {
+        self.screen.is_loading()
+    }
+
     /// Moves the progress bar of the import shown.
     pub fn set_import_progress(&mut self, progress: Progress) {
         let Some(shown) = &mut self.import else {

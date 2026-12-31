@@ -5,6 +5,7 @@
 import { UserText } from "../user_text.slint";
 import { DotsIcon, FloppyIcon, GearIcon, PlusIcon, SearchIcon, SortBarsIcon, SpinnerIcon, StarIcon } from "../icons.slint";
 import { GameCard, GameListRow } from "game_card.slint";
+import { LoadingScreen } from "loading.slint";
 import { AddGameSheet, AddPatchSheet, ConfirmDuplicateSheet, ConfirmRemovePatchSheet, ConfirmRemoveSheet, ConfirmSavesSheet, DetailsSheet, DropOfferSheet, ExportSheet, ImportSavesSheet, OptionsSheet, PostExtractSheet, SharedFolderSheet } from "sheets.slint";
 import { Env, GameItem, Label, OptionItem, Pal, PatchItem, SaveRow, Spot } from "../palette.slint";
 import { GameSheet } from "game_sheet/sheet.slint";
@@ -36,6 +37,10 @@ export component LauncherWindow inherits Window {
     // A game asked for by a home screen icon is being started: none of the library shows, only
     // what a start itself shows.
     in property <bool> veiled: false;
+    // A game is starting: its loading screen comes up once the start takes a moment.
+    in property <bool> loading: false;
+    in property <GameItem> loading-game;
+    in property <string> loading-spoken;
     in property <Label> import-title;
     in property <string> import-status: "";
     in property <float> import-progress: 0.0;
@@ -1268,23 +1273,12 @@ export component LauncherWindow inherits Window {
     if root.veiled: Rectangle {
         background: Pal.bg;
         TouchArea { }
-        if root.is-importing: VerticalLayout {
-            alignment: center;
-            padding-left: 24px;
-            padding-right: 24px;
-            spacing: 14px;
-            HorizontalLayout {
-                alignment: center;
-                SpinnerIcon {
-                    fg: Pal.primary;
-                }
-            }
-            LabelView {
-                label: root.import-title;
-                font-size: 14px;
-                weight: 600;
-            }
-        }
+    }
+    if root.loading: LoadingScreen {
+        width: root.width;
+        height: root.height;
+        game: root.loading-game;
+        spoken: root.loading-spoken;
     }
 
     // ----- the sheets -----

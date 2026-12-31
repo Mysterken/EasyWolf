@@ -256,6 +256,13 @@ changes on every system.
   import them. On computers this applies to games played from an archive; a game
   folder already uses its own saves.
 
+## A new loading screen
+
+- A game that takes a moment to start shows its picture, its title and a moving
+  bar. A game that starts quickly shows nothing in between.
+- Starting a zipped game no longer holds up the screen while the saves it came
+  with are looked for.
+
 ## Home screen shortcuts on Android
 
 - **Home screen** in a game's sheet puts an icon with the game's picture

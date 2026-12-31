@@ -969,6 +969,17 @@ impl DiskLibrary {
     }
 }
 
+impl DiskLibrary {
+    /// Whether the player is still to be asked about saves `game` may have come with: none are
+    /// kept for it, and none were declined.
+    fn may_ask_own_saves(&self, game: &GameDescriptor) -> bool {
+        let (Some(saves), Some(state)) = (self.saves(), self.state()) else {
+            return false;
+        };
+        !saves.has_save_files(&game.slug) && !state.declined_own_saves().contains(&game.slug)
+    }
+}
+
 impl GameLibrary for DiskLibrary {
     fn registry_seed(&self) -> Option<crate::RegistrySeed> {
         Some(self.registry.seed())
@@ -1039,8 +1050,7 @@ impl GameLibrary for DiskLibrary {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn own_saves(&self, game: &GameDescriptor) -> Option<OwnSaves> {
-        let kept = self.saves()?.has_save_files(&game.slug);
-        if kept || self.state()?.declined_own_saves().contains(&game.slug) {
+        if !self.may_ask_own_saves(game) {
             return None;
         }
         find_own_saves(game, crate::ArchiveNames::of(&self.registry))
