@@ -119,6 +119,73 @@ fn frame_of(window: &Window) -> (u32, u32) {
     frame
 }
 
+/// A window whose top left corner is at `position` and whose inside is `size`, brought wholly
+/// onto `screen`: as it is when it is there already, else made no larger than the screen and moved
+/// the least that puts all of it there. Half the width of `frame` may hang over an edge, which is
+/// where a window system keeps the border a player cannot see.
+pub fn inside(
+    position: (i32, i32),
+    size: (u32, u32),
+    screen: Screen,
+    frame: (u32, u32),
+) -> Placement {
+    let border = i64::from(frame.0.div_ceil(2));
+    let along = |at: i32, taken: u32, origin: i32, room: u32| {
+        let (at, origin) = (i64::from(at), i64::from(origin));
+        let end = origin + i64::from(room);
+        let held = at >= origin - border && at + i64::from(taken) <= end + border;
+        let moved = if held {
+            at
+        } else {
+            at.min(end - i64::from(taken)).max(origin)
+        };
+        i32::try_from(moved).unwrap_or(0)
+    };
+    let fitted = |wanted: u32, room: u32, taken: u32| wanted.min(room.saturating_sub(taken).max(1));
+    let size = (
+        fitted(size.0, screen.size.0, frame.0),
+        fitted(size.1, screen.size.1, frame.1),
+    );
+    Placement {
+        position: (
+            along(
+                position.0,
+                size.0 + frame.0,
+                screen.position.0,
+                screen.size.0,
+            ),
+            along(
+                position.1,
+                size.1 + frame.1,
+                screen.position.1,
+                screen.size.1,
+            ),
+        ),
+        size,
+    }
+}
+
+/// Brings `window` wholly onto the screen it is mostly on ([`inside`]). Where the system tells no
+/// screen or place it is left alone.
+pub fn keep_on_screen(window: &Window) {
+    let (Some(screen), Ok(at)) = (usable_screen(window), window.outer_position()) else {
+        return;
+    };
+    let size = window.inner_size();
+    let placed = inside(
+        (at.x, at.y),
+        (size.width, size.height),
+        screen,
+        frame_of(window),
+    );
+    if placed.size != (size.width, size.height) {
+        let _ = window.request_inner_size(PhysicalSize::new(placed.size.0, placed.size.1));
+    }
+    if placed.position != (at.x, at.y) {
+        window.set_outer_position(PhysicalPosition::new(placed.position.0, placed.position.1));
+    }
+}
+
 /// Sizes and places `window`, still hidden, on the screen it opens on. Where the system tells no
 /// screen it is left as it was asked for.
 pub fn fit_to_screen(window: &Window) {
@@ -200,6 +267,35 @@ fn usable_screen(window: &Window) -> Option<Screen> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const UPRIGHT: Screen = Screen {
+        position: (0, 0),
+        size: (1080, 1872),
+    };
+
+    /// Left centred on a 2560 pixels wide screen that has since been unplugged, the window would
+    /// reach far past the right edge of the upright one that is left.
+    #[test]
+    fn a_window_left_on_a_wider_screen_opens_wholly_on_the_one_there_is() {
+        let placed = inside((632, 340), (1280, 720), UPRIGHT, FRAME);
+        assert_eq!((placed.position, placed.size), ((0, 340), (1064, 720)));
+    }
+
+    #[test]
+    fn a_window_partly_below_or_before_a_screen_is_moved_onto_it() {
+        let low = inside((40, 1700), (600, 700), UPRIGHT, FRAME);
+        assert_eq!((low.position, low.size), ((40, 1133), (600, 700)));
+        let before = inside((-500, -200), (600, 700), UPRIGHT, FRAME);
+        assert_eq!((before.position, before.size), ((0, 0), (600, 700)));
+    }
+
+    #[test]
+    fn a_window_already_on_the_screen_stays_where_it_was_left() {
+        for at in [(100, 50), (-8, 0), (464, 300)] {
+            let placed = inside(at, (600, 700), UPRIGHT, FRAME);
+            assert_eq!((placed.position, placed.size), (at, (600, 700)), "{at:?}");
+        }
+    }
     use pretty_assertions::assert_eq;
 
     /// A Windows frame at 100%: 8 pixels of border a side and a title bar.

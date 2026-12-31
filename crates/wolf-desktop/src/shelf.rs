@@ -920,8 +920,8 @@ impl Shelf {
     }
 }
 
-/// Puts `window` back where it was left, when that place is still on a screen; else it stays
-/// where [`library_window::fit_to_screen`] put it.
+/// Puts `window` back where it was left, when that place can still be taken hold of on a screen,
+/// and wholly onto that screen; else it stays where [`library_window::fit_to_screen`] put it.
 fn put_back(window: &Window, spot: Option<Spot>) {
     let Some(spot) = spot else {
         return;
@@ -937,6 +937,8 @@ fn put_back(window: &Window, spot: Option<Spot>) {
     if memory::is_reachable(spot, &screens) {
         let _ = window.request_inner_size(PhysicalSize::new(spot.size.0, spot.size.1));
         window.set_outer_position(PhysicalPosition::new(spot.position.0, spot.position.1));
+        // The screens may have changed since: one unplugged, or turned upright.
+        library_window::keep_on_screen(window);
     }
     if spot.maximized {
         window.set_maximized(true);
