@@ -151,6 +151,21 @@ pub(crate) fn is_excluded_executable_name(name: &str) -> bool {
         || lower.starts_with("unins")
 }
 
+/// Where the executable `name` stands among those a game's icon is taken from, best first:
+/// `Game.exe`, `GamePro.exe`, then any other but the helpers. `None` for a helper and for a file
+/// that is no executable.
+pub(super) fn icon_executable_rank(name: &str) -> Option<usize> {
+    if let Some(at) = GAME_EXECUTABLES
+        .iter()
+        .position(|game| name.eq_ignore_ascii_case(game))
+    {
+        return Some(at);
+    }
+    let lower = name.to_ascii_lowercase();
+    (lower.ends_with(".exe") && !is_excluded_executable_name(&lower))
+        .then_some(GAME_EXECUTABLES.len())
+}
+
 /// The version of the executable `bytes`, if it names a v3 build, which is what decides the
 /// number a game's saves carry, or a build before v2.20 (`1.0`), whose system variables read
 /// differently ([`wolf_core::compat::CompatProfile::with_executable`]). The executable beside a
@@ -168,8 +183,9 @@ pub const ICON_ICO: &str = "icon.ico";
 /// inside it.
 pub const GAME_ICO: &str = "Game.ico";
 
-/// The icon of the game folder `dir`: its `icon.png`, else the `Game.ico` beside its `Game.exe`,
-/// else the `icon.ico` an import left there, else the one inside its `Game.exe`.
+/// The icon of the game folder `dir`: its `icon.png`, else the loose `Game.ico`, else the
+/// `icon.ico` an import left there, else the one inside an executable: `Game.exe`, then
+/// `GamePro.exe`, then any other but the helpers.
 pub fn dir_icon(dir: &Path) -> Option<Vec<u8>> {
     // One listing answers for every name looked for.
     let listed: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
@@ -192,7 +208,19 @@ pub fn dir_icon(dir: &Path) -> Option<Vec<u8>> {
     [ICON_PNG, GAME_ICO, ICON_ICO]
         .into_iter()
         .find_map(|name| std::fs::read(found(name)?).ok())
-        .or_else(|| extract_pe_icon_from(&mut std::fs::File::open(found(GAME_EXE)?).ok()?))
+        .or_else(|| {
+            let mut executables: Vec<(usize, String, &Path)> = listed
+                .iter()
+                .filter_map(|(name, path)| {
+                    let rank = icon_executable_rank(name)?;
+                    Some((rank, name.to_lowercase(), path.as_path()))
+                })
+                .collect();
+            executables.sort();
+            executables
+                .into_iter()
+                .find_map(|(_, _, path)| extract_pe_icon_from(&mut std::fs::File::open(path).ok()?))
+        })
 }
 
 /// What tells one build of a game from another, read cheaply: the same game packed twice, or

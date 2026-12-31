@@ -117,22 +117,22 @@ pub fn import_plan_reading(paths: &[String], names: ArchiveNames<'_>) -> Option<
             index,
             executable: false,
         }));
-        // The author's own `.ico` beats the icon inside the executable (often the editor's
-        // default): `Game.ico` first, then `icon.ico`.
+        // The loose `.ico` of the author beats the icon inside an executable (often the
+        // editor's default): `Game.ico` first, then `icon.ico`.
+        let path_of = |index: usize| normalized[index].as_deref().unwrap_or_default();
         icos.sort_by_key(|&index| {
-            let path = normalized[index].clone().unwrap_or_default();
-            (!file_name(&path).eq_ignore_ascii_case(GAME_ICO), path)
+            let path = path_of(index);
+            (!file_name(path).eq_ignore_ascii_case(GAME_ICO), path)
+        });
+        executables.retain(|&index| icon_executable_rank(file_name(path_of(index))).is_some());
+        executables.sort_by_key(|&index| {
+            let path = path_of(index);
+            (icon_executable_rank(file_name(path)), path)
         });
         icons.extend(icos.into_iter().map(|index| IconSource {
             index,
             executable: false,
         }));
-        // `Game.exe` first, then the other executables in path order.
-        let path_of = |index: usize| normalized[index].clone().unwrap_or_default();
-        executables.sort_by_key(|&index| {
-            let path = path_of(index);
-            (!file_name(&path).eq_ignore_ascii_case(GAME_EXE), path)
-        });
         icons.extend(executables.into_iter().map(|index| IconSource {
             index,
             executable: true,
@@ -610,9 +610,9 @@ impl FoundIcons {
         Vec::new()
     }
 
-    /// The icon of game folder `dir`: its `.png`; else a loose `.ico` of the author, which
-    /// beats the icon inside the executable (`Game.ico` first); else the icon of an
-    /// executable, `Game.exe` first, then the others in path order.
+    /// The icon of game folder `dir`: its `.png`; else its loose `Game.ico` or `icon.ico`; else
+    /// the icon of an executable, `Game.exe` first, then `GamePro.exe`, then any other but the
+    /// helpers.
     fn icon_of<T>(
         &self,
         dir: usize,
@@ -630,31 +630,29 @@ impl FoundIcons {
         if let Some((_, _, ico)) = ico {
             return Ok(Some(ico.clone()));
         }
-        let mut here: Vec<usize> = self
+        let mut here: Vec<(usize, usize)> = self
             .executables
             .iter()
             .filter(|(at, _)| *at == dir)
-            .map(|&(_, index)| index)
+            .filter_map(|&(_, index)| {
+                let rank = icon_executable_rank(file_name(&entries[index].path))?;
+                Some((rank, index))
+            })
             .collect();
-        here.sort_by_key(|&index| {
-            let path = &entries[index].path;
-            (
-                !file_name(path).eq_ignore_ascii_case("Game.exe"),
-                path.clone(),
-            )
-        });
-        let mut icon = None;
-        for index in here {
-            if let Some(read_already) = self.read_icons.get(&index) {
-                icon.clone_from(read_already);
+        here.sort_by_key(|&(rank, index)| (rank, entries[index].path.clone()));
+        for (_, index) in here {
+            let icon = if let Some(read_already) = self.read_icons.get(&index) {
+                read_already.clone()
             } else if let Some(item) = entries[index].item.take() {
-                icon = extract_pe_icon(&read(item)?);
-            }
+                extract_pe_icon(&read(item)?)
+            } else {
+                None
+            };
             if icon.is_some() {
-                break;
+                return Ok(icon);
             }
         }
-        Ok(icon)
+        Ok(None)
     }
 }
 

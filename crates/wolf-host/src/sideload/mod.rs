@@ -37,6 +37,9 @@ mod zip_loader;
 pub use self::zip_loader::*;
 mod descriptor;
 pub use self::descriptor::*;
+mod zip_icons;
+pub(crate) use self::zip_icons::ZipIcons;
+use self::zip_icons::zip_icon;
 mod identity;
 pub use self::identity::*;
 
@@ -228,5 +231,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod archive_names_tests;
+#[cfg(test)]
+mod icon_tests;
 #[cfg(test)]
 mod tests;

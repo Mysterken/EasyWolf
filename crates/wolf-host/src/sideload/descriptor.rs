@@ -17,7 +17,7 @@ pub struct GameDescriptor {
     /// letters or digits of the Latin script, else `game`.
     pub slug: String,
     /// The icon as an encoded image of any size: the game's `icon.png`, else
-    /// the `.ico` stream inside its `Game.exe`.
+    /// its loose `Game.ico`, else the `.ico` stream inside its executable ([`dir_icon`]).
     pub icon: Option<Vec<u8>>,
     /// The folder or `.zip` file the game was found as.
     pub source_path: PathBuf,
@@ -79,8 +79,8 @@ impl GameDescriptor {
     }
 
     /// The game in the `.zip` archive `path`: its central directory is read,
-    /// then only the entries naming the game (`BasicData/Game.dat`,
-    /// `icon.png`, `Game.exe`) are inflated. `None` when the archive holds no
+    /// then only the entries naming the game (`BasicData/Game.dat`) and holding its
+    /// picture are inflated, an executable only as far as its icon needs. `None` when the archive holds no
     /// WOLF game or cannot be read.
     pub fn from_zip(path: &Path) -> Option<Self> {
         Self::from_zip_reading(path, ArchiveNames::BUILTIN)
@@ -89,6 +89,16 @@ impl GameDescriptor {
     /// [`Self::from_zip`] where the archives `names` reads name a game too
     /// ([`find_data_root_reading`]).
     pub fn from_zip_reading(path: &Path, names: ArchiveNames<'_>) -> Option<Self> {
+        Self::from_zip_keeping(path, names, None)
+    }
+
+    /// [`Self::from_zip_reading`] where `kept` remembers the picture of each archive: it is read
+    /// out of an archive once, and again only when the archive changes.
+    pub(crate) fn from_zip_keeping(
+        path: &Path,
+        names: ArchiveNames<'_>,
+        kept: Option<&ZipIcons>,
+    ) -> Option<Self> {
         let mut file = std::fs::File::open(path).ok()?;
         let entries = read_zip_directory_from(&mut file).ok()?;
         let paths: Vec<Option<String>> = entries
@@ -100,31 +110,20 @@ impl GameDescriptor {
             return None;
         }
         let layout = Layout::new(root);
-        let mut read = |entry: Option<&ZipEntry>| read_zip_entry_from(&mut file, entry?).ok();
-
         let game_dat = paths.iter().zip(&entries).find_map(|(name, entry)| {
             let Some(Role::Data(relative)) = layout.role(name.as_deref()?) else {
                 return None;
             };
             relative.eq_ignore_ascii_case(GAME_DAT).then_some(entry)
         });
-        let game_dat = read(game_dat);
+        let game_dat = game_dat.and_then(|entry| read_zip_entry_from(&mut file, entry).ok());
         let title = game_dat.as_deref().and_then(game_dat_title);
         let engine = detect_engine_version(game_dat.as_deref(), None);
-        // In each game folder the `icon.png`, else the loose `Game.ico`, else `Game.exe`.
-        let icon = (0..layout.game_dirs.len()).find_map(|dir| {
-            let named = |wanted: &str| {
-                paths.iter().zip(&entries).find_map(|(name, entry)| {
-                    let name = name.as_deref()?;
-                    (layout.game_dirs.get(dir).map(String::as_str) == Some(dir_of(name))
-                        && file_name(name).eq_ignore_ascii_case(wanted))
-                    .then_some(entry)
-                })
-            };
-            read(named(ICON_PNG))
-                .or_else(|| read(named(GAME_ICO)))
-                .or_else(|| read(named(GAME_EXE)).and_then(|exe| extract_pe_icon(&exe)))
-        });
+        let mut read_icon = || zip_icon(&mut file, &entries, &paths, &layout.game_dirs);
+        let icon = match kept {
+            Some(kept) => kept.of(path, read_icon),
+            None => read_icon(),
+        };
         Some(Self::new(path, title, icon, true, engine))
     }
 

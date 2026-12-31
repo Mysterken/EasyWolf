@@ -8,13 +8,17 @@ use wolf_parsers::extract_pe_icon;
 
 /// A winit icon from an encoded image (PNG or ICO).
 pub fn icon_from_bytes(bytes: &[u8]) -> Option<winit::window::Icon> {
-    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let (width, height) = image.dimensions();
-    winit::window::Icon::from_rgba(image.into_raw(), width, height).ok()
+    let image = wolf_render::Texture::from_image_bytes(bytes).ok()?;
+    let rgba = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, pixel.a])
+        .collect();
+    winit::window::Icon::from_rgba(rgba, image.width, image.height).ok()
 }
 
 /// In each directory, in order: `icon.png`, `icon.ico` / `Game.ico`, then the
-/// icon inside `Game.exe`. The first that decodes wins.
+/// icon inside `Game.exe` or `GamePro.exe`. The first that decodes wins.
 fn icon_in_dirs<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Option<winit::window::Icon> {
     dirs.into_iter().find_map(|dir| {
         let read = |name: &str| std::fs::read(dir.join(name)).ok();
@@ -26,7 +30,11 @@ fn icon_in_dirs<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Option<winit::w
                     .into_iter()
                     .find_map(|name| icon_from_bytes(&read(name)?))
             })
-            .or_else(|| icon_from_bytes(&extract_pe_icon(&read("Game.exe")?)?))
+            .or_else(|| {
+                ["Game.exe", "GamePro.exe"]
+                    .into_iter()
+                    .find_map(|name| icon_from_bytes(&extract_pe_icon(&read(name)?)?))
+            })
     })
 }
 

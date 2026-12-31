@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use wolf_text::tr;
 
-use crate::sideload::{ArchiveKind, GameDescriptor};
+use crate::sideload::{ArchiveKind, GameDescriptor, ZipIcons};
 
 /// What the card of a game that cannot be found says in place of its engine version.
 pub fn not_found_label() -> &'static str {
@@ -27,8 +27,12 @@ pub struct LinkedGame {
 impl LinkedGame {
     /// The card of this game as it is now: what the folder holds, or a card that says it cannot
     /// be found (moved, renamed, or on a drive that is not plugged in).
-    pub fn describe(&self, names: crate::ArchiveNames<'_>) -> GameDescriptor {
-        let found = describe_source(&self.path, names);
+    pub(crate) fn describe(
+        &self,
+        names: crate::ArchiveNames<'_>,
+        icons: Option<&ZipIcons>,
+    ) -> GameDescriptor {
+        let found = describe_keeping(&self.path, names, icons);
         let mut game = found.unwrap_or_else(|| self.missing_card());
         game.slug.clone_from(&self.slug);
         // An archive of the player's is played as it is: nothing is unpacked into the library.
@@ -55,6 +59,15 @@ impl LinkedGame {
 
 /// The game at `path`: a folder, a `.zip`, `.7z` or `.rar`. `None` when there is none there.
 pub fn describe_source(path: &Path, names: crate::ArchiveNames<'_>) -> Option<GameDescriptor> {
+    describe_keeping(path, names, None)
+}
+
+/// [`describe_source`] with the record of the pictures of zipped games.
+fn describe_keeping(
+    path: &Path,
+    names: crate::ArchiveNames<'_>,
+    icons: Option<&ZipIcons>,
+) -> Option<GameDescriptor> {
     if path.is_dir() {
         return GameDescriptor::from_dir_reading(path, names);
     }
@@ -62,7 +75,7 @@ pub fn describe_source(path: &Path, names: crate::ArchiveNames<'_>) -> Option<Ga
         return None;
     }
     match ArchiveKind::from_name(&path.to_string_lossy())? {
-        ArchiveKind::Zip => GameDescriptor::from_zip_reading(path, names),
+        ArchiveKind::Zip => GameDescriptor::from_zip_keeping(path, names, icons),
         _ => GameDescriptor::from_unextracted_archive(path),
     }
 }

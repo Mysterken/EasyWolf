@@ -2,6 +2,8 @@
 //! the 7z and RAR loaders.
 
 use super::*;
+use miniz_oxide::inflate::stream::{InflateState, inflate};
+use miniz_oxide::{DataFormat, MZFlush, MZStatus};
 
 /// One entry of a ZIP central directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,6 +379,118 @@ pub fn read_zip_entry_from(
         return Err(failed("cut short"));
     }
     unpack_entry(entry, &data)
+}
+
+/// The content of one stored or deflated entry as a file of its own, inflated only as far as
+/// what has been asked for: what an icon is read out of, without unpacking a whole executable.
+pub(super) struct EntryReader<'a, S> {
+    source: &'a mut S,
+    /// Where the packed bytes not yet read begin, and end.
+    next: u64,
+    end: u64,
+    /// `None` for a stored entry.
+    state: Option<Box<InflateState>>,
+    /// Packed bytes read and not yet inflated.
+    packed: Vec<u8>,
+    /// The content so far.
+    content: Vec<u8>,
+    size: usize,
+    at: u64,
+}
+
+/// How much of an entry is read from the archive at a time.
+const PACKED_STEP: u64 = 64 * 1024;
+
+impl<'a, S: Read + Seek> EntryReader<'a, S> {
+    /// The reader of `entry` of the archive `source`; `None` for one that cannot be unpacked or
+    /// is larger than `limit`.
+    pub(super) fn new(source: &'a mut S, entry: &ZipEntry, limit: u64) -> Option<Self> {
+        if entry.is_encrypted() || entry.size() > limit {
+            return None;
+        }
+        let state = match entry.method {
+            METHOD_STORED => None,
+            METHOD_DEFLATED => Some(InflateState::new_boxed(DataFormat::Raw)),
+            _ => return None,
+        };
+        source.seek(SeekFrom::Start(entry.offset())).ok()?;
+        let mut header = [0; LOCAL_HEADER_LEN];
+        source.read_exact(&mut header).ok()?;
+        let next = entry.offset() + local_data_start(&header)?;
+        Some(Self {
+            source,
+            next,
+            end: next + entry.compressed_size(),
+            state,
+            packed: Vec::new(),
+            content: Vec::new(),
+            size: usize::try_from(entry.size()).ok()?,
+            at: 0,
+        })
+    }
+
+    /// Reads and inflates until `wanted` bytes of the content are there, or all of it.
+    fn fill(&mut self, wanted: usize) -> io::Result<()> {
+        let wanted = wanted.min(self.size);
+        let broken = || io::Error::from(io::ErrorKind::InvalidData);
+        let mut out = vec![0; 32 * 1024];
+        while self.content.len() < wanted {
+            if self.packed.is_empty() && self.next < self.end {
+                self.source.seek(SeekFrom::Start(self.next))?;
+                let step = PACKED_STEP.min(self.end - self.next);
+                self.source
+                    .by_ref()
+                    .take(step)
+                    .read_to_end(&mut self.packed)?;
+                if self.packed.is_empty() {
+                    return Err(broken());
+                }
+                self.next += self.packed.len() as u64;
+            }
+            let Some(state) = &mut self.state else {
+                if self.packed.is_empty() {
+                    return Err(broken());
+                }
+                self.content.append(&mut self.packed);
+                continue;
+            };
+            let step = inflate(state, &self.packed, &mut out, MZFlush::None);
+            self.packed.drain(..step.bytes_consumed);
+            self.content.extend_from_slice(&out[..step.bytes_written]);
+            let stuck = step.bytes_consumed == 0 && step.bytes_written == 0;
+            let ended = matches!(step.status, Ok(MZStatus::StreamEnd));
+            if (stuck || ended) && self.content.len() < wanted {
+                return Err(broken());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<S: Read + Seek> Read for EntryReader<'_, S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let at = usize::try_from(self.at)
+            .unwrap_or(usize::MAX)
+            .min(self.size);
+        self.fill(at.saturating_add(buffer.len()))?;
+        let there = self.content.get(at..).unwrap_or_default();
+        let read = there.len().min(buffer.len());
+        buffer[..read].copy_from_slice(&there[..read]);
+        self.at += read as u64;
+        Ok(read)
+    }
+}
+
+impl<S: Read + Seek> Seek for EntryReader<'_, S> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let to = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(by) => (self.size as u64).checked_add_signed(by),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+        };
+        self.at = to.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.at)
+    }
 }
 
 /// The game in the ZIP archive `bytes`.

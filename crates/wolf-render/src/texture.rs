@@ -239,10 +239,14 @@ impl Texture {
     }
 
     /// Decodes a PNG or JPEG, whichever the bytes hold; `DxLib` links both
-    /// decoders.
+    /// decoders. A game's `.ico` is read too.
     pub fn from_image_bytes(bytes: &[u8]) -> Result<Self, RenderError> {
         // An RGBA image is moved, not copied, out of the decoder; others are converted once.
         let image = image::load_from_memory(bytes)
+            .or_else(|error| match largest_png_of_icon(bytes) {
+                Some(png) => image::load_from_memory_with_format(png, image::ImageFormat::Png),
+                None => Err(error),
+            })
             .map_err(|e| RenderError::ImageDecode(e.to_string()))?
             .into_rgba8();
         let (width, height) = image.dimensions();
@@ -1147,9 +1151,47 @@ fn clip_axis(pos: i32, len: u32, limit: u32) -> Option<(u32, u32, u32)> {
     (visible > 0).then_some((skip, start, visible))
 }
 
+/// The largest PNG an `.ico` holds. The `.ico` reader takes only those with an alpha channel or a
+/// palette, and many a game's icon has neither.
+fn largest_png_of_icon(bytes: &[u8]) -> Option<&[u8]> {
+    let entries = bytes.strip_prefix(&[0, 0, 1, 0])?;
+    let count = u16::from_le_bytes(entries.get(..2)?.try_into().ok()?);
+    let number = |at: &[u8]| usize::try_from(u32::from_le_bytes(at.try_into().ok()?)).ok();
+    entries
+        .get(2..)?
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .take(usize::from(count))
+        .filter_map(|entry| {
+            let (len, start) = (number(&entry[8..12])?, number(&entry[12..16])?);
+            bytes.get(start..start.checked_add(len)?)
+        })
+        .filter(|data| data.starts_with(b"\x89PNG"))
+        .max_by_key(|data| data.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game's icon may hold a PNG with no alpha channel, which the `.ico` reader refuses.
+    #[test]
+    fn an_icon_holding_a_png_without_alpha_is_read() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([10, 20, 30]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("a PNG");
+        let png = png.into_inner();
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 24, 0];
+        ico.extend_from_slice(&u32::try_from(png.len()).expect("small").to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&png);
+        let texture = Texture::from_image_bytes(&ico).expect("an icon");
+        assert_eq!((texture.width, texture.height), (2, 2));
+        assert_eq!(texture.get_pixel(1, 1), Color::rgb(10, 20, 30));
+        assert!(Texture::from_image_bytes(&ico[..30]).is_err());
+    }
 
     /// The nearest-pixel stretch as it was defined: a division for every pixel.
     #[allow(clippy::cast_possible_truncation, reason = "small test coordinates")]
