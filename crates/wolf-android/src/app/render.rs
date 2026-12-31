@@ -101,6 +101,29 @@ impl MobileApp {
         self.presenter.is_some()
     }
 
+    /// Draws a frame of what is on screen. An icon tapped while the app was out of sight is
+    /// read first, so that no frame of the library comes between the tap and the game.
+    pub(super) fn redraw(&mut self) {
+        self.poll_shortcut();
+        let Mode::Launcher(scene) = &mut self.mode else {
+            self.redraw_game();
+            return;
+        };
+        let Some(presenter) = &mut self.presenter else {
+            return;
+        };
+        presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
+        let (width, height) = self.screen;
+        // The settings modal is the only thing drawn over the library; closed, it and the layer
+        // a game left behind hold nothing.
+        self.session.release_frames();
+        let layer = self.session.freezes_game().then(|| {
+            self.session
+                .compose(width, height, &wolf_render::overlay::HudStats::default())
+        });
+        presenter.present_launcher(scene, layer);
+    }
+
     /// Draws and presents the running game for a redraw: its frame, then the layer over it: the
     /// settings, the developer HUD and the Quick Actions pill, or the touch editor's chrome.
     pub(super) fn redraw_game(&mut self) {

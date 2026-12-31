@@ -28,7 +28,7 @@
 
 * **Low-Latency AAudio & Vulkan WGPU:** Direct hardware presentation via Vulkan (`wgpu`) with softbuffer fallback, paired with Android AAudio synthesis. On the GPU path frames are drawn by the hardware scene rasterizer and copied into the frame texture in VRAM; the softbuffer path draws them with the CPU rasterizer.
 
-* **Home Screen Shortcuts:** A game's menu pins an icon that starts it directly (`src/shortcuts.rs`, `java/`). The shortcut carries only the library's name of the game; an intent that names no game of the library opens nothing.
+* **Home Screen Shortcuts:** A game's menu pins an icon that starts it directly, with nothing of the library drawn on the way (`src/shortcuts.rs`, `src/app/shortcuts.rs`, `java/`). The shortcut carries only the library's name of the game; an intent that names no game of the library opens nothing.
 
 * **Save Anywhere & Message History:** From the Quick Actions strip, the Settings window or a controller (right stick press / `Select`), over a frozen game; Back closes them.
 

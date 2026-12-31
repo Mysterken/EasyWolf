@@ -33,6 +33,9 @@ export component LauncherWindow inherits Window {
     in property <bool> is-importing: false;
     // Whether the work can be cancelled: the cancel button shows only then.
     in property <bool> import-cancellable: true;
+    // A game asked for by a home screen icon is being started: none of the library shows, only
+    // what a start itself shows.
+    in property <bool> veiled: false;
     in property <Label> import-title;
     in property <string> import-status: "";
     in property <float> import-progress: 0.0;
@@ -1256,6 +1259,29 @@ export component LauncherWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Over all of the library and under the sheets, which hold a question a start may ask.
+    if root.veiled: Rectangle {
+        background: Pal.bg;
+        TouchArea { }
+        if root.is-importing: VerticalLayout {
+            alignment: center;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 14px;
+            HorizontalLayout {
+                alignment: center;
+                SpinnerIcon {
+                    fg: Pal.primary;
+                }
+            }
+            LabelView {
+                label: root.import-title;
+                font-size: 14px;
+                weight: 600;
             }
         }
     }

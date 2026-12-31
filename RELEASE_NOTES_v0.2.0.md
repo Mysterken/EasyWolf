@@ -95,7 +95,8 @@ changes on every system.
 - On Android 13 and later, on screens of 90 Hz and more held sideways, title
   screens run more evenly, and so does walking when **High-Refresh
   Interpolation** is off: fewer pictures stay on the screen too long. Measured on
-  one 120 Hz phone.
+  one 120 Hz phone. This now also holds with the phone held upright, where walking
+  is better, though not yet even.
 - Scenes with several large overlapping pictures, such as rain, draw faster.
 
 ## Fixed
@@ -256,7 +257,7 @@ changes on every system.
 ## Home screen shortcuts on Android
 
 - **Home screen** in a game's sheet puts an icon with the game's picture
-  and title on your phone. Tapping it starts that game directly.
+  and title on your phone. Tapping it goes straight to that game.
 - If another game is running, EasyWolf asks before leaving it.
 - Removing a game turns its icon off; adding it again turns it back on.
 

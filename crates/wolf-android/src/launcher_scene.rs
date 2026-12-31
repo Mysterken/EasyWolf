@@ -672,6 +672,20 @@ impl LauncherScene {
         self.dirty = true;
     }
 
+    /// Hides all of the library: a home screen icon asked for a game, and nothing of the
+    /// library is to be seen on the way to it.
+    pub fn set_veiled(&mut self, veiled: bool) {
+        if veiled != self.screen.is_veiled() {
+            self.screen.set_veiled(veiled);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the library is hidden ([`Self::set_veiled`]).
+    pub fn is_veiled(&self) -> bool {
+        self.screen.is_veiled()
+    }
+
     /// The line shown at the bottom, if any.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()

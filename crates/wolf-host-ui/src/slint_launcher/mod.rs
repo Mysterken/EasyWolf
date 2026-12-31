@@ -1148,6 +1148,17 @@ impl SlintLauncher {
         self.focused
     }
 
+    /// Hides all of the library, for a game started from a home screen icon.
+    pub fn set_veiled(&mut self, veiled: bool) {
+        self.ui.set_veiled(veiled);
+        self.fresh = true;
+    }
+
+    /// Whether the library is hidden ([`Self::set_veiled`]).
+    pub fn is_veiled(&self) -> bool {
+        self.ui.get_veiled()
+    }
+
     /// How many cards a row of the shelf holds (1 in the list): a controller's up and down step
     /// by this many.
     pub fn columns(&self) -> usize {

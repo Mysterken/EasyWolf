@@ -720,26 +720,7 @@ impl ApplicationHandler for MobileApp {
                     presenter.window.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => match &mut self.mode {
-                Mode::Game => self.redraw_game(),
-                Mode::Launcher(scene) => {
-                    if let Some(presenter) = &mut self.presenter {
-                        presenter.set_frame_rate(NO_FRAME_RATE_PREFERENCE_HZ);
-                        let (width, height) = self.screen;
-                        // The settings modal is the only thing drawn over the library; closed, it
-                        // and the layer a game left behind hold nothing.
-                        self.session.release_frames();
-                        let layer = self.session.freezes_game().then(|| {
-                            self.session.compose(
-                                width,
-                                height,
-                                &wolf_render::overlay::HudStats::default(),
-                            )
-                        });
-                        presenter.present_launcher(scene, layer);
-                    }
-                }
-            },
+            WindowEvent::RedrawRequested => self.redraw(),
             _ => {}
         }
         // The modal raises its cues when it is composed, which is when it opens and closes.

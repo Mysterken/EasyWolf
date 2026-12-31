@@ -73,6 +73,7 @@ impl MobileApp {
         self.sync_orientation();
         self.setup_about();
         self.sync_shortcuts();
+        self.take_shortcut();
     }
 
     /// Gives the settings the About section when the picker can open a link and fetch the newest

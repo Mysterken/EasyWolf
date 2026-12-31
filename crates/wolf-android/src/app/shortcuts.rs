@@ -15,9 +15,7 @@ impl MobileApp {
         let Some(picker) = self.picker.clone() else {
             return;
         };
-        if let Some(asked) = picker.take_shortcut() {
-            self.shortcut_wanted = Some(asked);
-        }
+        self.take_shortcut();
         if self.switch_to.is_some()
             && let Some(leave) = picker.take_switch_answer()
         {
@@ -25,6 +23,7 @@ impl MobileApp {
             if leave {
                 self.shortcut_wanted = next;
                 self.show_library();
+                self.veil_library(true);
             } else {
                 self.audio.resume();
             }
@@ -34,6 +33,37 @@ impl MobileApp {
             && let Some(slug) = self.shortcut_wanted.take()
         {
             self.open_shortcut(&slug);
+        }
+        // The library comes back into sight when there is no start left to wait for: the icon
+        // named no game, or the game did not start, and the library says why.
+        if self.shortcut_wanted.is_none()
+            && self.start_job.is_none()
+            && self.own_saves_asked.is_none()
+        {
+            self.veil_library(false);
+        }
+    }
+
+    /// Notes the game a home screen icon asked for, and hides the library before another frame
+    /// of it is drawn. Called as soon as there is a system to ask, before the first frame.
+    pub(super) fn take_shortcut(&mut self) {
+        // A packaged game has no library, and no shortcuts.
+        if self.library.is_none() {
+            return;
+        }
+        if let Some(asked) = self
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.take_shortcut())
+        {
+            self.shortcut_wanted = Some(asked);
+            self.veil_library(true);
+        }
+    }
+
+    fn veil_library(&mut self, veiled: bool) {
+        if let Mode::Launcher(scene) = &mut self.mode {
+            scene.set_veiled(veiled);
         }
     }
 
@@ -50,7 +80,17 @@ impl MobileApp {
             self.say(tr::messages_open_the_game_again_once());
             return;
         }
-        self.refresh_games();
+        // A game the list has, and whose folder is still there, starts at once: reading all the
+        // games first would only keep the player waiting.
+        let listed = self.scene().is_some_and(|scene| {
+            find(slug, scene.games()).is_ok_and(|index| {
+                let game = &scene.games()[index];
+                !game.is_installable && game.source_path.exists()
+            })
+        });
+        if !listed {
+            self.refresh_games();
+        }
         let Some(scene) = self.scene() else {
             return;
         };
