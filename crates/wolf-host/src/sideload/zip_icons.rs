@@ -60,11 +60,15 @@ pub(crate) struct ZipIcons {
 
 impl ZipIcons {
     /// The records kept in `dir` (made with the first one).
+    // The web player keeps no library.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self { dir }
     }
 
     /// A record that looks for no picture at all, for a listing that shows none.
+    // The web player keeps no library.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn none() -> Self {
         Self {
             dir: PathBuf::new(),
