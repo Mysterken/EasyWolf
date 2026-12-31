@@ -3,6 +3,18 @@
 
 use super::*;
 use crate::ready::Outcome;
+use std::process::Child;
+
+/// Stops a game still on its loading screen when the library is closed: it would otherwise
+/// open a window after the player left. A game already up is left to play.
+pub(super) fn stop_if_starting(waiting: &mut Option<Waiting>, running: &mut Option<Child>) {
+    if waiting.take().is_some()
+        && let Some(mut game) = running.take()
+        && let Err(error) = game.kill().and_then(|()| game.wait().map(drop))
+    {
+        log::warn!("the game that was starting was not stopped: {error}");
+    }
+}
 
 impl Shelf {
     /// Puts up the loading screen of the game of `slug`.
@@ -81,5 +93,42 @@ impl ShelfApp {
                 true
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that stays for half a minute unless it is stopped.
+    fn lasting() -> Child {
+        let (program, arguments): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("sleep", &["30"])
+        };
+        std::process::Command::new(program)
+            .args(arguments)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a program that lasts")
+    }
+
+    #[test]
+    fn closing_on_the_loading_screen_stops_the_game() {
+        let mut waiting = Some(Waiting::new(Instant::now()));
+        let mut running = Some(lasting());
+        stop_if_starting(&mut waiting, &mut running);
+        assert!(waiting.is_none() && running.is_none());
+    }
+
+    #[test]
+    fn closing_after_the_game_is_up_leaves_it_running() {
+        let mut waiting = None;
+        let mut running = Some(lasting());
+        stop_if_starting(&mut waiting, &mut running);
+        let mut game = running.expect("still held");
+        assert!(matches!(game.try_wait(), Ok(None)));
+        game.kill().and_then(|()| game.wait()).expect("stopped");
     }
 }

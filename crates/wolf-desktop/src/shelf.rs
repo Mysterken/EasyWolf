@@ -1007,14 +1007,7 @@ impl ShelfApp {
     }
 
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
-        // A library closed on its loading screen takes the game with it: it would otherwise
-        // open a window after the player left.
-        if self.waiting.take().is_some()
-            && let Some(mut game) = self.running.take()
-            && let Err(error) = game.kill().and_then(|()| game.wait().map(drop))
-        {
-            log::warn!("the game that was starting was not stopped: {error}");
-        }
+        starting::stop_if_starting(&mut self.waiting, &mut self.running);
         let spot = self.spot();
         self.shelf.remember(spot);
         self.shelf.flush_settings();
