@@ -2861,3 +2861,15 @@ fn the_audio_option_is_parsed() {
     assert!(parse_options(&args(&[])).unwrap().audio_json.is_none());
     assert!(parse_options(&args(&["--audio-json"])).is_err());
 }
+
+#[test]
+fn trace_message_may_be_given_again() {
+    let options = parse_options(&args(&[
+        "--trace-message",
+        "3:9:2",
+        "--trace-message",
+        "20:21:0",
+    ]))
+    .unwrap();
+    assert_eq!(options.trace_message, [(3, 9, 2), (20, 21, 1)]);
+}
