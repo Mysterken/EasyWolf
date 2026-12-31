@@ -54,7 +54,7 @@ Your game stays on your device, nothing is uploaded. Your saves are kept in the 
 | **Android** 8.0 or newer | [APK](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-android.apk) | Install it, tap **Add Game** and pick your game |
 | **Windows** 10 or 11 | [EXE](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-windows-x86_64.exe) | Open it, there is nothing to install |
 | **Linux and Steam Deck** | [AppImage](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-linux-x86_64.AppImage) | Allow it to run (Properties → Executable), then open it |
-| **macOS**, Apple Silicon or Intel | [DMG](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Copy `wolf-desktop` out of it and open it |
+| **macOS**, Apple Silicon or Intel | [DMG](https://github.com/Mysterken/EasyWolf/releases/latest/download/easywolf-macos.dmg) | Copy `wolf-desktop` out of it and open it. If macOS blocks it the first time, allow it in **System Settings → Privacy & Security** |
 
 Other versions are on the [releases page](https://github.com/Mysterken/EasyWolf/releases/latest). Step by step guides: [browser](https://mysterken.github.io/EasyWolf/tutorials/quickstart_browser.html), [Android](https://mysterken.github.io/EasyWolf/tutorials/quickstart_android.html), [computer](https://mysterken.github.io/EasyWolf/tutorials/quickstart_desktop.html).
 
